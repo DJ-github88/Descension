@@ -106,11 +106,13 @@ class ActionBarPersistenceService {
       return false;
     }
 
+    const normalizedRoomId = roomId || 'global';
+
     try {
-      const storageKey = this.getStorageKey(characterId, roomId);
+      const storageKey = this.getStorageKey(characterId, normalizedRoomId);
       const configData = {
         characterId,
-        roomId,
+        roomId: normalizedRoomId,
         actionSlots: actionSlots.map(slot => {
           if (!slot) return null;
           
@@ -125,6 +127,17 @@ class ActionBarPersistenceService {
             cooldown: 0, // Reset cooldown on save
             rarity: slot.rarity,
             description: slot.description,
+            ...(slot.cooldownType !== undefined && { cooldownType: slot.cooldownType }),
+            ...(slot.cooldownConfig !== undefined && { cooldownConfig: slot.cooldownConfig }),
+            ...(slot.spellType !== undefined && { spellType: slot.spellType }),
+            ...(slot.definitionId !== undefined && { definitionId: slot.definitionId }),
+            ...(slot.authoredDefinitionId !== undefined && { authoredDefinitionId: slot.authoredDefinitionId }),
+            ...(slot.authoredDefinitionVersion !== undefined && { authoredDefinitionVersion: slot.authoredDefinitionVersion }),
+            ...(slot.authoredDefinitionHash !== undefined && { authoredDefinitionHash: slot.authoredDefinitionHash }),
+            ...(slot.admittedDefinitionId !== undefined && { admittedDefinitionId: slot.admittedDefinitionId }),
+            ...(slot.admittedRoomId !== undefined && { admittedRoomId: slot.admittedRoomId }),
+            ...(slot.catalogueSource !== undefined && { catalogueSource: slot.catalogueSource }),
+            ...(slot.quality !== undefined && { quality: slot.quality }),
             // Store spell-specific data if it's a spell
             ...(slot.type === 'spell' && {
               spellData: {
@@ -143,21 +156,21 @@ class ActionBarPersistenceService {
         version: '1.0'
       };
 
-      const writeResult = actionBarFamily.save(configData, [String(characterId), String(roomId || 'global')]);
+      const writeResult = actionBarFamily.save(configData, [String(characterId), String(normalizedRoomId)]);
       if (writeResult.status !== 'OK') {
         console.warn('Action bar save refused:', writeResult.status);
         return false;
       }
       this.cache.set(storageKey, configData);
 
-      const firebaseRef = getFirebaseDocRef(characterId, roomId);
+      const firebaseRef = getFirebaseDocRef(characterId, normalizedRoomId);
       if (firebaseRef) {
         setDoc(firebaseRef, configData, { merge: true }).catch((err) => {
           console.error('Error saving action bar to Firebase:', err);
         });
       }
 
-      console.log(`💾 Action bar saved for character ${characterId} in room ${roomId}`);
+      console.log(`💾 Action bar saved for character ${characterId} in room ${normalizedRoomId}`);
       return true;
     } catch (error) {
       console.error('Error saving action bar config:', error);
@@ -177,20 +190,37 @@ class ActionBarPersistenceService {
       return null;
     }
 
+    const normalizedRoomId = roomId || 'global';
+
     try {
-      const storageKey = this.getStorageKey(characterId, roomId);
+      // B1: capture the verified destination before any read or await so a delayed
+      // Firebase response can never populate a different account or an inactive scope.
+      const captured = captureConsumerContext();
+      if (!captured.ok || !isConsumerContextCurrent(captured.context)) {
+        return null;
+      }
+
+      const storageKey = this.getStorageKey(characterId, normalizedRoomId);
 
       if (this.cache.has(storageKey)) {
         const cached = this.cache.get(storageKey);
-        console.log(`📋 Action bar loaded from cache for character ${characterId} in room ${roomId}`);
+        console.log(`📋 Action bar loaded from cache for character ${characterId} in room ${normalizedRoomId}`);
         return cached.actionSlots;
       }
 
-      // B1: capture the verified destination before any await so a delayed
-      // Firebase response can never populate a different account.
-      const captured = captureConsumerContext();
+      // Check local verified-owner storage first so recent local edits cannot be overwritten by stale cloud docs.
+      const localConfigData = actionBarFamily.load([String(characterId), String(normalizedRoomId)]);
+      if (localConfigData) {
+        if (!localConfigData.actionSlots || !Array.isArray(localConfigData.actionSlots)) {
+          console.warn('Invalid action bar config data structure');
+          return null;
+        }
+        this.cache.set(storageKey, localConfigData);
+        console.log(`📋 Action bar loaded from local storage for character ${characterId} in room ${normalizedRoomId}`);
+        return localConfigData.actionSlots;
+      }
 
-      const firebaseRef = getFirebaseDocRef(characterId, roomId);
+      const firebaseRef = getFirebaseDocRef(characterId, normalizedRoomId);
       if (firebaseRef) {
         try {
           const firebaseDoc = await getDoc(firebaseRef);
@@ -200,9 +230,9 @@ class ActionBarPersistenceService {
           if (firebaseDoc.exists()) {
             const configData = firebaseDoc.data();
             if (configData.actionSlots && Array.isArray(configData.actionSlots)) {
-              actionBarFamily.save(configData, [String(characterId), String(roomId || 'global')]);
+              actionBarFamily.save(configData, [String(characterId), String(normalizedRoomId)]);
               this.cache.set(storageKey, configData);
-              console.log(`📋 Action bar loaded from Firebase for character ${characterId} in room ${roomId}`);
+              console.log(`📋 Action bar loaded from Firebase for character ${characterId} in room ${normalizedRoomId}`);
               return configData.actionSlots;
             }
           }
@@ -214,24 +244,13 @@ class ActionBarPersistenceService {
       if (!captured.ok || !isConsumerContextCurrent(captured.context)) {
         return null;
       }
-      const configData = actionBarFamily.load([String(characterId), String(roomId || 'global')]);
-      if (!configData) {
-        if (roomId !== 'global') {
-          console.log(`🔄 No room-specific config found, trying global config for character ${characterId}`);
-          return await this.loadActionBarConfig(characterId, 'global');
-        }
-        return null;
+
+      if (normalizedRoomId !== 'global') {
+        console.log(`🔄 No room-specific config found, trying global config for character ${characterId}`);
+        return await this.loadActionBarConfig(characterId, 'global');
       }
 
-      if (!configData.actionSlots || !Array.isArray(configData.actionSlots)) {
-        console.warn('Invalid action bar config data structure');
-        return null;
-      }
-
-      this.cache.set(storageKey, configData);
-
-      console.log(`📋 Action bar loaded for character ${characterId} in room ${roomId}`);
-      return configData.actionSlots;
+      return null;
     } catch (error) {
       console.error('Error loading action bar config:', error);
       return null;
@@ -262,12 +281,14 @@ class ActionBarPersistenceService {
    * @returns {boolean} Success status
    */
   deleteActionBarConfig(characterId, roomId) {
+    const normalizedRoomId = roomId || 'global';
+
     try {
-      const storageKey = this.getStorageKey(characterId, roomId);
-      actionBarFamily.clear([String(characterId), String(roomId || 'global')]);
+      const storageKey = this.getStorageKey(characterId, normalizedRoomId);
+      actionBarFamily.clear([String(characterId), String(normalizedRoomId)]);
       this.cache.delete(storageKey);
 
-      const firebaseRef = getFirebaseDocRef(characterId, roomId);
+      const firebaseRef = getFirebaseDocRef(characterId, normalizedRoomId);
       if (firebaseRef) {
         deleteDoc(firebaseRef).catch((err) => {
           console.error('Error deleting action bar from Firebase:', err);

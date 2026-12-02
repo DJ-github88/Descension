@@ -15,6 +15,34 @@ import { authored as directSaveAuthored, describe as describeDirectSave, ruleTex
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
+const DEBUFF_SAVE_SHORTHAND = {
+  str: 'strength',
+  agi: 'agility',
+  con: 'constitution',
+  int: 'intelligence',
+  spi: 'spirit',
+  cha: 'charisma'
+};
+
+function normalizeSaveAbility(ability) {
+  const key = typeof ability === 'string' ? ability.trim().toLowerCase() : ability;
+  return DEBUFF_SAVE_SHORTHAND[key] || key;
+}
+
+function debuffRiderMetaOf(debuffConfig) {
+  const firstPenalty = Array.isArray(debuffConfig?.statPenalties) ? debuffConfig.statPenalties[0] : null;
+  const effect = firstPenalty?.id === 'movement_speed'
+    ? 'movement'
+    : firstPenalty?.id
+      ? 'attribute'
+      : undefined;
+  return {
+    label: debuffConfig?.label || undefined,
+    effect,
+    attribute: firstPenalty?.id
+  };
+}
+
 /** The one rider a rider-local save negates, in the card's own label vocabulary. */
 function riderLabelOf(authored) {
   if (authored?.effect === 'stunned') return 'Canonical Stunned';
@@ -96,7 +124,13 @@ function directSaveDisclosure(record, draft) {
 export function saveDisclosureForRecord(record, { riderLabel } = {}) {
   const draft = record?.authoredDraft;
   const authored = draft?.controlConfig?.authoredCondition;
-  const raw = authored?.save;
+  const debuffSave = !isObject(authored?.save) && draft?.debuffConfig?.hasSavingThrow === true ? draft.debuffConfig : null;
+  const raw = isObject(authored?.save)
+    ? authored.save
+    : debuffSave
+      ? { ability: normalizeSaveAbility(debuffSave.savingThrow), dc: debuffSave.difficultyClass, outcome: debuffSave.saveOutcome }
+      : null;
+  const riderMeta = authored || (debuffSave ? debuffRiderMetaOf(debuffSave) : null);
   if (!isObject(raw)) return isObject(draft) && directSaveAuthored(draft.damageConfig) ? directSaveDisclosure(record, draft) : null;
 
   const result = definitionFromWizard(record, { classId: 'arcanoneer', definitionVersion: 1 });
@@ -109,7 +143,7 @@ export function saveDisclosureForRecord(record, { riderLabel } = {}) {
         text: recordManualText({
           label,
           raw,
-          authored,
+          authored: riderMeta,
           directKind: draft?.damageConfig ? 'damage' : draft?.healingConfig ? 'healing' : null,
           reason: result.reason
         }),
@@ -124,7 +158,7 @@ export function saveDisclosureForRecord(record, { riderLabel } = {}) {
   return {
     executable: true,
     status: 'executable',
-    text: executableText(save, riderLabel || riderLabelOf(authored), result.definition.effects.direct?.kind),
+    text: executableText(save, riderLabel || riderLabelOf(riderMeta), result.definition.effects.direct?.kind),
     label: labelFor(save, raw),
     save
   };

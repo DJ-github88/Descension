@@ -5,7 +5,8 @@ import useGameStore from '../../../store/gameStore';
 import useMapStore from '../../../store/mapStore';
 import { isSocketRetired } from '../../../persistence/handoff/socketPrincipalRetirement';
 import { registerRoomJoinedListener } from '../../../services/roomRejoinBus';
-import { applyRoomFeetPerTile, noteRoomScaleSnapshot } from '../roomJoinHandler';
+import { applyRoomFeetPerTile, buildPartyCharacterData, noteRoomScaleSnapshot } from '../roomJoinHandler';
+import { setCombatSyncSocket } from '../../../store/chatStore';
 
 export function registerRoomLifecycleHandlers(ctx) {
   const {
@@ -50,6 +51,9 @@ export function registerRoomLifecycleHandlers(ctx) {
           if (!currentRoomRef.current?.id || data.room.id === currentRoomRef.current.id) {
             noteRoomScaleSnapshot(data.room); // a reconnect snapshot is current: it replaces whatever revision was seen before
             applyRoomFeetPerTile(data.room, { isGameMaster: !!(data.isGM || data.isGMReconnect), socket });
+            if (data.room?.id) {
+              setCombatSyncSocket(socket, data.room.id);
+            }
           }
           const serverPlayerCount = data.playerCount || 1;
           setActualPlayerCount(serverPlayerCount);
@@ -98,19 +102,10 @@ export function registerRoomLifecycleHandlers(ctx) {
               name: selfPlayer?.character?.name || selfPlayer?.name || gs?.currentPlayer?.name || 'Player',
               isGM: data.isGM || data.isGMReconnect || gs?.isGMMode || false,
               isConnected: true,
-              character: {
-                class: activeChar?.class || cs?.class || selfPlayer?.character?.class || 'Unknown',
-                level: activeChar?.level || cs?.level || selfPlayer?.character?.level || 1,
-                health: activeChar?.health?.max ? activeChar.health : (cs?.health?.max ? cs.health : selfPlayer?.character?.health || { current: 45, max: 50 }),
-                mana: activeChar?.mana?.max ? activeChar.mana : (cs?.mana?.max ? cs.mana : selfPlayer?.character?.mana || { current: 45, max: 50 }),
-                actionPoints: activeChar?.actionPoints?.max ? activeChar.actionPoints : (cs?.actionPoints?.max ? cs.actionPoints : selfPlayer?.character?.actionPoints || { current: 1, max: 3 }),
-                race: activeChar?.race || cs?.race || selfPlayer?.character?.race || 'Unknown',
-                raceDisplayName: activeChar?.raceDisplayName || cs?.raceDisplayName || selfPlayer?.character?.raceDisplayName || 'Unknown',
-                lore: activeChar?.lore || cs?.lore || selfPlayer?.character?.lore || {},
-                tokenSettings: activeChar?.tokenSettings || cs?.tokenSettings || selfPlayer?.character?.tokenSettings || {}
-              }
+              character: buildPartyCharacterData(activeChar || cs, selfPlayer?.character || cs, {
+                movementSpeed: Math.round(cs?.derivedStats?.moveSpeed ?? activeChar?.movementSpeed ?? selfPlayer?.character?.movementSpeed ?? cs?.racialSpeed ?? 30)
+              })
             };
-            if (activeChar?.classResource?.max) selfMember.character.classResource = activeChar.classResource;
             usePartyStore.getState().addPartyMember(selfMember);
             console.log('ðŸ”„ [Reconnect] Self not found in partyMembers, added:', selfMember.name);
           }
@@ -130,21 +125,8 @@ export function registerRoomLifecycleHandlers(ctx) {
               name: playerCharacterName,
               isGM: player.isGM || false,
               isConnected: true,
-              character: {
-                class: player.character?.class || 'Unknown',
-                level: player.character?.level || 1,
-                health: player.character?.health || { current: 45, max: 50 },
-                mana: player.character?.mana || { current: 45, max: 50 },
-                actionPoints: player.character?.actionPoints || { current: 1, max: 3 },
-                race: player.character?.race || 'Unknown',
-                raceDisplayName: player.character?.raceDisplayName || 'Unknown',
-                lore: player.character?.lore || {},
-                tokenSettings: player.character?.tokenSettings || {}
-              }
+              character: buildPartyCharacterData(player.character)
             };
-            if (player.character?.classResource?.max) {
-              playerMember.character.classResource = player.character.classResource;
-            }
             usePartyStore.getState().addPartyMember(playerMember);
           });
 

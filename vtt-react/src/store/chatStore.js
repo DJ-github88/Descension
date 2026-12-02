@@ -193,22 +193,41 @@ const useChatStore = create(
    // Add a combat notification
    addCombatNotification: (notification) => {
     const { addNotification, combatSyncSocket, combatSyncRoomId } = get();
-    addNotification('combat', notification);
+    const id = notification?.id || uuidv4();
+    const entry = { ...notification, id };
+    addNotification('combat', entry);
 
-    if (combatSyncSocket && combatSyncSocket.connected && combatSyncRoomId) {
-     try {
-      const presenceStore = getStore('presenceStore');
-      const presenceState = presenceStore.getState();
-      const playerName = presenceState.currentUser?.name || presenceState.displayName || 'Player';
-      combatSyncSocket.emit('combat_log', {
-       roomId: combatSyncRoomId,
-       playerName,
-       notification,
-       timestamp: new Date().toISOString()
-      });
-     } catch (e) {
-      // Not in multiplayer or store unavailable
+    try {
+     let socket = combatSyncSocket;
+     let roomId = combatSyncRoomId;
+     let gameState = null;
+     if (!socket || !socket.connected || !roomId) {
+      gameState = getStore('gameStore')?.getState?.();
+      socket = gameState?.multiplayerSocket;
+      roomId = gameState?.multiplayerRoom?.id;
      }
+     if (socket && socket.connected && roomId) {
+      const presenceState = getStore('presenceStore')?.getState?.();
+      if (!gameState) {
+       gameState = getStore('gameStore')?.getState?.();
+      }
+      const senderFallback = typeof entry?.sender === 'string'
+       ? entry.sender
+       : entry?.sender?.name;
+      const playerName = presenceState?.currentUser?.name
+       || presenceState?.displayName
+       || senderFallback
+       || gameState?.currentPlayer?.name
+       || 'Player';
+      socket.emit('combat_log', {
+       roomId,
+       playerName,
+       notification: entry,
+       timestamp: entry.timestamp || new Date().toISOString()
+      });
+     }
+    } catch (e) {
+     // Not in multiplayer or store unavailable
     }
    },
 

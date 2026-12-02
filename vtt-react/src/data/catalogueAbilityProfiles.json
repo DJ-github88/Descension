@@ -44,6 +44,44 @@
           }
         }
       }
+    },
+    {
+      "capability": "authored-immediate:v3",
+      "classId": "berserker",
+      "spellId": "berserk_deaths_door_cleave",
+      "name": "Death's Door Cleave",
+      "recordHash": "55776b47955360877325e00e9a065e3f305271b77a3efc0a7c5993a6167ea7a7",
+      "source": "vtt-react/src/data/classes/berserkerData.js (whole record; read, never edited)",
+      "executable": {
+        "schemaVersion": 6,
+        "capability": "authored-immediate:v3",
+        "name": "Death's Door Cleave",
+        "description": "Draw strength from the wounds you carry. This cleave scales with your missing base HP, so it bites hardest when you are closest to death. Temporary HP never feeds the formula, and the action costs no Mana.",
+        "binding": {
+          "rulesetId": "prism",
+          "rulesetVersion": "cr-a1a-pilot-1",
+          "classId": "berserker"
+        },
+        "spellType": "ACTION",
+        "castTimeType": "IMMEDIATE",
+        "targeting": {
+          "kind": "single",
+          "maxTargets": 1,
+          "rangeFeet": 5,
+          "restriction": "enemy"
+        },
+        "resourceCost": {
+          "actionPoints": 1,
+          "mana": 0
+        },
+        "effect": {
+          "kind": "damage",
+          "formula": "1d8 + caster_missing_health/4",
+          "damageTypes": [
+            "slicing"
+          ]
+        }
+      }
     }
   ]
 }

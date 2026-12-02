@@ -29,12 +29,21 @@ function authoredDurationText(channel) {
 
 function tickSpec(tickEffect) {
   if (!tickEffect || typeof tickEffect !== 'object') return null;
-  if (tickEffect.kind === 'healing') return { kind: 'healing', formula: tickEffect.formula };
+  const formulas = Array.isArray(tickEffect.formulas) ? { formulas: tickEffect.formulas.slice() } : {};
+  if (tickEffect.kind === 'healing') return Object.assign({ kind: 'healing', formula: tickEffect.formula }, formulas);
   if (tickEffect.kind === 'damage') {
     const damageType = Array.isArray(tickEffect.damageTypes) ? tickEffect.damageTypes[0] : tickEffect.damageType;
-    return { kind: 'damage', formula: tickEffect.formula, damageType };
+    return Object.assign({ kind: 'damage', formula: tickEffect.formula, damageType }, formulas);
   }
   return null;
+}
+
+function formulaForOccurrence(tickEffect, occurrence) {
+  if (!tickEffect || typeof tickEffect !== 'object' || !Number.isSafeInteger(occurrence) || occurrence < 1) return null;
+  if (Array.isArray(tickEffect.formulas)) {
+    return occurrence <= tickEffect.formulas.length ? tickEffect.formulas[occurrence - 1] : null;
+  }
+  return typeof tickEffect.formula === 'string' ? tickEffect.formula : null;
 }
 
 function termsFor(definition) {
@@ -128,11 +137,12 @@ function describe(terms) {
   const ch = terms.channel;
   const tick = tickSpec(terms.tickEffect);
   const tickText = profile.tickText(tick);
+  const tickCadenceText = Array.isArray(tick.formulas) && tick.formulas.length > 1 ? `${tickText} across ticks` : `${tickText} per tick`;
   const sched = profile.tickScheduleText(ch.timing, ch.occurrences);
   const dcText = ch.concentrationDC
     ? `Concentration check hint: ${ch.dcType} DC ${ch.concentrationDC} (GM records interruption manually).`
     : 'Interruptible by GM removal or if caster becomes Stunned / 0 HP.';
-  return `Channel Start (${ch.rangeFeet} ft range): pay AP/mana upfront; ${tickText} per tick (${sched}; GM resolves each tick). Channel End: final tick recorded, target moves beyond ${ch.rangeFeet} ft, or channel is interrupted. ${dcText}`;
+  return `Channel Start (${ch.rangeFeet} ft range): pay AP/mana upfront; ${tickCadenceText} (${sched}; GM resolves each tick). Channel End: final tick recorded, target moves beyond ${ch.rangeFeet} ft, or channel is interrupted. ${dcText}`;
 }
 
 module.exports = {
@@ -144,6 +154,7 @@ module.exports = {
   timingKeyFor,
   authoredDurationText,
   tickSpec,
+  formulaForOccurrence,
   termsFor,
   recordFor,
   conditionPlan,

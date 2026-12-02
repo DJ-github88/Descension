@@ -1,7 +1,7 @@
 /** P13A accepted-result feed (MYTHRILL_PROJECT_13A_CONTRACT.md): exact-revision numbers, absorption
  * wording, visibility on every surface, live vs historical, deduplication. */
 import { registerStore } from '../../store/storeRegistry';
-import { buildFeed, chatLineFor, exactDeltas, hpParts, actorKey, publishAcceptedResult, registerRendered, resetCombatFeed, useCombatFeedStore, captureBefore, STRIKE, BLOCK, TURN_BOUNDARY } from '../acceptedResultFeed';
+import { buildFeed, chatLineFor, exactDeltas, hpParts, actorKey, publishAcceptedResult, registerRendered, resetCombatFeed, useCombatFeedStore, captureBefore, STRIKE, BLOCK, TURN_BOUNDARY, MANUAL_RULING } from '../acceptedResultFeed';
 import { narrationReducer, emptyNarration } from '../../components/combat-narration-preview/narrationQueue';
 
 const ref = (kind, tokenId, extra = {}) => ({ kind, roomId: 'room', mapId: 'map', tokenId, instanceId: `${tokenId}-1`, ...(kind === 'character' ? { ownerUid: 'u-owner', characterId: tokenId } : {}), ...extra });
@@ -294,5 +294,154 @@ describe('shared-turn-boundary:v1 endedChannels narration and combat log', () =>
 
     publishAcceptedResult({ result: boundaryReceipt({}, 'cmd-old', 11), before: prior, live: false });
     expect(combatNotes).toHaveLength(1);
+  });
+
+  test('publishAcceptedResult emits combat notification on armed trap trigger and keeps placement payment receipt undisclosed', () => {
+    const combatNotes = [];
+    registerStore('gameStore', { getState: () => ({ multiplayerRoom: { id: 'room' }, isGMMode: true }) });
+    registerStore('authStore', { getState: () => ({ user: { uid: 'gm' } }) });
+    registerStore('chatStore', {
+      getState: () => ({
+        notifications: { combat: combatNotes },
+        addNotification: (tab, entry) => { if (tab === 'combat') combatNotes.push(entry); }
+      })
+    });
+    resetCombatFeed('room');
+    const prior = {
+      [actorKey(pc)]: before(3, 30, 0, 4, 'Lyra'),
+      [actorKey(foe)]: before(7, 36, 0, 3, 'Branvig')
+    };
+
+    // Undisclosed placement payment receipt (no trap identity exposed in public narration)
+    const payRes = {
+      receipt: {
+        version: 1,
+        roomId: 'room',
+        commandId: 'cmd-place-pay',
+        commitSequence: 20,
+        acceptedAt: 1700000000000,
+        source: pc,
+        target: pc,
+        adjudication: {
+          definitionId: 'placed-effect:v1',
+          definitionVersionOrHash: 'placed-effect:v1/place/' + 'a'.repeat(64),
+          chosenResult: JSON.stringify({ placedContract: 'placed-effect:v1', action: 'place', undisclosed: true }),
+          adjustmentReason: 'Resource expenditure recorded.'
+        },
+        actors: [{
+          ref: pc,
+          beforeRevision: 3,
+          afterRevision: 4,
+          finalResources: { ap: { current: 3, temp: 0 }, mana: { current: 18, temp: 0 } }
+        }]
+      }
+    };
+    const payFeed = publishAcceptedResult({ result: payRes, before: { [actorKey(pc)]: { ...before(3, 30, 0, 4, 'Lyra'), pools: { ...before(3, 30, 0, 4, 'Lyra').pools, mana: { current: 20, temp: 0 }, ap: { current: 4, temp: 0 } } } }, live: true });
+    expect(payFeed.narration.text).not.toContain('trap');
+    expect(payFeed.narration.text).not.toContain('Frost Snare');
+    expect(combatNotes).toHaveLength(0);
+
+    // Armed trap trigger emits clear combat event & deduplicated combat notification
+    const trapTriggerRes = {
+      receipt: {
+        version: 1,
+        roomId: 'room',
+        commandId: 'cmd-trap-fire',
+        commitSequence: 21,
+        acceptedAt: 1700000005000,
+        source: pc,
+        target: foe,
+        adjudication: {
+          definitionId: 'def-trap',
+          definitionVersionOrHash: 'authored-passive-entry:v1/' + 'b'.repeat(64),
+          chosenResult: JSON.stringify({
+            capability: 'authored-passive-entry:v1',
+            placedContract: 'placed-effect:v1',
+            placementId: 'trap-1',
+            family: 'trap',
+            abilityName: 'Frost Snare',
+            radiusFeet: 10,
+            restriction: 'enemy',
+            trigger: 'placed-movement-entry',
+            disarmed: true,
+            condition: { kind: 'movement', feet: -10, label: 'Snared' }
+          })
+        },
+        actors: [{
+          ref: foe,
+          beforeRevision: 7,
+          afterRevision: 8,
+          finalResources: { hp: { current: 36, temp: 0 } },
+          conditions: [{ id: 'cond-1', recordId: 'cond-1', name: 'Snared' }]
+        }]
+      }
+    };
+    publishAcceptedResult({ result: trapTriggerRes, before: prior, live: true });
+    publishAcceptedResult({ result: trapTriggerRes, before: prior, live: true });
+    expect(combatNotes).toHaveLength(1);
+    expect(combatNotes[0].id).toBe('placed:room:cmd-trap-fire');
+    expect(combatNotes[0].content).toContain('Trap Frost Snare triggers on Branvig');
+    expect(combatNotes[0].content).toContain('(disarmed)');
+  });
+
+  test('gm-manual-ruling:v1 receipt populates Result history, deduplicates GM Ruling chat row, marks notice recorded, and respects visibility privacy', () => {
+    const combatNotes = [];
+    const markManualRulingRecorded = jest.fn();
+    registerStore('gameStore', { getState: () => ({ multiplayerRoom: { id: 'room' }, isGMMode: true }) });
+    registerStore('authStore', { getState: () => ({ user: { uid: 'gm' } }) });
+    registerStore('manualRulingStore', { getState: () => ({ markManualRulingRecorded }) });
+    registerStore('chatStore', {
+      getState: () => ({
+        notifications: { combat: combatNotes },
+        addNotification: (tab, entry) => { if (tab === 'combat') combatNotes.push(entry); }
+      })
+    });
+    resetCombatFeed('room');
+    const prior = {
+      [actorKey(pc)]: { revision: 3, pools: { hp: { current: 30, temp: 0 }, mana: { current: 20, temp: 0 }, ap: { current: 4, temp: 0 } }, name: 'Ilsa' },
+      [actorKey(foe)]: { revision: 7, pools: { hp: { current: 25, temp: 2 }, mana: { current: 0, temp: 0 }, ap: { current: 2, temp: 0 } }, name: 'Ash Goblin' }
+    };
+    const rulingResult = {
+      receipt: {
+        version: 1,
+        roomId: 'room',
+        commandId: 'cmd-mr-1',
+        commitSequence: 25,
+        acceptedAt: 1700000010000,
+        source: pc,
+        target: foe,
+        authorization: { kind: 'gm-manual-ruling', authorizerUid: 'gm' },
+        adjudication: {
+          definitionId: MANUAL_RULING,
+          definitionVersionOrHash: MANUAL_RULING,
+          chosenResult: JSON.stringify({
+            capability: MANUAL_RULING,
+            noticeId: 'notice-chain4-1',
+            actionName: 'Four-Jump Storm Chain',
+            costs: { ap: 2, mana: 8 },
+            effect: { kind: 'damage', amount: 11, absorbed: 2, hpDamage: 9 },
+            note: 'Primary + 4 jumps',
+            gmConfirmed: true
+          })
+        },
+        actors: [
+          { ref: pc, beforeRevision: 3, afterRevision: 4, finalResources: { hp: { current: 30, temp: 0 }, mana: { current: 12, temp: 0 }, ap: { current: 2, temp: 0 } } },
+          { ref: foe, beforeRevision: 7, afterRevision: 8, finalResources: { hp: { current: 16, temp: 0 }, mana: { current: 0, temp: 0 }, ap: { current: 2, temp: 0 } } }
+        ]
+      }
+    };
+
+    const feed = publishAcceptedResult({ result: rulingResult, before: prior, live: true });
+    publishAcceptedResult({ result: rulingResult, before: prior, live: true });
+
+    expect(feed.narration.text).toContain('GM ruling — Four-Jump Storm Chain: Ilsa (2 AP, 8 mana) → Ash Goblin (11 damage (2 absorbed, 9 HP); Primary + 4 jumps)');
+    expect(useCombatFeedStore.getState().narration.history.map(h => h.text)).toContain(feed.narration.text);
+    expect(combatNotes).toHaveLength(1);
+    expect(combatNotes[0].id).toBe('mr:room:cmd-mr-1');
+    expect(combatNotes[0].sender).toBe('GM Ruling');
+    expect(markManualRulingRecorded).toHaveBeenCalledWith('notice-chain4-1', rulingResult.receipt);
+
+    const limitedLine = chatLineFor(rulingResult, combatNotes[0].content, { reportable: r => r.kind === 'character', rendered: () => false });
+    expect(limitedLine).not.toMatch(/Four-Jump Storm Chain|Ash Goblin|11 damage/);
   });
 });

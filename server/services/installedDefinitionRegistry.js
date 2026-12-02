@@ -11,6 +11,9 @@ const { FLOW_CAPABILITY, FLOW_COMPILER } = require('../shared/services/authoredA
 const { PASSIVE_ENTRY_CAPABILITY, PASSIVE_ENTRY_COMPILER, PASSIVE_ENTRY_TRIGGER_ID, PASSIVE_ENTRY_TRIGGER } = require('../shared/services/authoredAbility');
 const { PASSIVE_TURN_CAPABILITY, PASSIVE_TURN_COMPILER, PASSIVE_TURN_TRIGGER_IDS, PASSIVE_TURN_WHOSE_VALUES, PASSIVE_TURN_TRIGGER } = require('../shared/services/authoredAbility');
 const { CHANNELED_CAPABILITY, CHANNELED_COMPILER } = require('../shared/services/authoredAbility');
+const { CHAIN_CAPABILITY, CHAIN_COMPILER } = require('../shared/services/authoredAbility');
+const { TWO_TARGET_CAPABILITY, TWO_TARGET_COMPILER, TWO_TARGET_RIDER_COMPILER } = require('../shared/services/authoredAbility');
+const chainPolicy = require('../shared/services/chainPropagationPolicy');
 const authoredChanneled = require('../shared/services/authoredChanneled');
 const sharedProfile = require('../shared/services/sharedConditionProfile');
 const randomOutcome = require('../shared/services/randomOutcome');
@@ -18,6 +21,7 @@ const OUTCOME_CAPABILITY = randomOutcome.CAPABILITY;
 const OUTCOME_COMPILER = randomOutcome.COMPILER;
 const hunterFlow = require('../shared/services/hunterFlow');
 const catalogueAbility = require('../shared/services/catalogueAbility.cjs');
+const spellMaterialPolicy = require('../shared/services/spellMaterialPolicy');
 const { FOLLOWUP_MARKERS } = require('../shared/services/authoredAbility');
 const pureAbility = require('../shared/services/authoredAbility');
 const { validMovementFeet, validOccurrences, supportedAttribute, validAttributeAmount, validDamageReductionAmount, validTickFormula } = require('../shared/services/sharedConditionProfile');
@@ -102,9 +106,7 @@ function scaledRider(effects) { return !!effects && scaledDirect(effects.direct)
 const FORMULA_PAYMENT_COMPILER = 'p14-m4b-class-payment-1';
 // Same damage vocabulary as the protected A1a compiler (not exported there; kept in parity here).
 const DAMAGE_TYPES = ['arcane', 'sacred', 'blight', 'ember', 'rime', 'primal', 'storm', 'wyrd', 'slicing', 'stabbing', 'smashing'];
-const PAYMENT_DOMAINS = Object.freeze({ arcanoneer: 'elementalSpheres', minstrel: 'musicalNotes', martyr: 'devotionGauge' });
-const ELEMENTS = Object.freeze(['arcane', 'sacred', 'blight', 'ember', 'rime', 'primal', 'storm', 'wyrd']);
-const PITCHES = Object.freeze(['I', 'II', 'III', 'IV', 'V', 'VI', 'VII']);
+const classResourceRuntime = require('../shared/services/classResourceRuntime');
 const clone = v => JSON.parse(JSON.stringify(v));
 const hash = checkpoint.canonicalHash;
 const equal = (a, b) => hash(a) === hash(b);
@@ -251,16 +253,14 @@ function compileEffect(d, { verifyCatalogue = true, verifyComponentPolicy = true
   d.componentWatch !== undefined ? { componentWatch: clone(d.componentWatch) } : {}) };
 }
 function validClassPayment(payment, classId) {
-  const domain = PAYMENT_DOMAINS[classId];
-  if (!domain || !exact(payment, ['domain', 'price']) || payment.domain !== domain) return false;
-  const price = payment.price;
-  if (domain === 'devotionGauge') return exact(price, ['cost', 'gain', 'required']) &&
-    [price.cost, price.gain, price.required].every(value => int(value, 0, 6));
-  if (!exact(price, ['costs', 'gains']) || !Array.isArray(price.costs) || !Array.isArray(price.gains) ||
-    price.costs.length > 35 || price.gains.length > 35) return false;
-  const vocabulary = domain === 'elementalSpheres' ? ELEMENTS : PITCHES;
-  return price.costs.concat(price.gains).every(value => vocabulary.includes(value)) &&
-    !(domain === 'musicalNotes' && price.costs.length > 0 && price.gains.length > 0);
+  const adapter = classResourceRuntime.getAdapterForClass(classId);
+  if (!adapter || !adapter.signed || !exact(payment, ['domain', 'price']) || payment.domain !== adapter.domain) return false;
+  try {
+    adapter.validatePrice(payment.price);
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 function validCatalogueSource(source, classId) {
   return exact(source, ['spellId', 'classId', 'recordHash']) && text(source.spellId, 120) &&
@@ -283,7 +283,10 @@ function compileFormula(d, { verifyCatalogue = true, verifyComponentPolicy = tru
   const selfHeal = !extended && !cooldown && !health && reading.readsHealth !== true && d.effect?.kind === 'healing' &&
     d.targeting?.kind === 'single' && d.targeting?.restriction === 'self' && d.targeting?.rangeFeet === 0;
   if (d.targeting?.restriction === 'self' && !selfHeal) return no('UNSUPPORTED_SHAPE');
-  if ((health || (deterministic && !selfHeal)) && (extended || d.targeting?.restriction === 'self' || !int(d.targeting?.rangeFeet, 1, 300))) return no('UNSUPPORTED_SHAPE');
+  // A35: the signed Berserker missing-health action is a pinned catalogue record, AP / 0 Mana only.
+  // Health stays outside every other extended route (class payment, PC-healing target route, cooldown).
+  const catalogueHealth = health && d.catalogueSource !== undefined && d.classPayment === undefined && d.targetRoute === undefined && !cooldown;
+  if ((health || (deterministic && !selfHeal)) && ((extended && !catalogueHealth) || d.targeting?.restriction === 'self' || !int(d.targeting?.rangeFeet, 1, 300))) return no('UNSUPPORTED_SHAPE');
   if (extended) {
     if (d.classPayment !== undefined && (d.catalogueSource === undefined || !validClassPayment(d.classPayment, d.binding?.classId))) return no('UNSUPPORTED_SHAPE');
     if (d.catalogueSource !== undefined && !validCatalogueSource(d.catalogueSource, d.binding?.classId)) return no('UNSUPPORTED_SHAPE');
@@ -344,7 +347,9 @@ function compileArea(d, { verifyCatalogue = true, verifyRollPolicy = true } = {}
       d.effect?.kind === 'damage' &&
       exact(d.targeting, ['kind', 'aoeShape', 'lengthFeet', 'widthFeet', 'rangeFeet', 'maxTargets', 'restriction']) &&
       int(d.targeting.lengthFeet, 5, 120) && d.targeting.lengthFeet % 5 === 0 &&
-      int(d.targeting.widthFeet, 5, 20) && d.targeting.widthFeet % 5 === 0)
+      int(d.targeting.widthFeet, 5, 20) && d.targeting.widthFeet % 5 === 0) ||
+    (d.targeting.aoeShape === 'cone' &&
+      exact(d.targeting, ['kind', 'aoeShape', 'rangeFeet', 'maxTargets', 'restriction']))
   );
   if ((d.followUp !== undefined && !FOLLOWUP_MARKERS.includes(d.followUp)) || !exact(d, rootKeys) || d.schemaVersion !== 5 || d.capability !== AREA_CAPABILITY ||
       !exact(d.scope, ['roomId']) || !text(d.scope.roomId, 200) || !uuid(d.definitionId) || !int(d.definitionVersion, 1, 1000000) ||
@@ -386,6 +391,72 @@ function compileArea(d, { verifyCatalogue = true, verifyRollPolicy = true } = {}
   if (d.classPayment !== undefined) descriptor.classPayment = clone(d.classPayment);
   if (d.catalogueSource !== undefined) descriptor.catalogueSource = clone(d.catalogueSource);
   if (d.followUp !== undefined) { descriptor.followUp = d.followUp; }
+  return { ok: true, canonicalDefinition, definitionHash, descriptor };
+}
+function compileTwoTarget(d) {
+  const canonical = checkpoint.canonicalize(d, 'definition');
+  if (canonical.error || Buffer.byteLength(JSON.stringify(d)) > 16384 || !equal(d, canonical.value)) return no('INVALID_DEFINITION');
+  const hasRider = Object.hasOwn(d || {}, 'timing') || Object.hasOwn(d?.effects || {}, 'condition');
+  const expectedKeys = ['schemaVersion', 'capability', 'scope', 'definitionId', 'definitionVersion', 'name', 'description', 'binding', 'spellType', 'castTimeType', 'resourceCost', 'effects']
+    .concat(hasRider ? ['timing'] : []);
+  if (!exact(d, expectedKeys) || d.schemaVersion !== 12 || d.capability !== TWO_TARGET_CAPABILITY ||
+      !exact(d.scope, ['roomId']) || !text(d.scope.roomId, 200) || !uuid(d.definitionId) || !int(d.definitionVersion, 1, 1000000) ||
+      !text(d.name, 120) || typeof d.description !== 'string' || d.description.length > 4000 ||
+      !exact(d.binding, ['rulesetId', 'rulesetVersion', 'classId']) || d.binding.rulesetId !== 'prism' || d.binding.rulesetVersion !== 'cr-a1a-pilot-1' || !CLASS_IDS.includes(d.binding.classId) ||
+      d.spellType !== 'ACTION' || d.castTimeType !== 'IMMEDIATE' ||
+      !exact(d.resourceCost, ['actionPoints', 'mana']) || !int(d.resourceCost.actionPoints, 0, 20) || !int(d.resourceCost.mana, 0, 10000) ||
+      !(hasRider ? exact(d.effects, ['damage', 'healing', 'condition']) : exact(d.effects, ['damage', 'healing']))) {
+    return no('INVALID_DEFINITION');
+  }
+  const dmg = d.effects.damage, heal = d.effects.healing;
+  let parsedDmg, parsedHeal;
+  try {
+    if (!exact(dmg, ['kind', 'formula', 'damageTypes', 'targeting']) || dmg.kind !== 'damage' ||
+        !Array.isArray(dmg.damageTypes) || dmg.damageTypes.length < 1 || dmg.damageTypes.length > 8 ||
+        new Set(dmg.damageTypes).size !== dmg.damageTypes.length || dmg.damageTypes.some(t => !DAMAGE_TYPES.includes(t)) ||
+        !exact(dmg.targeting, ['kind', 'maxTargets', 'rangeType', 'rangeFeet', 'restriction']) ||
+        dmg.targeting.kind !== 'single' || dmg.targeting.maxTargets !== 1 || !['ranged', 'melee', 'touch'].includes(dmg.targeting.rangeType) ||
+        !int(dmg.targeting.rangeFeet, 1, 300) || dmg.targeting.restriction !== 'enemy') {
+      return no('INVALID_DEFINITION');
+    }
+    parsedDmg = readFormula(dmg.formula);
+    if (!exact(heal, ['kind', 'formula', 'targeting']) || heal.kind !== 'healing' ||
+        !exact(heal.targeting, ['kind', 'maxTargets', 'rangeType', 'rangeFeet', 'restriction']) ||
+        heal.targeting.kind !== 'single' || heal.targeting.maxTargets !== 1 || !['ranged', 'melee', 'touch'].includes(heal.targeting.rangeType) ||
+        !int(heal.targeting.rangeFeet, 1, 300) || heal.targeting.restriction !== 'ally') {
+      return no('INVALID_DEFINITION');
+    }
+    parsedHeal = readFormula(heal.formula);
+  } catch (_) {
+    return no('INVALID_DEFINITION');
+  }
+  if (hasRider) {
+    const cond = d.effects.condition;
+    if (!cond || !['movement', 'stunned'].includes(cond.kind) || !validEffectCondition(cond) ||
+        !validEffectTiming(d.timing) || !text(d.timing.durationText, 300) || !text(d.timing.gmNote, 1000) ||
+        ![null, '{}', '{"durationType":"instant"}'].includes(d.timing.authoredDuration === null ? null : JSON.stringify(d.timing.authoredDuration))) {
+      return no('INVALID_DEFINITION');
+    }
+  }
+  const canonicalDefinition = canonical.value;
+  const definitionHash = checkpoint.sha256Hex('mythrill:authored-two-target:v1\n' + checkpoint.stableStringify(canonicalDefinition));
+  const definitionRef = { roomId: d.scope.roomId, definitionId: d.definitionId, definitionVersion: d.definitionVersion, definitionHash };
+  const effectsDescriptor = {
+    damage: { kind: 'damage', dice: parsedDmg.dice, constant: parsedDmg.constant, damageTypes: dmg.damageTypes.slice(), targeting: clone(dmg.targeting) },
+    healing: { kind: 'healing', dice: parsedHeal.dice, constant: parsedHeal.constant, targeting: clone(heal.targeting) }
+  };
+  if (hasRider) effectsDescriptor.condition = clone(d.effects.condition);
+  const descriptor = {
+    schemaVersion: 12,
+    capabilityId: TWO_TARGET_CAPABILITY,
+    compilerVersion: hasRider ? TWO_TARGET_RIDER_COMPILER : TWO_TARGET_COMPILER,
+    definitionRef,
+    binding: clone(d.binding),
+    price: { ap: d.resourceCost.actionPoints, mana: d.resourceCost.mana },
+    effects: effectsDescriptor,
+    executionEnabled: false
+  };
+  if (hasRider) descriptor.timing = clone(d.timing);
   return { ok: true, canonicalDefinition, definitionHash, descriptor };
 }
 function compileHunterFlow(d) {
@@ -539,13 +610,21 @@ function compileChanneled(d) {
   }
   const tick = d.tickEffect;
   if (!tick || typeof tick !== 'object' || Array.isArray(tick) || !['damage', 'healing'].includes(tick.kind)) return no('INVALID_DEFINITION');
+  const hasFormulas = Object.hasOwn(tick, 'formulas');
   if (tick.kind === 'damage') {
-    if (!exact(tick, ['kind', 'formula', 'damageTypes']) || !Array.isArray(tick.damageTypes) || tick.damageTypes.length !== 1 ||
+    if (!exact(tick, ['kind', 'formula', 'damageTypes'].concat(hasFormulas ? ['formulas'] : [])) || !Array.isArray(tick.damageTypes) || tick.damageTypes.length !== 1 ||
         !sharedProfile.PERIODIC.damageTypes.includes(tick.damageTypes[0])) return no('INVALID_DEFINITION');
-  } else if (!exact(tick, ['kind', 'formula'])) {
+  } else if (!exact(tick, ['kind', 'formula'].concat(hasFormulas ? ['formulas'] : []))) {
     return no('INVALID_DEFINITION');
   }
   try { readFormula(tick.formula); } catch (_) { return no('INVALID_DEFINITION'); }
+  if (hasFormulas) {
+    if (!Array.isArray(tick.formulas) || tick.formulas.length < 1 || tick.formulas[0] !== tick.formula) return no('INVALID_DEFINITION');
+    for (const f of tick.formulas) {
+      try { readFormula(f); } catch (_) { return no('INVALID_DEFINITION'); }
+      if (!sharedProfile.validTickFormula(f)) return no('INVALID_DEFINITION');
+    }
+  }
   if (!sharedProfile.validTick(authoredChanneled.tickSpec(tick))) return no('INVALID_DEFINITION');
 
   const ch = d.channel;
@@ -562,6 +641,7 @@ function compileChanneled(d) {
       ch.rangeFeet !== d.targeting.rangeFeet || ch.interruptible !== true || ch.movementAllowed !== false || ch.breakEffect !== 'none') {
     return no('INVALID_DEFINITION');
   }
+  if (hasFormulas && tick.formulas.length !== maxDur) return no('INVALID_DEFINITION');
   if (expectCounted && ch.occurrences !== maxDur) return no('INVALID_DEFINITION');
   if (hasConc && (!int(ch.concentrationDC, 5, 20) || !authoredChanneled.DC_ATTRIBUTES.includes(ch.dcType))) return no('INVALID_DEFINITION');
 
@@ -590,14 +670,67 @@ function compileChanneled(d) {
   };
   return { ok: true, canonicalDefinition, definitionHash, descriptor };
 }
-function compileDefinition(d, options) {
+function compileChain(d, { verifyChainPolicy = true } = {}) {
+  const canonical = checkpoint.canonicalize(d, 'definition');
+  if (canonical.error || Buffer.byteLength(JSON.stringify(d)) > 16384 || !equal(d, canonical.value)) return no('INVALID_DEFINITION');
+  const rootKeys = ['schemaVersion', 'capability', 'scope', 'definitionId', 'definitionVersion', 'name', 'description',
+    'binding', 'spellType', 'castTimeType', 'targeting', 'propagation', 'resourceCost', 'effect'];
+  if (!exact(d, rootKeys) || d.schemaVersion !== 12 || d.capability !== CHAIN_CAPABILITY ||
+      !exact(d.scope, ['roomId']) || !text(d.scope.roomId, 200) || !uuid(d.definitionId) || !int(d.definitionVersion, 1, 1000000) ||
+      !text(d.name, 120) || typeof d.description !== 'string' || d.description.length > 4000 ||
+      !exact(d.binding, ['rulesetId', 'rulesetVersion', 'classId']) || d.binding.rulesetId !== 'prism' || d.binding.rulesetVersion !== 'cr-a1a-pilot-1' || !CLASS_IDS.includes(d.binding.classId) ||
+      d.spellType !== 'ACTION' || d.castTimeType !== 'IMMEDIATE' ||
+      !d.targeting || !exact(d.targeting, ['kind', 'maxTargets', 'rangeFeet', 'restriction']) ||
+      d.targeting.kind !== 'single' || d.targeting.maxTargets !== 1 || !int(d.targeting.rangeFeet, 1, 300) ||
+      !['any', 'ally', 'enemy'].includes(d.targeting.restriction) ||
+      !d.propagation || !exact(d.propagation, ['method', 'behavior', 'maxJumps', 'hopRangeFeet', 'decayPercent']) ||
+      d.propagation.method !== 'chain' || !['nearest', 'farthest', 'lowest_health', 'highest_health'].includes(d.propagation.behavior) ||
+      !int(d.propagation.hopRangeFeet, 1, 300) || !int(d.propagation.decayPercent, 0, chainPolicy.MAX_DECAY_PERCENT) ||
+      !exact(d.resourceCost, ['actionPoints', 'mana']) || !int(d.resourceCost.actionPoints, 0, 20) || !int(d.resourceCost.mana, 0, 10000) ||
+      !d.effect || typeof d.effect !== 'object') {
+    return no('INVALID_DEFINITION');
+  }
+  if (!int(d.propagation.maxJumps, 1, 1000)) return no('INVALID_DEFINITION');
+  if (verifyChainPolicy && !chainPolicy.approved()) return no('CHAIN_PROPAGATION_UNAPPROVED');
+  // PROP-CHAIN-1 signed scope: anything outside it is refused at admission (it stays GM-managed in the Wizard, never installed).
+  if (verifyChainPolicy) {
+    const scope = chainPolicy.inScope({ behavior: d.propagation.behavior, maxJumps: d.propagation.maxJumps, restriction: d.targeting.restriction }, d.effect && d.effect.kind);
+    if (!scope.ok) return no(scope.code === 'chain_target_capacity_exceeded' ? 'CHAIN_TARGET_CAPACITY_EXCEEDED' : 'CHAIN_OUTSIDE_SIGNED_SCOPE');
+  }
+  const validEffectShape = d.effect.kind === 'healing'
+    ? exact(d.effect, ['kind', 'formula'])
+    : d.effect.kind === 'damage' && exact(d.effect, ['kind', 'formula', 'damageTypes']) && Array.isArray(d.effect.damageTypes) &&
+      d.effect.damageTypes.length >= 1 && d.effect.damageTypes.length <= 8 && d.effect.damageTypes.every(t => DAMAGE_TYPES.includes(t));
+  if (!validEffectShape || typeof d.effect.formula !== 'string') return no('INVALID_DEFINITION');
+  const reading = readScaledFormula(d.effect.formula, Object.fromEntries(CLASS_ATTRIBUTES.map(name => [name, 10])));
+  if (!reading.supported) return no('UNSUPPORTED_SHAPE');
+  const canonicalDefinition = canonical.value;
+  const definitionHash = checkpoint.sha256Hex('mythrill:authored-chain:v1\n' + checkpoint.stableStringify(canonicalDefinition));
+  const definitionRef = { roomId: d.scope.roomId, definitionId: d.definitionId, definitionVersion: d.definitionVersion, definitionHash };
+  const descriptor = {
+    schemaVersion: 12,
+    capabilityId: CHAIN_CAPABILITY,
+    compilerVersion: CHAIN_COMPILER,
+    definitionRef,
+    binding: clone(d.binding),
+    price: { ap: d.resourceCost.actionPoints, mana: d.resourceCost.mana },
+    targeting: clone(d.targeting),
+    propagation: clone(d.propagation),
+    effect: Object.assign({}, clone(d.effect), { dice: reading.dice, attributes: require('../shared/services/classEffect').formulaAttributes(d.effect.formula) }),
+    executionEnabled: false
+  };
+  return { ok: true, canonicalDefinition, definitionHash, descriptor };
+}
+function compileDefinitionBase(d, options) {
   try { d = snapshot(d); } catch (_) { return no('INVALID_DEFINITION'); }
+  if (d?.capability === CHAIN_CAPABILITY) return compileChain(d, options);
   if (d?.capability === CHANNELED_CAPABILITY) return compileChanneled(d);
   if (d?.capability === OUTCOME_CAPABILITY) return compileOutcome(d);
   if (d?.capability === PASSIVE_ENTRY_CAPABILITY) return compilePassiveEntry(d);
   if (d?.capability === PASSIVE_TURN_CAPABILITY) return compilePassiveTurn(d);
   if (d?.capability === FLOW_CAPABILITY) return compileHunterFlow(d);
   if (d?.capability === AREA_CAPABILITY) return compileArea(d, options);
+  if (d?.capability === TWO_TARGET_CAPABILITY) return compileTwoTarget(d, options);
   if ([FORMULA_CAPABILITY, HEALTH_CAPABILITY, DETERMINISTIC_CAPABILITY].includes(d?.capability)) return compileFormula(d, options);
   if (d?.capability === EFFECT_CAPABILITY) return compileEffect(d, options);
   if (d?.capability === undefined && (d?.componentWatch !== undefined || d?.save !== undefined || d?.targeting?.selectionMethod === 'lowest_health')) { return compileImmediateWatch(d, options); }
@@ -619,6 +752,58 @@ function compileDefinition(d, options) {
   return { ok: true, canonicalDefinition, definitionHash, descriptor: { schemaVersion: 2, capabilityId: CONDITION_CAPABILITY, compilerVersion: VERSION,
     definitionRef, binding: clone(d.binding), price: { ap: d.resourceCost.actionPoints, mana: d.resourceCost.mana }, targeting: clone(d.targeting), effect: clone(d.effect), timing: clone(d.timing),
     ...(d.followUp !== undefined ? { followUp: d.followUp } : {}), executionEnabled: false } };
+}
+/** B42 V/S: the existing family compilers intentionally validate the old exact
+ * `resourceCost: { actionPoints, mana }` shape. Strip only the approved V/S
+ * component list, run that unchanged compiler, then put the components back
+ * inside the canonical definition, descriptor and hash. Material stays
+ * fail-closed here until the linked-material owner installs its policy. */
+function definitionHashPrefixFor(d) {
+  if (d?.capability === AREA_CAPABILITY) { return 'mythrill:authored-area:v1\n'; }
+  if (d?.capability === TWO_TARGET_CAPABILITY) { return 'mythrill:authored-two-target:v1\n'; }
+  if (d?.capability === CHAIN_CAPABILITY) { return 'mythrill:authored-chain:v1\n'; }
+  if (d?.capability === CONDITION_CAPABILITY) { return 'mythrill:authored-condition:v1\n'; }
+  if (d?.capability === EFFECT_CAPABILITY) { return 'mythrill:authored-effect:v1\n'; }
+  if (d?.capability === CHANNELED_CAPABILITY) { return 'mythrill:authored-channeled:v1\n'; }
+  if (d?.capability === OUTCOME_CAPABILITY) { return 'mythrill:authored-outcome:v1\n'; }
+  if (d?.capability === FLOW_CAPABILITY) { return 'mythrill:authored-hunter-flow:v1\n'; }
+  if ([FORMULA_CAPABILITY, HEALTH_CAPABILITY, DETERMINISTIC_CAPABILITY].includes(d?.capability)) { return `mythrill:${d.capability}\n`; }
+  return 'mythrill:authored-definition:v1\n';
+}
+function compileDefinition(d, options) {
+  let input;
+  try { input = snapshot(d); } catch (_) { return no('INVALID_DEFINITION'); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) { return no('INVALID_DEFINITION'); }
+  const hasComponents = input.resourceCost && Object.prototype.hasOwnProperty.call(input.resourceCost, 'components') && input.resourceCost.components !== undefined;
+  const hasMaterials = input.resourceCost && Object.prototype.hasOwnProperty.call(input.resourceCost, 'materials') && input.resourceCost.materials !== undefined;
+  if (!hasComponents && !hasMaterials) { return compileDefinitionBase(input, options); }
+  const checked = spellMaterialPolicy.validateCanonicalResourceCost(input.resourceCost);
+  if (!checked.ok) {
+    return no(checked.code === 'material_invalid_spec' ? 'UNSUPPORTED_SHAPE' : 'INVALID_DEFINITION');
+  }
+  const verifyMaterialPolicy = options?.verifyMaterialPolicy !== false;
+  if (verifyMaterialPolicy && Array.isArray(input.resourceCost.materials) && input.resourceCost.materials.length > 0 && !spellMaterialPolicy.isMaterialExecutionApproved()) {
+    return no('UNSUPPORTED_SHAPE');
+  }
+  const components = Array.isArray(input.resourceCost.components) ? input.resourceCost.components.slice() : null;
+  const materials = Array.isArray(input.resourceCost.materials) ? clone(input.resourceCost.materials) : null;
+  const stripped = clone(input);
+  delete stripped.resourceCost.components;
+  delete stripped.resourceCost.materials;
+  const compiled = compileDefinitionBase(stripped, options);
+  if (!compiled.ok) { return compiled; }
+  const nextDefinition = clone(compiled.canonicalDefinition);
+  if (components && components.length) { nextDefinition.resourceCost.components = components.slice(); }
+  if (materials && materials.length) { nextDefinition.resourceCost.materials = clone(materials); }
+  const canonical = checkpoint.canonicalize(nextDefinition, 'definition');
+  if (canonical.error) { return no('INVALID_DEFINITION'); }
+  const canonicalDefinition = canonical.value;
+  const definitionHash = checkpoint.sha256Hex(definitionHashPrefixFor(input) + checkpoint.stableStringify(canonicalDefinition));
+  const definitionRef = Object.assign({}, compiled.descriptor.definitionRef, { definitionHash });
+  const descriptor = Object.assign({}, compiled.descriptor, { definitionRef },
+    components && components.length ? { components: components.slice() } : {},
+    materials && materials.length ? { materials: clone(materials) } : {});
+  return { ok: true, canonicalDefinition, definitionHash, descriptor };
 }
 /** Family expansion: a plain (A1a, schema 1) immediate damage definition that carries a watch on its only part. The protected A1a
  * compiler validates every other field of the same definition without the watch; the watch is then inside the canonical definition and
@@ -662,7 +847,7 @@ function validateRegistrySnapshot(r) {
   const entries = new Map(), requests = new Set(), admitted = new Set(), revoked = new Set(), versions = new Map();
   for (const e of r.definitions) {
     if (!exact(e, ['definitionRef', 'canonicalDefinition', 'compilerVersion', 'descriptor'])) return no();
-    const c = compileDefinition(e.canonicalDefinition, { verifyCatalogue: false, verifyRollPolicy: false, verifyComponentPolicy: false, verifyDirectSavePolicy: false }), ref = c.descriptor?.definitionRef;
+    const c = compileDefinition(e.canonicalDefinition, { verifyCatalogue: false, verifyRollPolicy: false, verifyComponentPolicy: false, verifyDirectSavePolicy: false, verifyChainPolicy: false, verifyMaterialPolicy: false }), ref = c.descriptor?.definitionRef;
     if (!c.ok || ref.roomId !== r.roomId || !equal(e.definitionRef, ref) || e.compilerVersion !== c.descriptor.compilerVersion || !equal(e.descriptor, c.descriptor)) return no();
     const key = `${ref.definitionId}:${ref.definitionVersion}`;
     if (entries.has(key)) return no();
@@ -688,7 +873,8 @@ function decodeRegistry(json) { try { return validateRegistrySnapshot(JSON.parse
 function createDefinitionRegistry({ authorize }) {
   async function plan(operation, input, request) {
     try { input = snapshot(input); request = snapshot(request); } catch (_) { return no('INVALID_DEFINITION'); }
-    if (input.schemaVersion !== 2 && request.definition?.componentWatch === undefined && request.definition?.save === undefined && request.definition?.targeting?.selectionMethod === undefined && ![CONDITION_CAPABILITY, EFFECT_CAPABILITY, FORMULA_CAPABILITY, HEALTH_CAPABILITY, DETERMINISTIC_CAPABILITY, AREA_CAPABILITY, FLOW_CAPABILITY, PASSIVE_ENTRY_CAPABILITY, PASSIVE_TURN_CAPABILITY, OUTCOME_CAPABILITY, CHANNELED_CAPABILITY].includes(request.definition?.capability)) return legacy.createDefinitionRegistry({ authorize })[operation === 'admit' ? 'planAdmit' : 'planRevoke'](input, request);
+    const componentized = request.definition?.resourceCost?.components !== undefined || request.definition?.resourceCost?.materials !== undefined;
+    if (input.schemaVersion !== 2 && !componentized && request.definition?.componentWatch === undefined && request.definition?.save === undefined && request.definition?.targeting?.selectionMethod === undefined && ![CONDITION_CAPABILITY, EFFECT_CAPABILITY, FORMULA_CAPABILITY, HEALTH_CAPABILITY, DETERMINISTIC_CAPABILITY, AREA_CAPABILITY, CHAIN_CAPABILITY, FLOW_CAPABILITY, PASSIVE_ENTRY_CAPABILITY, PASSIVE_TURN_CAPABILITY, OUTCOME_CAPABILITY, CHANNELED_CAPABILITY, TWO_TARGET_CAPABILITY].includes(request.definition?.capability)) return legacy.createDefinitionRegistry({ authorize })[operation === 'admit' ? 'planAdmit' : 'planRevoke'](input, request);
     const valid = validateRegistrySnapshot(input);
     if (!valid.ok) return valid;
     const r = clone(valid.registry);

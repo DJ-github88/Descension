@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import { getCustomIconUrl } from '../../../../utils/assetManager';
+import { getSpellDisplayName } from '../../../../utils/spellDisplayNames';
 
 const SpellTooltip = React.lazy(() => import('./SpellTooltip'));
 
@@ -26,6 +27,7 @@ const CompactSpellCard = ({
   itemRef,
   hideTimeoutRef,
 }) => {
+  const displaySpellName = getSpellDisplayName(spell) || 'Unnamed Spell';
   return (
     <>
       <div
@@ -57,7 +59,7 @@ const CompactSpellCard = ({
       <div className="compact-spell-icon">
         <img
           src={getSpellIcon()}
-          alt={spell?.name || 'Spell'}
+          alt={displaySpellName}
           onError={(e) => {
             e.target.onerror = null;
             e.target.src = getCustomIconUrl('Utility/Utility', 'abilities');
@@ -67,7 +69,7 @@ const CompactSpellCard = ({
 
       {/* Spell Name Only */}
       <div className="compact-spell-name">
-        {spell?.name || 'Unnamed Spell'}
+        {displaySpellName}
       </div>
     </div>
 

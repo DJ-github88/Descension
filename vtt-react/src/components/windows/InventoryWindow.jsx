@@ -8,6 +8,7 @@ import useConditionStore from '../../store/conditionStore';
 import useCraftingStore from '../../store/craftingStore';
 import usePartyStore from '../../store/partyStore';
 import useGameStore from '../../store/gameStore';
+import useNotificationStore from '../../store/notificationStore';
 import { applyItemConditions, postInventoryNotice, consumableNotUsedText, consumeKey, withConsumeLock, settleEarlierUse, sendRemainingRecords, markUseCompleted, isHeld, markHeld, releaseHeld, findActor, preserveAcceptedForReconciliation, planConsumableResources } from '../../services/consumableCondition';
 import ItemTooltip from '../item-generation/ItemTooltip';
 import TooltipPortal from '../tooltips/TooltipPortal';
@@ -18,7 +19,7 @@ import UnifiedCurrencyWithdrawModal from './UnifiedCurrencyWithdrawModal';
 import EquipmentContextMenu from '../equipment/EquipmentContextMenu';
 import DurabilityAdjustModal from '../item-generation/DurabilityAdjustModal';
 import { RARITY_COLORS } from '../../constants/itemConstants';
-import { getCompatibleSlots } from '../../utils/equipmentUtils';
+import { getCompatibleSlots, validateEquipment } from '../../utils/equipmentUtils';
 import { getInventoryGridDimensions } from '../../utils/characterUtils';
 import Button from '../common/Button';
 import ResourceOverflowModal from '../common/ResourceOverflowModal';
@@ -688,17 +689,56 @@ const InventoryWindow = memo(() => {
         if (!item) return;
 
         try {
+            const currentEquipment = useCharacterStore.getState().equipment || {};
+            const prevEquipmentSnapshot = { ...currentEquipment };
+            const validation = validateEquipment(item, slotName, currentEquipment);
+            if (!validation.isValid) {
+                console.warn('Cannot equip item:', validation.reason);
+                useNotificationStore.getState()?.showWarning?.(validation.reason || 'Cannot equip this item in that slot.', {
+                    title: 'Cannot Equip',
+                    duration: 4000
+                });
+                return;
+            }
+
             // Equip the item to the character
             const result = equipItem(item, slotName);
+            if (!result || result.blocked || result.success === false || !result.equipmentItem) {
+                if (result?.reason) {
+                    useNotificationStore.getState()?.showWarning?.(result.reason, {
+                        title: 'Cannot Equip',
+                        duration: 4000
+                    });
+                }
+                return;
+            }
 
             // Remove the item from inventory
             removeItem(item.id);
 
-            // Handle items returned from two-handed weapon conflicts
+            // Handle items returned from two-handed weapon conflicts or swapped slots
             if (result && result.itemsToReturn && result.itemsToReturn.length > 0) {
-                result.itemsToReturn.forEach(returnedItem => {
-                    addItem(returnedItem);
-                });
+                const addedReturned = [];
+                for (const returnedItem of result.itemsToReturn) {
+                    const added = addItem(returnedItem);
+                    if (added === false || (added && typeof added === 'object' && added.success === false)) {
+                        addedReturned.forEach(id => { if (id) removeItem(id); });
+                        addItem(item);
+                        const charState = useCharacterStore.getState();
+                        if (typeof charState.updateEquipment === 'function') {
+                            const restoreSlots = new Set([slotName, ...Object.keys(prevEquipmentSnapshot)]);
+                            restoreSlots.forEach(slotKey => {
+                                charState.updateEquipment(slotKey, prevEquipmentSnapshot[slotKey] || null);
+                            });
+                        }
+                        useNotificationStore.getState()?.showWarning?.('Your inventory is full; replaced equipment could not be returned to your pack.', {
+                            title: 'Inventory Full',
+                            duration: 4000
+                        });
+                        return;
+                    }
+                    addedReturned.push(typeof added === 'string' ? added : (added?.itemId || returnedItem.id));
+                }
             }
         } catch (error) {
             console.error('Error equipping item:', error);
@@ -2690,12 +2730,14 @@ const InventoryWindow = memo(() => {
                         }
 
                         // Rings - always show expanded menu
-                        if (itemType === 'accessory' && subtype?.includes('ring')) {
+                        if ((itemType === 'accessory' && subtype?.includes('ring')) ||
+                            (compatibleSlots.includes('ring1') && compatibleSlots.includes('ring2'))) {
                             return null; // Show expanded context menu
                         }
 
                         // Trinkets - always show expanded menu
-                        if (itemType === 'accessory' && (subtype?.includes('trinket') || subtype?.includes('charm'))) {
+                        if ((itemType === 'accessory' && (subtype?.includes('trinket') || subtype?.includes('charm'))) ||
+                            (compatibleSlots.includes('trinket1') && compatibleSlots.includes('trinket2'))) {
                             return null; // Show expanded context menu
                         }
 

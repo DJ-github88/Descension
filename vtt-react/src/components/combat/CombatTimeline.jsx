@@ -15,6 +15,7 @@ import useWindowManagerStore from '../../store/windowManagerStore';
 import { useSharedConditionStore } from '../../services/sharedConditionService';
 import { useSpellConsequenceStore } from '../../services/spellConsequenceService';
 import { projectOngoingEffects } from '../../services/ongoingEffectsProjection';
+import RuleHelpLink, { RULE_LINKS } from '../common/RuleHelpLink';
 import './CombatTimeline.css';
 
 const EMPTY_LIST = [];
@@ -56,8 +57,8 @@ const CombatTimeline = () => {
     const [showConfigModal, setShowConfigModal] = useState(false);
     // Local state for resize visual feedback - syncs with store on resize stop
     const [localSize, setLocalSize] = useState({
-        width: timelineSize.width || 450,
-        height: timelineSize.height || 350
+        width: timelineSize.width || 420,
+        height: timelineSize.height || 210
     });
     const nodeRef = useRef(null);
     const toggleRef = useRef(null);
@@ -72,6 +73,10 @@ const CombatTimeline = () => {
         manager.registerWindow('combat-timeline', 'window', collapse);
         return () => manager.unregisterWindow('combat-timeline');
     }, [isInCombat, collapse]);
+    useEffect(() => {
+        if (!isInCombat) return;
+        useWindowManagerStore.getState().updateWindowOnClose('combat-timeline', collapsed ? null : collapse);
+    }, [isInCombat, collapsed, collapse]);
     useEffect(() => {
         const resize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
         window.addEventListener('resize', resize);
@@ -89,22 +94,27 @@ const CombatTimeline = () => {
 
         // Calculate width to fit actual tokens (up to 8 before wrapping)
         const tokensToFit = Math.min(turnOrder.length, 8);
+        const maxCalculatedWidth = viewport.width <= 1400
+            ? Math.min(520, Math.max(360, viewport.width - 760))
+            : 850;
+        const minCalculatedWidth = viewport.width <= 1400 ? 360 : 400;
         const calculatedWidth = Math.max(
-            400, // Minimum width
+            minCalculatedWidth,
             Math.min(
-                850, // Maximum width 
+                maxCalculatedWidth,
                 (tokensToFit * tokenWidth) + ((tokensToFit - 1) * tokenGap) + padding
             )
         );
+        const calculatedHeight = viewport.height <= 800 ? 210 : 250;
 
         // Only auto-resize IF we don't have a stored size yet or if it's the very first render
         if (!timelineSize.width || !timelineSize.height) {
             updateTimelineSize({
                 width: calculatedWidth,
-                height: 400
+                height: calculatedHeight
             });
         }
-    }, [turnOrder.length, isInCombat, updateTimelineSize, timelineSize.width, timelineSize.height]);
+    }, [turnOrder.length, isInCombat, updateTimelineSize, timelineSize.width, timelineSize.height, viewport.width, viewport.height]);
 
     const handleMouseEnter = (event, combatant) => {
         const rect = event.currentTarget.getBoundingClientRect();
@@ -134,8 +144,8 @@ const CombatTimeline = () => {
     useEffect(() => {
         if (!isResizing) {
             setLocalSize({
-                width: timelineSize.width || 450,
-                height: timelineSize.height || 350
+                width: timelineSize.width || 420,
+                height: timelineSize.height || 210
             });
         }
     }, [timelineSize.width, timelineSize.height, isResizing]);
@@ -293,11 +303,29 @@ const CombatTimeline = () => {
     }
 
     // Use local size for rendering (synced with store, but updated locally during resize)
-    const effectiveWidth = Math.min(localSize.width, viewport.width - 24);
-    const effectiveHeight = collapsed ? 60 : Math.min(localSize.height, viewport.height - 24);
+    const effectiveWidth = collapsed
+        ? Math.min(340, viewport.width - 24)
+        : Math.min(localSize.width, viewport.width - 24);
+    const effectiveHeight = collapsed ? 46 : Math.min(localSize.height, viewport.height - 24);
     const position = {
         x: Math.max(12, Math.min(timelinePosition.x, viewport.width - effectiveWidth - 12)),
-        y: Math.max(12, Math.min(timelinePosition.y, viewport.height - effectiveHeight - 12))
+        y: Math.max(72, Math.min(timelinePosition.y, viewport.height - effectiveHeight - 12))
+    };
+
+    const handleFocus = () => {
+        const manager = useWindowManagerStore.getState();
+        const selfWindow = manager.windows.get('combat-timeline');
+        if (!selfWindow) return;
+        const selfType = selfWindow.type || 'window';
+        let highestZ = -Infinity;
+        for (const win of manager.windows.values()) {
+            if (win && (win.type || 'window') === selfType && typeof win.zIndex === 'number' && win.zIndex > highestZ) {
+                highestZ = win.zIndex;
+            }
+        }
+        if (selfWindow.zIndex < highestZ) {
+            manager.bringToFront('combat-timeline');
+        }
     };
 
     return (
@@ -316,27 +344,32 @@ const CombatTimeline = () => {
                         role="region"
                         aria-label="Combat tracker"
                         onPointerDown={() => useWindowManagerStore.getState().bringToFront('combat-timeline')}
-                        onFocus={() => useWindowManagerStore.getState().bringToFront('combat-timeline')}
-                        onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); collapse(); } }}
+                        onFocus={handleFocus}
+                        onKeyDown={e => {
+                            if (e.key === 'Escape' && !collapsed && !e.defaultPrevented && !e.target?.closest?.('input, textarea, select')) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                collapse();
+                            }
+                        }}
                         style={{
                             position: 'fixed',
                             left: 0,
                             top: 0,
-                            zIndex,
-                            transform: `scale(${windowScale})`,
-                            transformOrigin: 'top left'
+                            zIndex
                         }}
                     >
+                        <div style={{ transform: `scale(${windowScale ?? 1})`, transformOrigin: 'top left' }}>
                         <Resizable
                             width={effectiveWidth}
                             height={effectiveHeight}
                             onResizeStart={handleResizeStart}
                             onResize={handleResize}
                             onResizeStop={handleResizeStop}
-                            minConstraints={[400, 150]}
+                            minConstraints={[340, 140]}
                             maxConstraints={[1200, 1200]}
                             resizeHandles={['ne', 'nw', 'se', 'sw']}
-                            transformScale={1}
+                            transformScale={windowScale || 1}
                         >
                             <div
                                 className={`combat-timeline-window-compact ${isResizing ? 'resizing' : ''}${collapsed ? ' timeline-collapsed' : ''}`}
@@ -470,11 +503,36 @@ const CombatTimeline = () => {
                                                                         <strong>{item.effectName}</strong>
                                                                         <span className="timeline-effect-actor">{item.actorName}</span>
                                                                     </div>
+                                                                    {Array.isArray(item.changes) && item.changes.length > 0 && (
+                                                                        <div className="timeline-effect-changes">
+                                                                            {item.changes.map(change => <span key={change}>{change}</span>)}
+                                                                        </div>
+                                                                    )}
                                                                     {item.timingStatus === 'scheduled' ? (
                                                                         <div className="timeline-effect-timing">
                                                                             <span>{item.remainingText}</span>
                                                                             <span>{item.nextOccurrenceText}</span>
                                                                             <span>{item.finalExpiryText}</span>
+                                                                            {item.channeled && item.nextTickIndex !== null && (
+                                                                                item.nextTickPending ? (
+                                                                                    <>
+                                                                                        <span className="timeline-effect-badge timeline-effect-channel-tick">
+                                                                                            {`Awaiting resolution: Tick ${item.nextTickIndex} of ${item.totalOccurrences}${item.nextTickFormula ? ` — roll ${item.nextTickFormula}` : ''}`}
+                                                                                        </span>
+                                                                                        <RuleHelpLink target={RULE_LINKS.channeledSpells} className="timeline-effect-rule-help">Channel tick rules</RuleHelpLink>
+                                                                                    </>
+                                                                                ) : (
+                                                                                    <>
+                                                                                        <span className="timeline-effect-badge">Next tick</span>
+                                                                                        <span className="timeline-effect-channel-tick">
+                                                                                            {`Tick ${item.nextTickIndex} of ${item.totalOccurrences}`}
+                                                                                        </span>
+                                                                                        {item.nextTickFormula && (
+                                                                                            <span className="timeline-effect-formula">{item.nextTickFormula}</span>
+                                                                                        )}
+                                                                                    </>
+                                                                                )
+                                                                            )}
                                                                         </div>
                                                                     ) : (
                                                                         <div className="timeline-effect-timing">
@@ -496,6 +554,9 @@ const CombatTimeline = () => {
                                                                     </div>
                                                                     <div className="timeline-effect-timing">
                                                                         <span>{tick.occurrenceText}</span>
+                                                                        {tick.formula && (
+                                                                            <span className="timeline-effect-formula" aria-label={`Roll ${tick.formula}`}>{tick.formula}</span>
+                                                                        )}
                                                                         <span>{tick.boundaryText}</span>
                                                                         <span>{tick.statusText}</span>
                                                                     </div>
@@ -534,6 +595,7 @@ const CombatTimeline = () => {
                                 </section>
                             </div>
                         </Resizable>
+                        </div>
                     </div>
                 </Draggable>,
                 document.body

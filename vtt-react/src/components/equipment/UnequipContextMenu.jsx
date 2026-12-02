@@ -33,7 +33,9 @@ const UnequipContextMenu = ({ x, y, item, slotName, onClose, onUnequip, onOpenDu
 
     if (!item) return null;
 
-    const hasDurability = ['weapon', 'armor', 'accessory'].includes(item.type) && item.maxDurability != null;
+    const hasDurability = ['weapon', 'armor', 'shield', 'accessory'].includes(item.type) && (
+        item.maxDurability != null || typeof item.durability === 'string' || item.broken === true
+    );
 
     const handleDurabilityClick = () => {
         if (onOpenDurability) {
@@ -97,12 +99,12 @@ const UnequipContextMenu = ({ x, y, item, slotName, onClose, onUnequip, onOpenDu
                                         className="context-menu-button"
                                         onClick={handleDurabilityClick}
                                         style={{ color: (() => {
-                                            const cur = item.durability ?? item.maxDurability;
-                                            const max = item.maxDurability;
+                                            const cur = item.broken === true ? 'broken' : (item.durability ?? item.maxDurability);
+                                            const max = item.maxDurability ?? item.durability;
                                             if (cur === 0 || cur === 'broken') return '#ff4444';
                                             const curVal = typeof cur === 'string' && String(cur).toLowerCase().startsWith('d') ? parseInt(cur.match(/d(\d+)/)?.[1] || '0', 10) : cur;
                                             const maxVal = typeof max === 'string' && String(max).toLowerCase().startsWith('d') ? parseInt(max.match(/d(\d+)/)?.[1] || '0', 10) : max;
-                                            if (maxVal === 0) return 'inherit';
+                                            if (!maxVal || maxVal === 0) return 'inherit';
                                             const ratio = curVal / maxVal;
                                             if (ratio <= 0.25) return '#ff8844';
                                             if (ratio <= 0.50) return '#ffaa00';
@@ -110,7 +112,7 @@ const UnequipContextMenu = ({ x, y, item, slotName, onClose, onUnequip, onOpenDu
                                         })() }}
                                     >
                                         <i className="fas fa-shield-alt"></i>
-                                        Durability: {item.durability ?? item.maxDurability}/{item.maxDurability}
+                                        Durability: {item.broken === true ? 'broken' : (item.durability ?? item.maxDurability)}{item.maxDurability != null ? `/${item.maxDurability}` : ''}
                                     </button>
                                 )}
                                 <button

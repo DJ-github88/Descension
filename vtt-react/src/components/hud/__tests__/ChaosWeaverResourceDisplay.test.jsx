@@ -1,7 +1,13 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom';
 import ChaosWeaverResourceDisplay from '../ChaosWeaverResourceDisplay';
 import { createTileState } from '../../../data/classes/chaosWeaverRules';
+import useGameStore from '../../../store/gameStore';
+import useAuthStore from '../../../store/authStore';
+import useCharacterStore from '../../../store/characterStore';
+import useCharacterTokenStore from '../../../store/characterTokenStore';
+import { useSpellConsequenceStore } from '../../../services/spellConsequenceService';
 
 const tileState = (overrides = {}) => ({ ...createTileState(), ...overrides });
 
@@ -42,6 +48,23 @@ const anomaly = {
 
 const mixedTiles = () =>
   tileState({ available: ['S1', 'S2', 'M1', 'M2'], committed: ['F1'], bound: [], spent: ['F2'] });
+
+beforeEach(() => {
+  jest.restoreAllMocks();
+  useGameStore.setState({ isInMultiplayer: false, isGMMode: false, multiplayerRoom: null });
+  useAuthStore.setState({ user: null });
+  useCharacterStore.setState({ currentCharacterId: null, class: 'Chaos Weaver', classResource: null });
+  useCharacterTokenStore.setState({ characterTokens: [] });
+  useSpellConsequenceStore.setState({ authoredEntries: [], authoredRoomId: null, registryRevision: 0 });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+// =========================================================================
+// 1. Legacy standalone 6-tile rehearsal preservation
+// =========================================================================
 
 test('renders six tokens in four zone lanes with counts and summary text', () => {
   render(<ChaosWeaverResourceDisplay tiles={mixedTiles()} />);
@@ -132,4 +155,193 @@ test('a locked reason renders as a status note', () => {
     />
   );
   expect(screen.getByRole('status')).toHaveTextContent('A draw is locked');
+});
+
+// =========================================================================
+// 2. Calm Die + Coin HUD, ClassTip, Portal Menu & Offline Shift Simulator
+// =========================================================================
+
+test('renders calm die+coin SVG, Mayhem pill, ±1 indicator, and ClassTip via hover, focus, and ? button', () => {
+  const { container } = render(
+    <ChaosWeaverResourceDisplay resource={{ type: 'chaos-weaver-mayhem', mayhem: 2 }} isOwner />
+  );
+
+  const svg = container.querySelector('svg.cw-calm-bar-svg');
+  expect(svg).toBeInTheDocument();
+  expect(svg.querySelector('filter')).toBeNull();
+  expect(svg.getAttribute('aria-label')).toContain('die d?');
+  expect(svg.getAttribute('aria-label')).toContain('50/50 fair coin');
+  expect(svg.getAttribute('aria-label')).toContain('Mayhem 2');
+  expect(svg.getAttribute('aria-label')).toContain('±1');
+  expect(screen.getByText('Mayhem 2')).toBeInTheDocument();
+  expect(screen.getByText(/d\? · ±1/)).toBeInTheDocument();
+
+  // Hover opens ClassTip tooltip
+  const trigger = screen.getByRole('button', { name: /Chaos Weaver.*open menu/i });
+  fireEvent.mouseEnter(trigger);
+  const tooltip = screen.getByRole('tooltip');
+  expect(tooltip).toHaveTextContent('Chaos Weaver');
+  expect(tooltip).toHaveTextContent(/How it works/i);
+  expect(tooltip).toHaveTextContent(/Mayhem: 2/);
+
+  fireEvent.mouseLeave(trigger);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+
+  // Focus opens ClassTip tooltip, blur closes it
+  fireEvent.focus(trigger);
+  expect(screen.getByRole('tooltip')).toBeInTheDocument();
+  fireEvent.blur(trigger);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+
+  // ? button pins tooltip until clicked again
+  const infoBtn = screen.getByRole('button', { name: 'Chaos Weaver info' });
+  fireEvent.click(infoBtn);
+  expect(screen.getByRole('tooltip')).toBeInTheDocument();
+  fireEvent.click(infoBtn);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+});
+
+test('portal click menu opens with all four sections and Escape closes menu and restores trigger focus', () => {
+  render(<ChaosWeaverResourceDisplay resource={{ current: 0, max: 0 }} isOwner />);
+  const trigger = screen.getByRole('button', { name: /Chaos Weaver.*open menu/i });
+  act(() => {
+    trigger.focus();
+  });
+  fireEvent.click(trigger);
+
+  const dialog = screen.getByRole('dialog', { name: 'Chaos Weaver Menu' });
+  expect(dialog).toBeInTheDocument();
+  expect(within(dialog).getByText('Admitted Fair-Die & Fair-Coin Spells')).toBeInTheDocument();
+  expect(within(dialog).getByText('Offline Post-Reveal Shift Simulator')).toBeInTheDocument();
+  expect(within(dialog).getByText('Live Combat Automation')).toBeInTheDocument();
+  expect(within(dialog).getByText('Saved Legacy 6-Tile Rehearsal')).toBeInTheDocument();
+  expect(within(dialog).getByRole('button', { name: 'Settle Post-Reveal Shift (Combat)' })).toBeDisabled();
+  expect(within(dialog).getByText(/Withheld — awaiting D-CW1..D-CW9/)).toBeInTheDocument();
+
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: 'Chaos Weaver Menu' })).toBeNull();
+  expect(trigger).toHaveFocus();
+});
+
+test('offline simulator shows non-monotone #1..#6 table, rolls 1d6, adjusts Mayhem, and clamps ±1 shifts without wrapping', () => {
+  const propResource = { current: 0, max: 0, mayhem: 0 };
+  const snapshot = JSON.stringify(propResource);
+
+  render(<ChaosWeaverResourceDisplay resource={propResource} isOwner />);
+  fireEvent.click(screen.getByRole('button', { name: /Chaos Weaver.*open menu/i }));
+
+  const table = screen.getByRole('list', { name: 'Non-monotone outcome shift table' });
+  const rows = within(table).getAllByRole('listitem');
+  expect(rows).toHaveLength(6);
+  // Non-monotone check: #2 is a 0-damage Ward while #3 is peak 2d8 damage and #5 is healing
+  expect(rows[1].textContent).toContain('0 damage');
+  expect(rows[2].textContent).toContain('2d8 wyrd damage');
+  expect(rows[4].textContent).toContain('healing');
+
+  // Roll #1 (Math.random() = 0 -> face 1)
+  const mathSpy = jest.spyOn(Math, 'random').mockReturnValue(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Roll Outcome (1d6)' }));
+  expect(screen.getByText('#1 · ±1')).toBeInTheDocument();
+
+  // Add Mayhem (+1 twice -> 2), then confirm Shift -1 cannot wrap #1 -> #6
+  fireEvent.click(screen.getByRole('button', { name: '+1 Mayhem' }));
+  fireEvent.click(screen.getByRole('button', { name: '+1 Mayhem' }));
+  expect(screen.getByText('Mayhem 2')).toBeInTheDocument();
+  const shiftDownBtn = screen.getByRole('button', { name: 'Shift -1 (1 Mayhem)' });
+  const shiftUpBtn = screen.getByRole('button', { name: 'Shift +1 (1 Mayhem)' });
+  expect(shiftDownBtn).toBeDisabled();
+  expect(shiftUpBtn).toBeEnabled();
+
+  // Shift +1 from #1 -> #2, spends 1 Mayhem
+  fireEvent.click(shiftUpBtn);
+  expect(screen.getByText('#2 · ±1 (+1)')).toBeInTheDocument();
+  expect(screen.getByText('Mayhem 1')).toBeInTheDocument();
+
+  // Shift -1 back to #1 -> #1, spends 1 Mayhem (0 left)
+  fireEvent.click(screen.getByRole('button', { name: 'Shift -1 (1 Mayhem)' }));
+  expect(screen.getByText('#1 · ±1')).toBeInTheDocument();
+  expect(screen.getByText('Mayhem 0')).toBeInTheDocument();
+
+  // Roll #6 (Math.random() = 0.99 -> face 6) and give 1 Mayhem -> Shift +1 cannot wrap #6 -> #1
+  mathSpy.mockReturnValue(0.99);
+  fireEvent.click(screen.getByRole('button', { name: 'Roll Outcome (1d6)' }));
+  fireEvent.click(screen.getByRole('button', { name: '+1 Mayhem' }));
+  expect(screen.getByRole('button', { name: 'Shift +1 (1 Mayhem)' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Shift -1 (1 Mayhem)' })).toBeEnabled();
+
+  // -1 Mayhem and Zero Mayhem controls
+  fireEvent.click(screen.getByRole('button', { name: '+1 Mayhem' }));
+  expect(screen.getByText('Mayhem 2')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '-1 Mayhem' }));
+  expect(screen.getByText('Mayhem 1')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Zero Mayhem' }));
+  expect(screen.getByText('Mayhem 0')).toBeInTheDocument();
+
+  // Prop object never mutated
+  expect(JSON.stringify(propResource)).toBe(snapshot);
+});
+
+test('in multiplayer, ALL simulator mutations and live shift settlement are disabled with Withheld — awaiting D-CW1..D-CW9', () => {
+  useGameStore.setState({ isInMultiplayer: true, isGMMode: false, multiplayerRoom: { id: 'room-cw' } });
+  useAuthStore.setState({ user: { uid: 'owner-1' } });
+  useCharacterStore.setState({ currentCharacterId: 'cw-1', class: 'Chaos Weaver' });
+  useCharacterTokenStore.setState({
+    characterTokens: [{
+      id: 'pc-1',
+      mapId: 'm',
+      ownerUserId: 'owner-1',
+      character: { id: 'cw-1', class: 'Chaos Weaver', classResource: { type: 'chaos-weaver-mayhem', current: 3, max: 10 } },
+      state: { actorContract: { kind: 'character', roomId: 'room-cw', mapId: 'm', tokenId: 'pc-1', instanceId: 'i-1', ownerUid: 'owner-1', characterId: 'cw-1', primary: true, revision: 1 } }
+    }]
+  });
+
+  render(<ChaosWeaverResourceDisplay resource={{ current: 0, max: 0 }} isOwner />);
+  fireEvent.click(screen.getByRole('button', { name: /Chaos Weaver.*open menu/i }));
+
+  [
+    'Roll Outcome (1d6)',
+    'Shift -1 (1 Mayhem)',
+    'Shift +1 (1 Mayhem)',
+    '+1 Mayhem',
+    '-1 Mayhem',
+    'Zero Mayhem',
+    'Settle Post-Reveal Shift (Combat)'
+  ].forEach((name) => {
+    expect(screen.getByRole('button', { name })).toBeDisabled();
+  });
+  expect(screen.getAllByText(/Withheld — awaiting D-CW1\.\.D-CW9/).length).toBeGreaterThanOrEqual(2);
+});
+
+test('conceals Chaos Weaver state cleanly (Hidden) for an unrelated observer when the actor token is hidden', () => {
+  useGameStore.setState({ isInMultiplayer: true, isGMMode: false, multiplayerRoom: { id: 'room-cw' } });
+  useAuthStore.setState({ user: { uid: 'observer-99' } });
+  useCharacterTokenStore.setState({
+    characterTokens: [{
+      id: 'pc-1',
+      mapId: 'm',
+      ownerUserId: 'owner-1',
+      character: { id: 'cw-1', class: 'Chaos Weaver', classResource: { type: 'chaos-weaver-mayhem', current: 5, naturalRoll: 4 } },
+      state: {
+        hiddenFromPlayers: true,
+        actorContract: { kind: 'character', roomId: 'room-cw', mapId: 'm', tokenId: 'pc-1', instanceId: 'i-1', ownerUid: 'owner-1', characterId: 'cw-1', primary: true, revision: 1 }
+      }
+    }]
+  });
+
+  const { container } = render(
+    <ChaosWeaverResourceDisplay
+      resource={{ type: 'chaos-weaver-mayhem', mayhem: 5, tiles: mixedTiles() }}
+      isOwner={false}
+      ownerUid="owner-1"
+      characterId="cw-1"
+      tokenId="pc-1"
+    />
+  );
+
+  expect(screen.getByText('Hidden')).toBeInTheDocument();
+  expect(container.innerHTML).not.toContain('Mayhem 5');
+  expect(container.innerHTML).not.toContain('S1');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Chaos Weaver.*Hidden/i }));
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

@@ -1,5 +1,6 @@
 const { collector, EVENTS } = require('../services/reactionWindows');
 const actors = require('../services/actorConsequences');
+const ordinaryEvasion = require('../services/ordinaryEvasionAdapter');
 
 function registerReactionWindowHandlers(ctx) {
   const { socket, rooms, players, io, validateRoomMembership, authorityService } = ctx;
@@ -41,6 +42,7 @@ function registerReactionWindowHandlers(ctx) {
       if (event === 'reaction_window_list') {
         actors.keys(data, ['roomId']); reply(collector.snapshot(c.room, c));
       } else if (event === 'reaction_window_open') {
+        ordinaryEvasion.assertParryWindowAllowed(c.room, data?.trigger);
         const opened = collector.open(c.room, c, data); reply(opened.result);
         if (opened.fresh) { notify(c.room, opened.window); }
       } else if (event === 'reaction_window_change') { reply(collector.change(c.room, c, data)); }

@@ -37,7 +37,7 @@ const initialState = {
     maxHistorySize: 10,
 
     // Target HUD position persistence
-    targetHUDPosition: { x: 300, y: 200 },
+    targetHUDPosition: { x: 20, y: 438 },
 
     // Targeting settings
     targetingSettings: {

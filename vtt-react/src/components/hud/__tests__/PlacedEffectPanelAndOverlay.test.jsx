@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { registerStore } from '../../../store/storeRegistry';
 import useGameStore from '../../../store/gameStore';
 import useMapStore from '../../../store/mapStore';
@@ -299,6 +299,155 @@ describe('PlacedEffectPanel & PlacedEffectOverlay', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('placed-effect-panel')).not.toBeInTheDocument();
       expect(screen.queryByTestId('placed-effect-overlay')).not.toBeInTheDocument();
+    });
+  });
+
+  test('GM places an armed trap and uses its map context menu to Reveal to a player and Disarm', async () => {
+    const socket = makeSocket();
+    const armedRecord = {
+      placementId: '55555555-5555-4555-8555-555555555555',
+      contract: 'placed-effect:v1',
+      family: 'trap',
+      armed: true,
+      state: 'armed',
+      visibility: 'owner-and-gm',
+      revealedToUids: [],
+      location: {
+        mapId: 'default',
+        position: { x: 425, y: 325 },
+        shape: 'circle',
+        radiusFeet: 10
+      },
+      owner: PC_REF,
+      definitionRef: DEF_REF,
+      abilityName: 'Frost Snare',
+      displayStatus: 'Armed — 10 ft radius · target: enemy · Snared'
+    };
+    const revealablePlayers = [{ uid: 'finder-uid', label: 'Vex (finder)', characterName: 'Vex' }];
+
+    let currentPlacements = [];
+    let currentRev = 0;
+
+    requestActorEvent.mockImplementation(async (event, payload) => {
+      if (event === 'actor_placed_effect_list') {
+        return {
+          success: true,
+          roomId: ROOM_ID,
+          contract: 'placed-effect:v1',
+          armingApproved: true,
+          revision: currentRev,
+          placements: currentPlacements,
+          revealablePlayers,
+          executableClaim: false
+        };
+      }
+      if (event === 'actor_placed_effect_place') {
+        currentPlacements = [{ ...armedRecord }];
+        currentRev = 1;
+        return {
+          success: true,
+          roomId: ROOM_ID,
+          placement: currentPlacements[0],
+          revision: currentRev,
+          placements: currentPlacements,
+          revealablePlayers
+        };
+      }
+      if (event === 'actor_placed_effect_reveal') {
+        currentPlacements = [{ ...currentPlacements[0], revealedToUids: [payload.targetUid] }];
+        currentRev = 2;
+        return {
+          success: true,
+          roomId: ROOM_ID,
+          placement: currentPlacements[0],
+          revision: currentRev,
+          placements: currentPlacements,
+          revealablePlayers
+        };
+      }
+      if (event === 'actor_placed_effect_disarm') {
+        currentPlacements = [{ ...currentPlacements[0], armed: false, state: 'disarmed', disarmedReason: 'gm-disarm' }];
+        currentRev = 3;
+        return {
+          success: true,
+          roomId: ROOM_ID,
+          placement: currentPlacements[0],
+          revision: currentRev,
+          placements: currentPlacements,
+          revealablePlayers
+        };
+      }
+      return { success: false };
+    });
+
+    useGameStore.setState({
+      multiplayerRoom: { id: ROOM_ID },
+      multiplayerSocket: socket,
+      isGMMode: true,
+      currentMapId: 'default'
+    });
+
+    render(
+      <>
+        <PlacedEffectPanel />
+        <PlacedEffectOverlay gridSystem={mockGridSystem} feetPerTile={5} gridSize={50} currentMapId="default" />
+      </>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Arm placed effect on placement')).toBeChecked();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Place on map' }));
+    const placementBar = await screen.findByRole('region', { name: 'Map placement mode' });
+    const overlayRoot = screen.getByTestId('placed-effect-overlay');
+    expect(placementBar.closest('[data-testid="placed-effect-overlay"]')).toBeNull();
+    expect(overlayRoot.contains(placementBar)).toBe(false);
+    const catcher = await screen.findByTestId('placed-effect-map-catcher');
+    fireEvent.click(catcher, { clientX: 425, clientY: 325 });
+
+    const markerHit = await screen.findByTestId(`placed-marker-hit-${armedRecord.placementId}`);
+    const placeCall = requestActorEvent.mock.calls.find(([evt]) => evt === 'actor_placed_effect_place');
+    expect(placeCall[1]).toMatchObject({ family: 'trap', armed: true });
+
+    // Open trap map context menu via right-click -> click Reveal target player
+    fireEvent.contextMenu(markerHit, { clientX: 425, clientY: 325 });
+    const menu1 = await waitFor(() => {
+      const el = document.querySelector('.unified-context-menu');
+      expect(el).toBeTruthy();
+      return el;
+    });
+    expect(menu1.closest('.peo-root')).toBeNull();
+    expect(within(menu1).getByRole('button', { name: 'Lyra' })).toBeInTheDocument();
+    expect(within(menu1).getByRole('button', { name: 'Vex (finder)' })).toBeInTheDocument();
+    fireEvent.click(within(menu1).getByRole('button', { name: 'Vex (finder)' }));
+
+    await waitFor(() => {
+      const revealCall = requestActorEvent.mock.calls.find(([evt]) => evt === 'actor_placed_effect_reveal');
+      expect(revealCall).toBeTruthy();
+      expect(revealCall[1]).toMatchObject({
+        roomId: ROOM_ID,
+        placementId: armedRecord.placementId,
+        targetUid: 'finder-uid'
+      });
+    });
+
+    // Re-open trap map context menu -> click Disarm
+    fireEvent.contextMenu(markerHit, { clientX: 425, clientY: 325 });
+    const menu2 = await waitFor(() => {
+      const el = document.querySelector('.unified-context-menu');
+      expect(el).toBeTruthy();
+      return el;
+    });
+    fireEvent.click(within(menu2).getByRole('button', { name: 'Disarm' }));
+
+    await waitFor(() => {
+      const disarmCall = requestActorEvent.mock.calls.find(([evt]) => evt === 'actor_placed_effect_disarm');
+      expect(disarmCall).toBeTruthy();
+      expect(disarmCall[1]).toMatchObject({
+        roomId: ROOM_ID,
+        placementId: armedRecord.placementId
+      });
     });
   });
 });

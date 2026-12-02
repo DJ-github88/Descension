@@ -3,29 +3,29 @@
     "proposed": {
       "success": false,
       "code": "awaiting_authorization",
-      "proposalId": "3c77deaf-24c9-4583-938f-f61451ed0bc8",
-      "contentHash": "f5d3b0f1c7f9fc3559278afb895f16dc3834c7d9e9f1ec7a43ccc4f01c590e40"
+      "proposalId": "cb6b715a-61b4-4986-a02d-290f51ccdf7d",
+      "contentHash": "2b9a3f19a09b09652df0cef8b792d0694942f2853bb618523419d5593e006366"
     },
     "pending": [
       {
         "success": false,
         "code": "awaiting_authorization",
-        "proposalId": "3c77deaf-24c9-4583-938f-f61451ed0bc8",
-        "contentHash": "f5d3b0f1c7f9fc3559278afb895f16dc3834c7d9e9f1ec7a43ccc4f01c590e40",
+        "proposalId": "cb6b715a-61b4-4986-a02d-290f51ccdf7d",
+        "contentHash": "2b9a3f19a09b09652df0cef8b792d0694942f2853bb618523419d5593e006366",
         "command": {
           "version": 1,
-          "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-          "commandId": "9111897a-fd92-4d84-8509-c643120c508e",
-          "actionEpoch": "f60af907-0ded-4926-a362-7fac443663ee",
+          "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+          "commandId": "b4f27e02-3ce4-4a78-a8a4-988b97b32aad",
+          "actionEpoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
           "baseCommitSequence": 0,
           "actors": [
             {
               "ref": {
                 "kind": "creature",
-                "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+                "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
                 "mapId": "default",
                 "tokenId": "actor",
-                "instanceId": "4a97c1c2-7402-4868-a495-259a22985e13"
+                "instanceId": "501ef26f-3576-4ea1-ab36-471af78b010b"
               },
               "expectedRevision": 0,
               "finalResources": {
@@ -37,34 +37,34 @@
             }
           ]
         },
-        "submitterUid": "member-mwl3rnrj-2-fb037"
+        "submitterUid": "member-mx26bcgj-2-kxmte"
       }
     ],
     "result": {
       "success": true,
       "receipt": {
         "version": 1,
-        "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-        "commandId": "9111897a-fd92-4d84-8509-c643120c508e",
-        "submitterUid": "member-mwl3rnrj-2-fb037",
-        "contentHash": "f5d3b0f1c7f9fc3559278afb895f16dc3834c7d9e9f1ec7a43ccc4f01c590e40",
-        "admissionEpoch": "f60af907-0ded-4926-a362-7fac443663ee",
+        "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+        "commandId": "b4f27e02-3ce4-4a78-a8a4-988b97b32aad",
+        "submitterUid": "member-mx26bcgj-2-kxmte",
+        "contentHash": "2b9a3f19a09b09652df0cef8b792d0694942f2853bb618523419d5593e006366",
+        "admissionEpoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
         "commitSequence": 1,
         "checkpointRevision": 2,
-        "acceptedAt": 1794944764008,
+        "acceptedAt": 1795976966714,
         "authorization": {
           "kind": "member-proposal-gm",
-          "authorizerUid": "gm-mwl3rnqt-1-ctvwm",
-          "proposalId": "3c77deaf-24c9-4583-938f-f61451ed0bc8"
+          "authorizerUid": "gm-mx26bcg4-1-nniuo",
+          "proposalId": "cb6b715a-61b4-4986-a02d-290f51ccdf7d"
         },
         "actors": [
           {
             "ref": {
               "kind": "creature",
-              "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+              "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
               "mapId": "default",
               "tokenId": "actor",
-              "instanceId": "4a97c1c2-7402-4868-a495-259a22985e13"
+              "instanceId": "501ef26f-3576-4ea1-ab36-471af78b010b"
             },
             "beforeRevision": 0,
             "afterRevision": 1,
@@ -90,11 +90,11 @@
         ]
       },
       "actorSnapshot": {
-        "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+        "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
         "actorProjection": {
           "version": 1,
-          "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-          "epoch": "f60af907-0ded-4926-a362-7fac443663ee",
+          "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+          "epoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
           "cut": 2
         },
         "maps": {
@@ -108,10 +108,10 @@
                   "actorContract": {
                     "version": 1,
                     "kind": "creature",
-                    "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+                    "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
                     "mapId": "default",
                     "tokenId": "actor",
-                    "instanceId": "4a97c1c2-7402-4868-a495-259a22985e13",
+                    "instanceId": "501ef26f-3576-4ea1-ab36-471af78b010b",
                     "revision": 1
                   },
                   "maxHp": 50,
@@ -126,15 +126,15 @@
                   "tempActionPoints": 0,
                   "conditions": []
                 },
-                "ownerUserId": "gm-mwl3rnqt-1-ctvwm"
+                "ownerUserId": "gm-mx26bcg4-1-nniuo"
               }
             },
             "characterTokens": {},
             "creatures": {},
             "actorProjection": {
               "version": 1,
-              "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-              "epoch": "f60af907-0ded-4926-a362-7fac443663ee",
+              "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+              "epoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
               "cut": 2
             }
           }
@@ -156,27 +156,27 @@
         "success": true,
         "receipt": {
           "version": 1,
-          "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-          "commandId": "9111897a-fd92-4d84-8509-c643120c508e",
-          "submitterUid": "member-mwl3rnrj-2-fb037",
-          "contentHash": "f5d3b0f1c7f9fc3559278afb895f16dc3834c7d9e9f1ec7a43ccc4f01c590e40",
-          "admissionEpoch": "f60af907-0ded-4926-a362-7fac443663ee",
+          "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+          "commandId": "b4f27e02-3ce4-4a78-a8a4-988b97b32aad",
+          "submitterUid": "member-mx26bcgj-2-kxmte",
+          "contentHash": "2b9a3f19a09b09652df0cef8b792d0694942f2853bb618523419d5593e006366",
+          "admissionEpoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
           "commitSequence": 1,
           "checkpointRevision": 2,
-          "acceptedAt": 1794944764008,
+          "acceptedAt": 1795976966714,
           "authorization": {
             "kind": "member-proposal-gm",
-            "authorizerUid": "gm-mwl3rnqt-1-ctvwm",
-            "proposalId": "3c77deaf-24c9-4583-938f-f61451ed0bc8"
+            "authorizerUid": "gm-mx26bcg4-1-nniuo",
+            "proposalId": "cb6b715a-61b4-4986-a02d-290f51ccdf7d"
           },
           "actors": [
             {
               "ref": {
                 "kind": "creature",
-                "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+                "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
                 "mapId": "default",
                 "tokenId": "actor",
-                "instanceId": "4a97c1c2-7402-4868-a495-259a22985e13"
+                "instanceId": "501ef26f-3576-4ea1-ab36-471af78b010b"
               },
               "beforeRevision": 0,
               "afterRevision": 1,
@@ -202,11 +202,11 @@
           ]
         },
         "actorSnapshot": {
-          "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+          "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
           "actorProjection": {
             "version": 1,
-            "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-            "epoch": "f60af907-0ded-4926-a362-7fac443663ee",
+            "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+            "epoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
             "cut": 2
           },
           "maps": {
@@ -220,10 +220,10 @@
                     "actorContract": {
                       "version": 1,
                       "kind": "creature",
-                      "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+                      "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
                       "mapId": "default",
                       "tokenId": "actor",
-                      "instanceId": "4a97c1c2-7402-4868-a495-259a22985e13",
+                      "instanceId": "501ef26f-3576-4ea1-ab36-471af78b010b",
                       "revision": 1
                     },
                     "maxHp": 50,
@@ -238,15 +238,15 @@
                     "tempActionPoints": 0,
                     "conditions": []
                   },
-                  "ownerUserId": "gm-mwl3rnqt-1-ctvwm"
+                  "ownerUserId": "gm-mx26bcg4-1-nniuo"
                 }
               },
               "characterTokens": {},
               "creatures": {},
               "actorProjection": {
                 "version": 1,
-                "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-                "epoch": "f60af907-0ded-4926-a362-7fac443663ee",
+                "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+                "epoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
                 "cut": 2
               }
             }
@@ -266,26 +266,26 @@
         "success": true,
         "receipt": {
           "version": 1,
-          "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-          "commandId": "9a7febff-e1c8-43c6-a164-8ee548295266",
-          "submitterUid": "gm-mwl3rnqt-1-ctvwm",
-          "contentHash": "371ae6bfa3404ef8a20732156ae3de6324384e5bdfc935e221f4cda60ff3981c",
-          "admissionEpoch": "f60af907-0ded-4926-a362-7fac443663ee",
+          "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+          "commandId": "30183205-a18f-41c5-a4f2-e5149bbb8128",
+          "submitterUid": "gm-mx26bcg4-1-nniuo",
+          "contentHash": "2463fe5ed627b0e32d0a09891ae5908d3a214e856cc3cd05b61d805b916a1782",
+          "admissionEpoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
           "commitSequence": 2,
           "checkpointRevision": 3,
-          "acceptedAt": 1794944764202,
+          "acceptedAt": 1795976966904,
           "authorization": {
             "kind": "gm",
-            "authorizerUid": "gm-mwl3rnqt-1-ctvwm"
+            "authorizerUid": "gm-mx26bcg4-1-nniuo"
           },
           "actors": [
             {
               "ref": {
                 "kind": "creature",
-                "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+                "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
                 "mapId": "default",
                 "tokenId": "actor",
-                "instanceId": "4a97c1c2-7402-4868-a495-259a22985e13"
+                "instanceId": "501ef26f-3576-4ea1-ab36-471af78b010b"
               },
               "beforeRevision": 1,
               "afterRevision": 2,
@@ -311,11 +311,11 @@
           ]
         },
         "actorSnapshot": {
-          "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+          "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
           "actorProjection": {
             "version": 1,
-            "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-            "epoch": "f60af907-0ded-4926-a362-7fac443663ee",
+            "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+            "epoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
             "cut": 3
           },
           "maps": {
@@ -329,10 +329,10 @@
                     "actorContract": {
                       "version": 1,
                       "kind": "creature",
-                      "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
+                      "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
                       "mapId": "default",
                       "tokenId": "actor",
-                      "instanceId": "4a97c1c2-7402-4868-a495-259a22985e13",
+                      "instanceId": "501ef26f-3576-4ea1-ab36-471af78b010b",
                       "revision": 2
                     },
                     "maxHp": 50,
@@ -347,15 +347,15 @@
                     "tempActionPoints": 0,
                     "conditions": []
                   },
-                  "ownerUserId": "gm-mwl3rnqt-1-ctvwm"
+                  "ownerUserId": "gm-mx26bcg4-1-nniuo"
                 }
               },
               "characterTokens": {},
               "creatures": {},
               "actorProjection": {
                 "version": 1,
-                "roomId": "b5a5372c-a20b-44cd-8c29-1dd1c45052e3",
-                "epoch": "f60af907-0ded-4926-a362-7fac443663ee",
+                "roomId": "740a6d7f-76c9-4a3c-9db7-8da9a0602881",
+                "epoch": "56cbbb2f-d474-43ee-a397-a1c4ca899b98",
                 "cut": 3
               }
             }
@@ -377,13 +377,13 @@
   "B2": {
     "bound": {
       "success": true,
-      "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+      "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
       "actorSnapshot": {
-        "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+        "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
         "actorProjection": {
           "version": 1,
-          "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
-          "epoch": "6a8c0376-58cb-4931-bc38-e2c61aae871b",
+          "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
+          "epoch": "d0ede407-99cd-4add-b835-471c5720d303",
           "cut": 1
         },
         "maps": {
@@ -397,10 +397,10 @@
                   "actorContract": {
                     "version": 1,
                     "kind": "creature",
-                    "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+                    "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
                     "mapId": "default",
                     "tokenId": "actor",
-                    "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b",
+                    "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41",
                     "revision": 0
                   },
                   "maxHp": 50,
@@ -415,15 +415,15 @@
                   "tempActionPoints": 0,
                   "conditions": []
                 },
-                "ownerUserId": "gm-mwl3ro2j-1-0xcov"
+                "ownerUserId": "gm-mx26bcrc-1-c7dbm"
               }
             },
             "characterTokens": {},
             "creatures": {},
             "actorProjection": {
               "version": 1,
-              "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
-              "epoch": "6a8c0376-58cb-4931-bc38-e2c61aae871b",
+              "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
+              "epoch": "d0ede407-99cd-4add-b835-471c5720d303",
               "cut": 1
             }
           }
@@ -431,10 +431,10 @@
       },
       "ref": {
         "kind": "creature",
-        "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+        "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
         "mapId": "default",
         "tokenId": "actor",
-        "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b"
+        "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41"
       },
       "revision": 0,
       "mapId": "default",
@@ -444,10 +444,10 @@
           "actorContract": {
             "version": 1,
             "kind": "creature",
-            "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+            "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
             "mapId": "default",
             "tokenId": "actor",
-            "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b",
+            "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41",
             "revision": 0
           },
           "maxHp": 50,
@@ -462,7 +462,7 @@
           "tempActionPoints": 0,
           "conditions": []
         },
-        "ownerUserId": "gm-mwl3ro2j-1-0xcov"
+        "ownerUserId": "gm-mx26bcrc-1-c7dbm"
       },
       "invalidated": [],
       "durability": "live-only",
@@ -479,26 +479,26 @@
       "success": true,
       "receipt": {
         "version": 1,
-        "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
-        "commandId": "8c07be0d-3d13-430b-a825-fea25bd8150e",
-        "submitterUid": "gm-mwl3ro2j-1-0xcov",
-        "contentHash": "6cf2a87f0b0330b2cf621f0e70cae4d351e8320ce456203c8c47bea9d50fc0c0",
-        "admissionEpoch": "6a8c0376-58cb-4931-bc38-e2c61aae871b",
+        "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
+        "commandId": "80e5120a-8fd4-42a3-b05e-5582eddb8569",
+        "submitterUid": "gm-mx26bcrc-1-c7dbm",
+        "contentHash": "63dfb26bea1d28006499b005a0f0f2426a9d65dfa57e9bb5a81520fa35aef89c",
+        "admissionEpoch": "d0ede407-99cd-4add-b835-471c5720d303",
         "commitSequence": 1,
-        "acceptedAt": 1794944764323,
+        "acceptedAt": 1795976967007,
         "checkpointRevision": null,
         "authorization": {
           "kind": "gm",
-          "authorizerUid": "gm-mwl3ro2j-1-0xcov"
+          "authorizerUid": "gm-mx26bcrc-1-c7dbm"
         },
         "actors": [
           {
             "ref": {
               "kind": "creature",
-              "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+              "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
               "mapId": "default",
               "tokenId": "actor",
-              "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b"
+              "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41"
             },
             "beforeRevision": 0,
             "afterRevision": 1,
@@ -530,10 +530,10 @@
                 "kind": "legacy-manual",
                 "target": {
                   "kind": "creature",
-                  "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+                  "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
                   "mapId": "default",
                   "tokenId": "actor",
-                  "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b"
+                  "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41"
                 },
                 "targetId": "actor",
                 "targetType": "creature",
@@ -546,11 +546,11 @@
         ]
       },
       "actorSnapshot": {
-        "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+        "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
         "actorProjection": {
           "version": 1,
-          "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
-          "epoch": "6a8c0376-58cb-4931-bc38-e2c61aae871b",
+          "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
+          "epoch": "d0ede407-99cd-4add-b835-471c5720d303",
           "cut": 2
         },
         "maps": {
@@ -564,10 +564,10 @@
                   "actorContract": {
                     "version": 1,
                     "kind": "creature",
-                    "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+                    "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
                     "mapId": "default",
                     "tokenId": "actor",
-                    "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b",
+                    "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41",
                     "revision": 1
                   },
                   "maxHp": 50,
@@ -591,10 +591,10 @@
                       "kind": "legacy-manual",
                       "target": {
                         "kind": "creature",
-                        "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+                        "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
                         "mapId": "default",
                         "tokenId": "actor",
-                        "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b"
+                        "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41"
                       },
                       "targetId": "actor",
                       "targetType": "creature",
@@ -604,15 +604,15 @@
                     }
                   ]
                 },
-                "ownerUserId": "gm-mwl3ro2j-1-0xcov"
+                "ownerUserId": "gm-mx26bcrc-1-c7dbm"
               }
             },
             "characterTokens": {},
             "creatures": {},
             "actorProjection": {
               "version": 1,
-              "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
-              "epoch": "6a8c0376-58cb-4931-bc38-e2c61aae871b",
+              "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
+              "epoch": "d0ede407-99cd-4add-b835-471c5720d303",
               "cut": 2
             }
           }
@@ -633,26 +633,26 @@
       "success": true,
       "receipt": {
         "version": 1,
-        "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
-        "commandId": "8c07be0d-3d13-430b-a825-fea25bd8150e",
-        "submitterUid": "gm-mwl3ro2j-1-0xcov",
-        "contentHash": "6cf2a87f0b0330b2cf621f0e70cae4d351e8320ce456203c8c47bea9d50fc0c0",
-        "admissionEpoch": "6a8c0376-58cb-4931-bc38-e2c61aae871b",
+        "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
+        "commandId": "80e5120a-8fd4-42a3-b05e-5582eddb8569",
+        "submitterUid": "gm-mx26bcrc-1-c7dbm",
+        "contentHash": "63dfb26bea1d28006499b005a0f0f2426a9d65dfa57e9bb5a81520fa35aef89c",
+        "admissionEpoch": "d0ede407-99cd-4add-b835-471c5720d303",
         "commitSequence": 1,
-        "acceptedAt": 1794944764323,
+        "acceptedAt": 1795976967007,
         "checkpointRevision": null,
         "authorization": {
           "kind": "gm",
-          "authorizerUid": "gm-mwl3ro2j-1-0xcov"
+          "authorizerUid": "gm-mx26bcrc-1-c7dbm"
         },
         "actors": [
           {
             "ref": {
               "kind": "creature",
-              "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+              "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
               "mapId": "default",
               "tokenId": "actor",
-              "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b"
+              "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41"
             },
             "beforeRevision": 0,
             "afterRevision": 1,
@@ -684,10 +684,10 @@
                 "kind": "legacy-manual",
                 "target": {
                   "kind": "creature",
-                  "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+                  "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
                   "mapId": "default",
                   "tokenId": "actor",
-                  "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b"
+                  "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41"
                 },
                 "targetId": "actor",
                 "targetType": "creature",
@@ -700,11 +700,11 @@
         ]
       },
       "actorSnapshot": {
-        "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+        "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
         "actorProjection": {
           "version": 1,
-          "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
-          "epoch": "6a8c0376-58cb-4931-bc38-e2c61aae871b",
+          "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
+          "epoch": "d0ede407-99cd-4add-b835-471c5720d303",
           "cut": 2
         },
         "maps": {
@@ -718,10 +718,10 @@
                   "actorContract": {
                     "version": 1,
                     "kind": "creature",
-                    "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+                    "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
                     "mapId": "default",
                     "tokenId": "actor",
-                    "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b",
+                    "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41",
                     "revision": 1
                   },
                   "maxHp": 50,
@@ -745,10 +745,10 @@
                       "kind": "legacy-manual",
                       "target": {
                         "kind": "creature",
-                        "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+                        "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
                         "mapId": "default",
                         "tokenId": "actor",
-                        "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b"
+                        "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41"
                       },
                       "targetId": "actor",
                       "targetType": "creature",
@@ -758,15 +758,15 @@
                     }
                   ]
                 },
-                "ownerUserId": "gm-mwl3ro2j-1-0xcov"
+                "ownerUserId": "gm-mx26bcrc-1-c7dbm"
               }
             },
             "characterTokens": {},
             "creatures": {},
             "actorProjection": {
               "version": 1,
-              "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
-              "epoch": "6a8c0376-58cb-4931-bc38-e2c61aae871b",
+              "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
+              "epoch": "d0ede407-99cd-4add-b835-471c5720d303",
               "cut": 2
             }
           }
@@ -807,10 +807,10 @@
           "kind": "legacy-manual",
           "target": {
             "kind": "creature",
-            "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+            "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
             "mapId": "default",
             "tokenId": "actor",
-            "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b"
+            "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41"
           },
           "targetId": "actor",
           "targetType": "creature",
@@ -822,14 +822,14 @@
       "actorContract": {
         "version": 1,
         "kind": "creature",
-        "roomId": "df74c42d-ff49-4e1d-8827-ca3524f4eaec",
+        "roomId": "b1c699c4-406c-44d4-9d40-e990c7c26f7f",
         "mapId": "default",
         "tokenId": "actor",
-        "instanceId": "bafc61cb-fbd9-4a24-be1f-bb468ff6d98b",
+        "instanceId": "2d779723-d16d-45b2-bbce-1c857717bb41",
         "revision": 1,
         "bindingProvenance": {
-          "boundBy": "gm-mwl3ro2j-1-0xcov",
-          "snapshotHash": "abcdaf563d2f983ce45cbc2a387ed1bcf3e757bee5d234787fd7d0ead85517fb",
+          "boundBy": "gm-mx26bcrc-1-c7dbm",
+          "snapshotHash": "7f2b69308cfaa298a098ab85df2632339349aff397bf2f1a7696dd2941973842",
           "selection": "unambiguous"
         }
       },
@@ -848,26 +848,26 @@
       "success": true,
       "receipt": {
         "version": 1,
-        "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
-        "commandId": "b7ad542e-0876-4d26-b675-7ef109ffc43e",
-        "submitterUid": "gm-mwl3ro5j-1-21zah",
-        "contentHash": "dc5b39b5ac658a52baa21cd06f896b15b442ca0e6a52ef6a33e0dd18399a9478",
-        "admissionEpoch": "f0a19e8c-eaa2-4626-b646-c4596a223115",
+        "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
+        "commandId": "a6bfc09e-5291-4c79-92f9-2f7e9f7d7c24",
+        "submitterUid": "gm-mx26bcsm-1-hx349",
+        "contentHash": "8db0b73a29aac74b0a456b086a12806fa147505e837361f01d1f20265090b631",
+        "admissionEpoch": "bcbe68af-13e1-4844-8bb5-973cd2ab891e",
         "commitSequence": 1,
         "checkpointRevision": 2,
-        "acceptedAt": 1794944764441,
+        "acceptedAt": 1795976967058,
         "authorization": {
           "kind": "gm",
-          "authorizerUid": "gm-mwl3ro5j-1-21zah"
+          "authorizerUid": "gm-mx26bcsm-1-hx349"
         },
         "actors": [
           {
             "ref": {
               "kind": "creature",
-              "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
+              "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
               "mapId": "default",
               "tokenId": "actor",
-              "instanceId": "dd735275-a423-4264-805d-3d0953449bfd"
+              "instanceId": "4a028e90-9fb2-4bfe-b716-d8b1d68b3981"
             },
             "beforeRevision": 0,
             "afterRevision": 1,
@@ -893,11 +893,11 @@
         ]
       },
       "actorSnapshot": {
-        "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
+        "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
         "actorProjection": {
           "version": 1,
-          "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
-          "epoch": "f0a19e8c-eaa2-4626-b646-c4596a223115",
+          "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
+          "epoch": "bcbe68af-13e1-4844-8bb5-973cd2ab891e",
           "cut": 2
         },
         "maps": {
@@ -911,10 +911,10 @@
                   "actorContract": {
                     "version": 1,
                     "kind": "creature",
-                    "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
+                    "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
                     "mapId": "default",
                     "tokenId": "actor",
-                    "instanceId": "dd735275-a423-4264-805d-3d0953449bfd",
+                    "instanceId": "4a028e90-9fb2-4bfe-b716-d8b1d68b3981",
                     "revision": 1
                   },
                   "maxHp": 50,
@@ -929,15 +929,15 @@
                   "tempActionPoints": 0,
                   "conditions": []
                 },
-                "ownerUserId": "gm-mwl3ro5j-1-21zah"
+                "ownerUserId": "gm-mx26bcsm-1-hx349"
               }
             },
             "characterTokens": {},
             "creatures": {},
             "actorProjection": {
               "version": 1,
-              "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
-              "epoch": "f0a19e8c-eaa2-4626-b646-c4596a223115",
+              "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
+              "epoch": "bcbe68af-13e1-4844-8bb5-973cd2ab891e",
               "cut": 2
             }
           }
@@ -958,26 +958,26 @@
       "success": true,
       "receipt": {
         "version": 1,
-        "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
-        "commandId": "b7ad542e-0876-4d26-b675-7ef109ffc43e",
-        "submitterUid": "gm-mwl3ro5j-1-21zah",
-        "contentHash": "dc5b39b5ac658a52baa21cd06f896b15b442ca0e6a52ef6a33e0dd18399a9478",
-        "admissionEpoch": "f0a19e8c-eaa2-4626-b646-c4596a223115",
+        "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
+        "commandId": "a6bfc09e-5291-4c79-92f9-2f7e9f7d7c24",
+        "submitterUid": "gm-mx26bcsm-1-hx349",
+        "contentHash": "8db0b73a29aac74b0a456b086a12806fa147505e837361f01d1f20265090b631",
+        "admissionEpoch": "bcbe68af-13e1-4844-8bb5-973cd2ab891e",
         "commitSequence": 1,
         "checkpointRevision": 2,
-        "acceptedAt": 1794944764441,
+        "acceptedAt": 1795976967058,
         "authorization": {
           "kind": "gm",
-          "authorizerUid": "gm-mwl3ro5j-1-21zah"
+          "authorizerUid": "gm-mx26bcsm-1-hx349"
         },
         "actors": [
           {
             "ref": {
               "kind": "creature",
-              "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
+              "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
               "mapId": "default",
               "tokenId": "actor",
-              "instanceId": "dd735275-a423-4264-805d-3d0953449bfd"
+              "instanceId": "4a028e90-9fb2-4bfe-b716-d8b1d68b3981"
             },
             "beforeRevision": 0,
             "afterRevision": 1,
@@ -1003,11 +1003,11 @@
         ]
       },
       "actorSnapshot": {
-        "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
+        "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
         "actorProjection": {
           "version": 1,
-          "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
-          "epoch": "f0a19e8c-eaa2-4626-b646-c4596a223115",
+          "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
+          "epoch": "bcbe68af-13e1-4844-8bb5-973cd2ab891e",
           "cut": 2
         },
         "maps": {
@@ -1021,10 +1021,10 @@
                   "actorContract": {
                     "version": 1,
                     "kind": "creature",
-                    "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
+                    "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
                     "mapId": "default",
                     "tokenId": "actor",
-                    "instanceId": "dd735275-a423-4264-805d-3d0953449bfd",
+                    "instanceId": "4a028e90-9fb2-4bfe-b716-d8b1d68b3981",
                     "revision": 1
                   },
                   "maxHp": 50,
@@ -1039,15 +1039,15 @@
                   "tempActionPoints": 0,
                   "conditions": []
                 },
-                "ownerUserId": "gm-mwl3ro5j-1-21zah"
+                "ownerUserId": "gm-mx26bcsm-1-hx349"
               }
             },
             "characterTokens": {},
             "creatures": {},
             "actorProjection": {
               "version": 1,
-              "roomId": "154641a7-6147-4020-9547-db69ef7ea03f",
-              "epoch": "f0a19e8c-eaa2-4626-b646-c4596a223115",
+              "roomId": "10af18c6-daf1-4861-8dd9-b3d73e303ea3",
+              "epoch": "bcbe68af-13e1-4844-8bb5-973cd2ab891e",
               "cut": 2
             }
           }
@@ -1075,26 +1075,26 @@
       "success": true,
       "receipt": {
         "version": 1,
-        "roomId": "37a7441d-e03e-4c83-85cb-7eb419f25ee6",
-        "commandId": "c0ca3d4b-40c6-4373-a4ea-dbc4f7925d33",
-        "submitterUid": "gm-mwl3ro6t-1-czo9m",
-        "contentHash": "82a0f9fe46a19e9848f158aaf695d4d3dd75ff5708ad79dd83a35be7a97a5a76",
-        "admissionEpoch": "2ce7e0b2-ad56-4a2c-914b-49a7b362d215",
+        "roomId": "dd3f9a03-7c32-4987-aa7b-4e26386f002e",
+        "commandId": "35ffc1b9-c725-4775-b956-ae99ca654209",
+        "submitterUid": "gm-mx26bct9-1-2mwk4",
+        "contentHash": "b5eea37b06dbbde0d28e98ae23f244e20d20c486a4bddb98e15e68e28982a48c",
+        "admissionEpoch": "21bce16b-e4fc-4927-a437-bc339266226e",
         "commitSequence": 1,
         "checkpointRevision": 2,
-        "acceptedAt": 1794944764486,
+        "acceptedAt": 1795976967074,
         "authorization": {
           "kind": "gm",
-          "authorizerUid": "gm-mwl3ro6t-1-czo9m"
+          "authorizerUid": "gm-mx26bct9-1-2mwk4"
         },
         "actors": [
           {
             "ref": {
               "kind": "creature",
-              "roomId": "37a7441d-e03e-4c83-85cb-7eb419f25ee6",
+              "roomId": "dd3f9a03-7c32-4987-aa7b-4e26386f002e",
               "mapId": "default",
               "tokenId": "actor",
-              "instanceId": "696da5f1-14e7-45d8-b091-b96485cdb038"
+              "instanceId": "aaeb4ca6-5c97-4dab-a995-4f80e5b1cdc9"
             },
             "beforeRevision": 0,
             "afterRevision": 1,
@@ -1120,11 +1120,11 @@
         ]
       },
       "actorSnapshot": {
-        "roomId": "37a7441d-e03e-4c83-85cb-7eb419f25ee6",
+        "roomId": "dd3f9a03-7c32-4987-aa7b-4e26386f002e",
         "actorProjection": {
           "version": 1,
-          "roomId": "37a7441d-e03e-4c83-85cb-7eb419f25ee6",
-          "epoch": "2ce7e0b2-ad56-4a2c-914b-49a7b362d215",
+          "roomId": "dd3f9a03-7c32-4987-aa7b-4e26386f002e",
+          "epoch": "21bce16b-e4fc-4927-a437-bc339266226e",
           "cut": 2
         },
         "maps": {
@@ -1138,10 +1138,10 @@
                   "actorContract": {
                     "version": 1,
                     "kind": "creature",
-                    "roomId": "37a7441d-e03e-4c83-85cb-7eb419f25ee6",
+                    "roomId": "dd3f9a03-7c32-4987-aa7b-4e26386f002e",
                     "mapId": "default",
                     "tokenId": "actor",
-                    "instanceId": "696da5f1-14e7-45d8-b091-b96485cdb038",
+                    "instanceId": "aaeb4ca6-5c97-4dab-a995-4f80e5b1cdc9",
                     "revision": 1
                   },
                   "maxHp": 50,
@@ -1156,15 +1156,15 @@
                   "tempActionPoints": 0,
                   "conditions": []
                 },
-                "ownerUserId": "gm-mwl3ro6t-1-czo9m"
+                "ownerUserId": "gm-mx26bct9-1-2mwk4"
               }
             },
             "characterTokens": {},
             "creatures": {},
             "actorProjection": {
               "version": 1,
-              "roomId": "37a7441d-e03e-4c83-85cb-7eb419f25ee6",
-              "epoch": "2ce7e0b2-ad56-4a2c-914b-49a7b362d215",
+              "roomId": "dd3f9a03-7c32-4987-aa7b-4e26386f002e",
+              "epoch": "21bce16b-e4fc-4927-a437-bc339266226e",
               "cut": 2
             }
           }
@@ -1208,26 +1208,26 @@
       "success": true,
       "receipt": {
         "version": 1,
-        "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
-        "commandId": "a9cc9790-0f03-4653-9497-6f84fda491ae",
-        "submitterUid": "gm-mwl3rogf-1-tmh5r",
-        "contentHash": "9ccf56ac25cf948b096ab1d922ddf93b192c21ca1ba67d07deaad15b7ef1708a",
-        "admissionEpoch": "a8f5751d-0ceb-4d8d-a22d-d0b6e2de9014",
+        "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
+        "commandId": "a4d0cb7a-11be-4945-a0d6-feb3e8a25f14",
+        "submitterUid": "gm-mx26bd2b-1-zvx2t",
+        "contentHash": "28f58d72e7825249909d7d63db252372af9768ac1758bc195249f321d9f6bdc6",
+        "admissionEpoch": "c50793c0-24df-43cd-8cd5-cfd01334feae",
         "commitSequence": 1,
         "checkpointRevision": 2,
-        "acceptedAt": 1794944764865,
+        "acceptedAt": 1795976967437,
         "authorization": {
           "kind": "gm",
-          "authorizerUid": "gm-mwl3rogf-1-tmh5r"
+          "authorizerUid": "gm-mx26bd2b-1-zvx2t"
         },
         "actors": [
           {
             "ref": {
               "kind": "creature",
-              "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
+              "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
               "mapId": "default",
               "tokenId": "actor",
-              "instanceId": "167fadf9-d9a6-4a9f-9796-ac6092ccb2a8"
+              "instanceId": "695dbe9a-6ab4-4b5e-8706-75b58d38c88d"
             },
             "beforeRevision": 0,
             "afterRevision": 1,
@@ -1259,10 +1259,10 @@
                 "kind": "effect",
                 "target": {
                   "kind": "creature",
-                  "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
+                  "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
                   "mapId": "default",
                   "tokenId": "actor",
-                  "instanceId": "167fadf9-d9a6-4a9f-9796-ac6092ccb2a8"
+                  "instanceId": "695dbe9a-6ab4-4b5e-8706-75b58d38c88d"
                 },
                 "targetId": "actor",
                 "targetType": "creature",
@@ -1281,10 +1281,10 @@
                 "kind": "effect",
                 "target": {
                   "kind": "creature",
-                  "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
+                  "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
                   "mapId": "default",
                   "tokenId": "actor",
-                  "instanceId": "167fadf9-d9a6-4a9f-9796-ac6092ccb2a8"
+                  "instanceId": "695dbe9a-6ab4-4b5e-8706-75b58d38c88d"
                 },
                 "targetId": "actor",
                 "targetType": "creature",
@@ -1307,10 +1307,10 @@
                 "kind": "legacy-manual",
                 "target": {
                   "kind": "creature",
-                  "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
+                  "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
                   "mapId": "default",
                   "tokenId": "actor",
-                  "instanceId": "167fadf9-d9a6-4a9f-9796-ac6092ccb2a8"
+                  "instanceId": "695dbe9a-6ab4-4b5e-8706-75b58d38c88d"
                 },
                 "targetId": "actor",
                 "targetType": "creature",
@@ -1323,11 +1323,11 @@
         ]
       },
       "actorSnapshot": {
-        "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
+        "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
         "actorProjection": {
           "version": 1,
-          "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
-          "epoch": "a8f5751d-0ceb-4d8d-a22d-d0b6e2de9014",
+          "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
+          "epoch": "c50793c0-24df-43cd-8cd5-cfd01334feae",
           "cut": 2
         },
         "maps": {
@@ -1341,10 +1341,10 @@
                   "actorContract": {
                     "version": 1,
                     "kind": "creature",
-                    "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
+                    "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
                     "mapId": "default",
                     "tokenId": "actor",
-                    "instanceId": "167fadf9-d9a6-4a9f-9796-ac6092ccb2a8",
+                    "instanceId": "695dbe9a-6ab4-4b5e-8706-75b58d38c88d",
                     "revision": 1
                   },
                   "maxHp": 50,
@@ -1368,10 +1368,10 @@
                       "kind": "effect",
                       "target": {
                         "kind": "creature",
-                        "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
+                        "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
                         "mapId": "default",
                         "tokenId": "actor",
-                        "instanceId": "167fadf9-d9a6-4a9f-9796-ac6092ccb2a8"
+                        "instanceId": "695dbe9a-6ab4-4b5e-8706-75b58d38c88d"
                       },
                       "targetId": "actor",
                       "targetType": "creature",
@@ -1390,10 +1390,10 @@
                       "kind": "effect",
                       "target": {
                         "kind": "creature",
-                        "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
+                        "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
                         "mapId": "default",
                         "tokenId": "actor",
-                        "instanceId": "167fadf9-d9a6-4a9f-9796-ac6092ccb2a8"
+                        "instanceId": "695dbe9a-6ab4-4b5e-8706-75b58d38c88d"
                       },
                       "targetId": "actor",
                       "targetType": "creature",
@@ -1416,10 +1416,10 @@
                       "kind": "legacy-manual",
                       "target": {
                         "kind": "creature",
-                        "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
+                        "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
                         "mapId": "default",
                         "tokenId": "actor",
-                        "instanceId": "167fadf9-d9a6-4a9f-9796-ac6092ccb2a8"
+                        "instanceId": "695dbe9a-6ab4-4b5e-8706-75b58d38c88d"
                       },
                       "targetId": "actor",
                       "targetType": "creature",
@@ -1429,15 +1429,15 @@
                     }
                   ]
                 },
-                "ownerUserId": "gm-mwl3rogf-1-tmh5r"
+                "ownerUserId": "gm-mx26bd2b-1-zvx2t"
               }
             },
             "characterTokens": {},
             "creatures": {},
             "actorProjection": {
               "version": 1,
-              "roomId": "b92ad931-03d3-4f54-b509-2d1788e9248a",
-              "epoch": "a8f5751d-0ceb-4d8d-a22d-d0b6e2de9014",
+              "roomId": "1e8dac6a-26f6-4da2-a99b-b5d80250899d",
+              "epoch": "c50793c0-24df-43cd-8cd5-cfd01334feae",
               "cut": 2
             }
           }
@@ -1461,17 +1461,17 @@
     },
     "oldRef": {
       "kind": "creature",
-      "roomId": "bc819f4c-6560-4c28-b170-e96efb47a678",
+      "roomId": "060c31ac-37cd-4329-822d-d213ebcd07ab",
       "mapId": "default",
       "tokenId": "actor",
-      "instanceId": "f08d3471-c0a9-4dc7-849e-75372dc93312"
+      "instanceId": "2af5cad6-48b6-44e6-a192-e14d35ff2df9"
     },
     "newRef": {
       "kind": "creature",
-      "roomId": "bc819f4c-6560-4c28-b170-e96efb47a678",
+      "roomId": "060c31ac-37cd-4329-822d-d213ebcd07ab",
       "mapId": "default",
       "tokenId": "actor",
-      "instanceId": "3adc048e-0d00-4b54-9670-583288e6c1a5"
+      "instanceId": "49625ef7-b911-4e52-9ef8-defb93d38103"
     },
     "newMax": 10,
     "stale": {

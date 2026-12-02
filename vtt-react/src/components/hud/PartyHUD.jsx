@@ -44,6 +44,8 @@ import WeaponStrikeHost from './WeaponStrikePanel';
 import BlockingHost from './BlockingPanel';
 import AcceptedResultNarration from '../combat/AcceptedResultNarration';
 import ActorConsequenceLayer from './ActorConsequenceLayer';
+import PendingCombatDecisionsHUD from './PendingCombatDecisionsHUD';
+import ManualRulingHost from '../social/ManualRulingHost';
 import ReactionWindowHost from './ReactionWindowPanel';
 import RiposteHost from './RipostePanel';
 import { SharedConditionHost } from '../conditions/SharedDefendingEditor';
@@ -52,6 +54,7 @@ import { COMPANION_DRAG_MIME, COMPANION_RECONCILED_MESSAGE, COMPANION_RECONCILE_
     focusPlacedCompanion, listCompanions } from '../../services/companionRecruitment';
 import { findCompanionToken } from '../../services/companionIdentity';
 import { expiryLabel as sharedExpiryLabel } from '../../services/sharedConditionProfile';
+import { conditionDetail } from '../../utils/conditionDetail';
 import { useSharedConditionStore } from '../../services/sharedConditionService';
 // REMOVED: import './styles/ClassResourceBar.css'; // CAUSES CSS POLLUTION - loaded centrally
 
@@ -287,6 +290,13 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
         updateConditionDuration
     } = useConditionStore();
     const { characterTokens, updateCharacterTokenState } = useCharacterTokenStore();
+    // The token state is already the viewer-scoped projection; read speed from that same token.
+    const conditionToken = characterTokens.find(t =>
+        t.playerId === member.id ||
+        t.playerId === member.userId ||
+        t.playerId === member.socketId ||
+        t.id === member.id
+    );
     const [showTooltip, setShowTooltip] = useState(false);
     const [tooltipData, setTooltipData] = useState(null);
     const [tooltipPosition, setTooltipPosition] = useState({ x: 0, y: 0, transformX: -50, transformY: -100 });
@@ -626,6 +636,28 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
         return effectLines.length > 0 ? effectLines.join(', ') : null;
     };
 
+    // Keyboard focus has no pointer coordinates, so anchor the same tooltip to the focused icon.
+    const handleConditionFocus = (e, handler, record) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        handler({
+            currentTarget: e.currentTarget,
+            clientX: rect.left + rect.width / 2,
+            clientY: rect.top + rect.height / 2
+        }, record);
+    };
+    const handleConditionKeyDown = (e) => {
+        if (e.key === 'Escape') {
+            setShowTooltip(false);
+            setTooltipData(null);
+        }
+    };
+    const conditionDetailText = (data) => [
+        data?.title,
+        ...(data?.changes || []),
+        data?.expiry,
+        data?.expiryDetail
+    ].filter(Boolean).join('. ');
+
     // Buff tooltip handlers - Match TargetHUD format
     const handleBuffMouseEnter = (e, buff) => {
         // Clear any existing timeout
@@ -649,12 +681,16 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
             return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
         };
 
-        // Format effects for display
+        // Format effects for display from the committed condition + authenticated timing.
+        const detail = conditionDetail(buff, { token: conditionToken, combat: effectCombat });
         const formattedEffects = formatBuffEffects(buff.effects);
-        const effectSummary = formattedEffects || buff.effectSummary;
+        const effectSummary = detail?.changes?.length ? detail.summary : (formattedEffects || buff.effectSummary);
 
         setTooltipData({
             title: buff.name,
+            changes: detail?.changes?.map(change => change.text) || [],
+            expiry: detail?.timing?.text || null,
+            expiryDetail: detail?.timing?.detail || '',
             effectSummary: effectSummary,
             description: buff.description,
             duration: formatTime(remainingTime, buff.durationType),
@@ -922,11 +958,15 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
             return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
         };
 
+        const detail = conditionDetail(debuff, { token: conditionToken, combat: effectCombat });
         const formattedEffects = formatDebuffEffects(debuff.effects);
-        const effectSummary = formattedEffects || debuff.effectSummary;
+        const effectSummary = detail?.changes?.length ? detail.summary : (formattedEffects || debuff.effectSummary);
 
         setTooltipData({
             title: debuff.name,
+            changes: detail?.changes?.map(change => change.text) || [],
+            expiry: detail?.timing?.text || null,
+            expiryDetail: detail?.timing?.detail || '',
             effectSummary: effectSummary,
             description: debuff.description,
             duration: formatTime(remainingTime, debuff.durationType),
@@ -1872,7 +1912,8 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
                         icon: c.icon || conditionData.icon,
                         color: c.color || conditionData.color,
                         description: c.description || conditionData.description,
-                        type: condType
+                        type: condType,
+                        __conditionRecord: c
                     };
 
                     if (mergedCondition.type === 'buff') {
@@ -1900,6 +1941,7 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
                             <div className="character-buffs" style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                                 {playerBuffs.map((buff) => {
         const remainingTime = getRemainingTime('buff', buff.id);
+        const detail = conditionDetail(buff, { token: conditionToken, combat: effectCombat });
 
                                     // Format time to match TargetHUD
                                     const formatTime = (seconds, durationType = 'minutes') => {
@@ -1934,6 +1976,10 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
                                                     alignItems: 'center',
                                                     justifyContent: 'center'
                                                 }}
+                                                role="button"
+                                                tabIndex={0}
+                                                aria-label={`${buff.name} condition details`}
+                                                title={conditionDetailText({ title: buff.name, changes: detail?.changes?.map(change => change.text), expiry: detail?.timing?.text, expiryDetail: detail?.timing?.detail })}
                                                 onMouseEnter={(e) => {
                                                     e.currentTarget.style.transform = 'scale(1.2)';
                                                     handleBuffMouseEnter(e, buff);
@@ -1943,6 +1989,12 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
                                                     e.currentTarget.style.transform = 'scale(1)';
                                                     handleBuffMouseLeave();
                                                 }}
+                                                onFocus={(e) => handleConditionFocus(e, handleBuffMouseEnter, buff)}
+                                                onBlur={(e) => {
+                                                    e.currentTarget.style.transform = 'scale(1)';
+                                                    handleBuffMouseLeave();
+                                                }}
+                                                onKeyDown={handleConditionKeyDown}
                                                 onContextMenu={(e) => {
                                                     e.preventDefault();
                                                     e.stopPropagation();
@@ -2010,6 +2062,7 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
                             <div className="character-debuffs" style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                                 {playerDebuffs.map((debuff) => {
                                     const remainingTime = getRemainingTime('debuff', debuff.id);
+                                    const detail = conditionDetail(debuff, { token: conditionToken, combat: effectCombat });
 
                                     // Format time to match TargetHUD
                                     const formatTime = (seconds, durationType = 'minutes') => {
@@ -2044,6 +2097,10 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
                                                     alignItems: 'center',
                                                     justifyContent: 'center'
                                                 }}
+                                                role="button"
+                                                tabIndex={0}
+                                                aria-label={`${debuff.name} condition details`}
+                                                title={conditionDetailText({ title: debuff.name, changes: detail?.changes?.map(change => change.text), expiry: detail?.timing?.text, expiryDetail: detail?.timing?.detail })}
                                                 onMouseEnter={(e) => {
                                                     e.currentTarget.style.transform = 'scale(1.2)';
                                                     handleDebuffMouseEnter(e, debuff);
@@ -2053,6 +2110,12 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
                                                     e.currentTarget.style.transform = 'scale(1)';
                                                     handleDebuffMouseLeave();
                                                 }}
+                                                onFocus={(e) => handleConditionFocus(e, handleDebuffMouseEnter, debuff)}
+                                                onBlur={(e) => {
+                                                    e.currentTarget.style.transform = 'scale(1)';
+                                                    handleDebuffMouseLeave();
+                                                }}
+                                                onKeyDown={handleConditionKeyDown}
                                                 onContextMenu={(e) => {
                                                     e.preventDefault();
                                                     e.stopPropagation();
@@ -2223,16 +2286,30 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
                     ) : (
                         <>
                             <div className="equipment-slot-name">{tooltipData.title}</div>
+                            {Array.isArray(tooltipData.changes) && tooltipData.changes.length > 0 && (
+                                <div
+                                    className="condition-current-changes"
+                                    style={{
+                                        fontSize: '12px',
+                                        color: '#34251a',
+                                        fontWeight: '600',
+                                        marginTop: '4px',
+                                        padding: '4px 8px',
+                                        backgroundColor: 'rgba(102, 60, 50, 0.08)',
+                                        borderRadius: '3px',
+                                        borderLeft: '3px solid #663c32'
+                                    }}
+                                >
+                                    <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '2px' }}>Currently changes</div>
+                                    {tooltipData.changes.map(change => <div key={change}>{change}</div>)}
+                                </div>
+                            )}
                             {tooltipData.effectSummary && (
                                 <div style={{
                                     fontSize: '12px',
                                     color: '#34251a',
-                                    fontWeight: '600',
                                     marginTop: '4px',
-                                    padding: '4px 8px',
-                                    backgroundColor: 'rgba(102, 60, 50, 0.08)',
-                                    borderRadius: '3px',
-                                    borderLeft: '3px solid #663c32'
+                                    lineHeight: '1.4'
                                 }}>
                                     {tooltipData.effectSummary}
                                 </div>
@@ -2256,16 +2333,27 @@ const PartyMemberFrame = ({ member, isCurrentPlayer = false, leaderId, onContext
                                     {tooltipData.description}
                                 </div>
                             )}
-                            {tooltipData.duration && (
-                                <div style={{
+                            <div
+                                className="condition-expiry"
+                                style={{
                                     marginTop: '8px',
                                     fontSize: '12px',
                                     color: '#663c32',
-                                    fontWeight: 'bold'
-                                }}>
-                                    Duration: {tooltipData.duration}
-                                </div>
-                            )}
+                                    fontWeight: 'bold',
+                                    lineHeight: '1.4'
+                                }}
+                            >
+                                {tooltipData.expiry
+                                    ? tooltipData.expiry
+                                    : tooltipData.duration
+                                        ? `Duration: ${tooltipData.duration}`
+                                        : null}
+                                {tooltipData.expiryDetail && (
+                                    <div style={{ fontSize: '11px', color: '#7a5a3a', fontWeight: '600' }}>
+                                        {tooltipData.expiryDetail}
+                                    </div>
+                                )}
+                            </div>
                         </>
                     )}
                 </div>,
@@ -4111,7 +4199,7 @@ const PartyHUD = ({ onOpenCharacterSheet, onCreateToken }) => {
 
             <div className="party-hud-frames">
                 {isInMultiplayer && (
-                    <ActorConsequenceLayer><ActorConsequenceControls /><SpellConsequenceHost /><WeaponStrikeHost /><BlockingHost /><AcceptedResultNarration /><ReactionWindowHost /><RiposteHost /><SharedConditionHost /></ActorConsequenceLayer>
+                    <ActorConsequenceLayer><PendingCombatDecisionsHUD /><ManualRulingHost /><ActorConsequenceControls /><SpellConsequenceHost /><WeaponStrikeHost /><BlockingHost /><AcceptedResultNarration /><ReactionWindowHost /><RiposteHost /><SharedConditionHost /></ActorConsequenceLayer>
                 )}
                 {resolvedDisplayMembers.map((member, index) => {
                     const memberKey = getMemberStableKey(member, myIds);

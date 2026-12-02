@@ -419,6 +419,7 @@ The Athien do not love Morvane. They respect it the way a debtor respects a cred
    id: 'velun_neth',
    name: 'Nethien',
         crest: '/assets/images/crests/neth_high_crest.png',
+   portrait: '/assets/images/races/neth_high_portrait_magistrate.jpg',
    illustration: '/assets/images/races/neth_high_city_atropolis.jpg',
    illustrationCaption: '“In Atropolis, every breath is notarized and every promise is recorded in sovereign ink. The law outlives the flesh.” — High Magistrate Vael',
    illustrations: [
@@ -620,6 +621,7 @@ They view the Weft with a mixture of admiration and unease, the Weft see the web
   id: 'kessen_neth',
   name: 'Weft',
         crest: '/assets/images/crests/neth_veldun_crest.png',
+  portrait: '/assets/images/races/neth_veldun_portrait_broker.jpg',
   illustration: '/assets/images/races/neth_veldun_city_canals.jpg',
   illustrationCaption: '“Beneath the grand chanceries lies the Under-Ledger, where debts are settled in dark water and whisper-coin.” — Shadow-Canal Proverb',
   illustrations: [
@@ -841,6 +843,7 @@ They view the Weft with a mixture of admiration and unease, the Weft see the web
     build: 'Gaunt, pale-skinned, breathing mortals with haunted pale-grey eyes',
     pactBound: false
   },
+  portrait: '/assets/images/races/neth_withered_figure_sarenvel.jpg',
   illustration: '/assets/images/races/neth_withered_city_severancehold.jpg',
   illustrationCaption: '“Among the ruins of Severance Hold, the Riven seek the silence that exists beyond all contracts.” — Chronicler of the Severed',
   illustrations: [

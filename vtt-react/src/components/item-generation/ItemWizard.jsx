@@ -21,11 +21,63 @@ import StepAppearance from './steps/StepAppearance';
 import ItemAbilityEditor from './ItemAbilityEditor';
 import { clone } from '../../services/itemAuthoredAbility';
 
+const ACCESSORY_SLOT_SUBTYPES = {
+    ring: 'RING',
+    ring1: 'RING',
+    ring2: 'RING',
+    neck: 'NECKLACE',
+    trinket: 'TRINKET',
+    trinket1: 'TRINKET',
+    trinket2: 'TRINKET'
+};
+
+const CLOTHING_SLOT_SUBTYPES = {
+    shirt: 'SHIRT',
+    tabard: 'TABARD'
+};
+
+const deriveCanonicalSubtype = (type, subtype, slots) => {
+    if (subtype && String(subtype).trim() !== '') {
+        return subtype;
+    }
+    const slotList = Array.isArray(slots) ? slots : [];
+    const lookup = type === 'accessory'
+        ? ACCESSORY_SLOT_SUBTYPES
+        : type === 'clothing'
+            ? CLOTHING_SLOT_SUBTYPES
+            : null;
+    if (!lookup) return subtype;
+    for (const slot of slotList) {
+        const key = typeof slot === 'string' ? slot.toLowerCase() : '';
+        if (lookup[key]) {
+            return lookup[key];
+        }
+    }
+    return subtype;
+};
+
+const resolveWizardImageUrl = (imageUrl, iconId) => {
+    const trimmed = typeof imageUrl === 'string' ? imageUrl.trim() : '';
+    if (trimmed && !/^getIconUrl\s*\(/i.test(trimmed)) {
+        return trimmed;
+    }
+    const legacyMatch = trimmed.match(/^getIconUrl\(\s*['"]([^'"]+)['"]\s*(?:,\s*['"]([^'"]+)['"])?\s*\)$/i);
+    if (legacyMatch && legacyMatch[1] && legacyMatch[1] !== 'undefined' && legacyMatch[1] !== 'null') {
+        return getIconUrl(legacyMatch[1], legacyMatch[2] || 'items');
+    }
+    return iconId ? getIconUrl(iconId, 'items') : null;
+};
+
 export default function ItemWizard({ onClose, onComplete, onCancel, initialData = {}, isEditing = false }) {
 
     const handleClose = (item = null) => {
         if (item && abilityEditing) return;
         if (item) {
+            const resolvedSlots = itemData.type === 'weapon' ?
+                [itemData.weaponSlot] :
+                itemData.slots || [];
+            const resolvedSubtype = deriveCanonicalSubtype(itemData.type, itemData.subtype, resolvedSlots);
+
             const formattedItem = {
                 ...clone(itemData),
                 id: itemData.id || crypto.randomUUID(),
@@ -33,7 +85,7 @@ export default function ItemWizard({ onClose, onComplete, onCancel, initialData 
                 quality: itemData.quality || 'common',
                 description: itemData.description || '',
                 type: itemData.type,
-                subtype: itemData.subtype,
+                subtype: resolvedSubtype,
                 offHandType: itemData.offHandType,
                 hand: itemData.hand,
                 requiredLevel: itemData.requiredLevel || 0,
@@ -46,9 +98,7 @@ export default function ItemWizard({ onClose, onComplete, onCancel, initialData 
                 }),
 
                 // Slots (important for display)
-                slots: itemData.type === 'weapon' ?
-                    [itemData.weaponSlot] :
-                    itemData.slots || [],
+                slots: resolvedSlots,
 
                 // Base stats - preserve structure with values and isPercentage
                 baseStats: itemData.baseStats || {},
@@ -70,7 +120,7 @@ export default function ItemWizard({ onClose, onComplete, onCancel, initialData 
 
                 // Appearance
                 iconId: itemData.iconId,
-                imageUrl: itemData.imageUrl || (itemData.iconId ? `getIconUrl('${itemData.iconId}', 'items')` : null),
+                imageUrl: resolveWizardImageUrl(itemData.imageUrl, itemData.iconId),
 
                 // Set stackable property based on item type
                 stackable: (itemData.type === 'consumable' || itemData.type === 'miscellaneous'),

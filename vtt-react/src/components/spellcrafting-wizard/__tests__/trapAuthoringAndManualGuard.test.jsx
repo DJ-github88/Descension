@@ -723,6 +723,7 @@ describe('Wizard TRAP authoring preservation and GM-managed manual refusal', () 
       fireEvent.click(castConfirmBtn);
     });
 
+    expect(socketEmits).toHaveLength(0);
     expect(useSpellConsequenceStore.getState().owner).toBeNull();
     const sheetNote = screen.getByRole('note');
     expect(sheetNote.textContent).toContain(MANUAL_NOTE);
@@ -743,7 +744,9 @@ describe('Wizard TRAP authoring preservation and GM-managed manual refusal', () 
     expect(mockResourceCalls.consumeClassResource).toHaveLength(0);
     expect(mockResourceCalls.gainClassResource).toHaveLength(0);
     expect(diceCalls).toHaveLength(0);
-    expect(socketEmits).toHaveLength(0);
+    expect(socketEmits.filter(([eventName]) => eventName !== 'combat_log')).toHaveLength(0);
+    expect(socketEmits).toHaveLength(1);
+    expect(socketEmits[0][1]?.notification?.manualNotice?.actionName).toBe('Ember Snare Trap');
     actionBarView.unmount();
 
     // 7. Mounted SpellCastConfirmation (HUD ActionBar path)
@@ -769,7 +772,9 @@ describe('Wizard TRAP authoring preservation and GM-managed manual refusal', () 
     expect(mockResourceCalls.consumeClassResource).toHaveLength(0);
     expect(mockResourceCalls.gainClassResource).toHaveLength(0);
     expect(diceCalls).toHaveLength(0);
-    expect(socketEmits).toHaveLength(0);
+    expect(socketEmits.filter(([eventName]) => eventName !== 'combat_log')).toHaveLength(0);
+    expect(socketEmits).toHaveLength(2);
+    expect(socketEmits[1][1]?.notification?.manualNotice?.actionName).toBe('Ember Snare Trap');
     confirmView.unmount();
   });
 });

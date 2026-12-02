@@ -4441,6 +4441,7 @@ html body .unified-context-menu :is(.context-menu-header, .context-menu-section-
   font-family: 'Cinzel', Georgia, serif !important; color: #5a2a1e !important; letter-spacing: 1.4px;
   border-bottom: 1px solid rgba(154, 122, 52, .45) !important; background: transparent !important;
 }
+html body .unified-context-menu .context-menu-title { color: #5a2a1e !important; text-shadow: none !important; }
 html body .unified-context-menu :is(.context-menu-button, .group-header) {
   font-family: 'Crimson Text', Georgia, serif !important;
   font-size: 14px !important;

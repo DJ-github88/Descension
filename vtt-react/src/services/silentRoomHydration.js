@@ -20,6 +20,7 @@ import useTravelStore from '../store/travelStore';
 import useMapStore from '../store/mapStore';
 import { enterRoomProjection } from '../persistence/mapProjectionBoundary';
 import { hydrateActorConditions, reconcileActorMirrors } from './actorConsequenceService';
+import { hydrateAcceptedReceipts } from './acceptedResultFeed';
 import { prepareActorProjection, retainActorProjectionCandidate } from './actorProjectionOrder';
 
 export const ROOT_ENTITY_MIRRORS = ['tokens', 'characterTokens', 'gridItems'];
@@ -576,6 +577,14 @@ function applyNormalizedSnapshot(snapshot, options, scope) {
   applyGridAndBackgrounds(activeMap, snapshot.global, { full: true });
   applyCombat(snapshot.global.combat || null, { full: true });
   applyGlobalOptionalDomains(snapshot.global, { full: true });
+  if (Array.isArray(snapshot.global?.actorConsequences?.receipts)) {
+    try {
+      hydrateAcceptedReceipts({
+        roomId: options.roomId || null,
+        actorConsequences: snapshot.global.actorConsequences
+      });
+    } catch (_) {}
+  }
 
   return { applied: true, scope, mapIds, activeMapId };
 }

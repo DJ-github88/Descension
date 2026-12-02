@@ -1,8 +1,109 @@
+import { useMemo } from 'react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faComment, faHandSparkles, faFlask } from '@fortawesome/free-solid-svg-icons';
-import { formatComponentName } from './spellFormatterUtils';
+import { formatComponentName, formatMaterialComponentDisplay } from './spellFormatterUtils';
+import { explainExecution } from '../../utils/executionCompatibility';
+import useItemStore from '../../../../store/itemStore';
+import useInventoryStore from '../../../../store/inventoryStore';
+import useCharacterStore from '../../../../store/characterStore';
 
-const useComponentFormatters = ({ spell, library, className }) => {
+const EMPTY_ITEMS = [];
+
+const RAW_ITEM_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const looksLikeItemId = (token) => (
+  typeof token === 'string' &&
+  RAW_ITEM_ID_PATTERN.test(token) &&
+  (/[_-]|\d/.test(token) || token === token.toLowerCase())
+);
+
+/**
+ * Resolve materialComponents (CSV item IDs, object array, or legacy prose) into human-readable labels.
+ * Never exposes raw snake_case/hyphenated item IDs on cards.
+ */
+export function resolveMaterialComponentNames(matComp, items = [], { hasMaterialText = false } = {}) {
+  if (!matComp) {
+    return { labels: [], hasResolvedItemsOrProse: false, hasFallbackOnly: false };
+  }
+
+  const itemList = Array.isArray(items) ? items : [];
+  const rawTokens = Array.isArray(matComp)
+    ? matComp.map(entry => (entry && typeof entry === 'object' ? (entry.name || entry.id || '') : String(entry || ''))).filter(Boolean)
+    : typeof matComp === 'string'
+      ? matComp.split(',').map(part => part.trim()).filter(Boolean)
+      : [];
+
+  const labels = [];
+  let hasResolvedItemsOrProse = false;
+  let hasUnresolvedFallback = false;
+
+  const pushUnique = (label) => {
+    if (label && !labels.includes(label)) {
+      labels.push(label);
+    }
+  };
+
+  for (const token of rawTokens) {
+    const matched = itemList.find(item => item?.id === token);
+    if (matched?.name) {
+      hasResolvedItemsOrProse = true;
+      pushUnique(matched.name);
+      continue;
+    }
+    if (looksLikeItemId(token)) {
+      if (!hasMaterialText) {
+        hasUnresolvedFallback = true;
+        pushUnique('Linked material item');
+      }
+      continue;
+    }
+    hasResolvedItemsOrProse = true;
+    pushUnique(formatComponentName(token));
+  }
+
+  return {
+    labels,
+    hasResolvedItemsOrProse,
+    hasFallbackOnly: !hasResolvedItemsOrProse && hasUnresolvedFallback
+  };
+}
+
+const MATERIAL_STATE_LABELS = {
+  executable: 'Prism-supported',
+  partial: 'Partially automated',
+  blocked: 'Blocked pending decision',
+  unsupported: 'Manual / stored only'
+};
+
+const useComponentFormatters = ({ spell, library, className, compatibilityView = null }) => {
+  const storeItems = useItemStore(state => state?.items);
+  const items = Array.isArray(storeItems)
+    ? storeItems
+    : (Array.isArray(storeItems?.items) ? storeItems.items : EMPTY_ITEMS);
+  const rawInventoryItems = useInventoryStore(state => state?.items);
+  const inventoryItems = Array.isArray(rawInventoryItems) ? rawInventoryItems : EMPTY_ITEMS;
+  const equipment = useCharacterStore(state => state?.equipment || state?.currentCharacter?.equipment || null);
+
+  // Saved/library cards have no live compatibility view. Resolve the real
+  // compatibility state from the existing validator when an explicit B42
+  // focus/ingredient requirement is present; never invent a status.
+  const materialCompatibility = useMemo(() => {
+    if (compatibilityView?.state) return compatibilityView;
+    const refs = spell?.resourceCost?.materialComponentRefs;
+    const structured = spell?.resourceCost?.materialComponents;
+    const hasExplicitMode = (
+      Array.isArray(refs) && refs.some((ref) => typeof ref?.consumeOnCast === 'boolean')
+    ) || (
+      Array.isArray(structured) && structured.some((entry) => typeof entry?.consumeOnCast === 'boolean')
+    );
+    if (!hasExplicitMode) {
+      return null;
+    }
+    try {
+      return explainExecution(spell, {});
+    } catch (_) {
+      return null;
+    }
+  }, [spell, compatibilityView]);
 
   const formatSpellComponents = () => {
     if (!spell) {
@@ -25,10 +126,21 @@ const useComponentFormatters = ({ spell, library, className }) => {
     const somaticText = cost.somaticText ?? spell.somaticText;
     const materialText = cost.materialText ?? spell.materialText;
     const materialComponents = cost.materialComponents ?? spell.materialComponents;
+    const materialComponentRefs = cost.materialComponentRefs ?? spell.materialComponentRefs;
+    const materials = cost.materials ?? spell.materials;
+    const materialDisplay = formatMaterialComponentDisplay({
+      materialComponents,
+      materialComponentRefs,
+      materials,
+      materialText,
+      items,
+      inventoryItems,
+      equipment
+    });
 
     if (verbalText && !compList.includes('verbal')) compList.push('verbal');
     if (somaticText && !compList.includes('somatic')) compList.push('somatic');
-    if ((materialComponents || materialText) && !compList.includes('material')) compList.push('material');
+    if (materialDisplay.hasAny && !compList.includes('material')) compList.push('material');
 
     if (compList.length === 0) return null;
 
@@ -51,13 +163,21 @@ const useComponentFormatters = ({ spell, library, className }) => {
             customText: somaticText || null
           };
         case 'material': {
-          const matDesc = materialText || (typeof materialComponents === 'string' && materialComponents ? materialComponents : null);
+          const matParts = [];
+          if (materialDisplay.hasItems) {
+            matParts.push(materialDisplay.itemsSummary);
+          }
+          if (materialDisplay.hasNotes) {
+            matParts.push(materialDisplay.hasItems ? `Notes: ${materialDisplay.notesText}` : materialDisplay.notesText);
+          }
+          const matDesc = matParts.join(' · ') || null;
           return {
             type: 'material',
             symbol: 'M',
             name: 'Material',
-            description: (matDesc && formatComponentName(matDesc)) || 'Material component required (no specific materials authored; GM/tabletop-managed)',
-            customText: matDesc || null
+            description: matDesc || 'Material component required (no specific materials authored; GM/tabletop-managed)',
+            customText: matDesc,
+            skipFormatName: true
           };
         }
         default: {
@@ -97,7 +217,7 @@ const useComponentFormatters = ({ spell, library, className }) => {
             </span>
             {component.customText && (
               <span className="component-custom-text">
-                {formatComponentName(component.customText)}
+                {component.skipFormatName ? component.customText : formatComponentName(component.customText)}
               </span>
             )}
           </div>
@@ -110,30 +230,86 @@ const useComponentFormatters = ({ spell, library, className }) => {
   const formatMaterialComponentsText = () => {
     if (!spell) return null;
     const cost = spell.resourceCost || {};
-    const materialComponents = [];
-
     const matComp = cost.materialComponents ?? spell.materialComponents;
+    const matRefs = cost.materialComponentRefs ?? spell.materialComponentRefs;
+    const matMaterials = cost.materials ?? spell.materials;
     const matText = cost.materialText ?? spell.materialText;
+    const matDisplay = formatMaterialComponentDisplay({
+      materialComponents: matComp,
+      materialComponentRefs: matRefs,
+      materials: matMaterials,
+      materialText: matText,
+      items,
+      inventoryItems,
+      equipment
+    });
 
-    if (matComp && Array.isArray(matComp)) {
-      materialComponents.push(...matComp.map(item => formatComponentName(item.name || item)));
-    } else if (matComp && typeof matComp === 'string' && matComp.trim()) {
-      materialComponents.push(formatComponentName(matComp.trim()));
-    }
-    if (matText && typeof matText === 'string' && matText.trim()) {
-      const formatted = formatComponentName(matText.trim());
-      if (!materialComponents.includes(formatted)) {
-        materialComponents.push(formatted);
-      }
-    }
+    if (!matDisplay.hasAny) return null;
 
-    if (materialComponents.length === 0) return null;
+    const materialCompatibilityState = compatibilityView?.state || materialCompatibility?.state || null;
+    const materialCompatibilityLabel = materialCompatibilityState
+      ? (MATERIAL_STATE_LABELS[materialCompatibilityState] || materialCompatibilityState)
+      : null;
+    const hasExplicitModes = Boolean(matDisplay.hasExplicitModes);
+    const consumedCount = matDisplay.entries.filter((entry) => entry.consumeOnCastExplicit && entry.consumeOnCast).length;
+    const focusCount = matDisplay.entries.filter((entry) => entry.consumeOnCastExplicit && !entry.consumeOnCast).length;
+    let materialRuleNote;
+    if (!hasExplicitModes) {
+      materialRuleNote = ' (not automatically consumed; GM/tabletop-managed)';
+    } else if (consumedCount > 0 && focusCount > 0) {
+      materialRuleNote = ' (Reusable focus stays owned; Consumed ingredient is deducted on cast)';
+    } else if (consumedCount > 0) {
+      materialRuleNote = ' (Consumed ingredient · deducted on cast with AP, mana, and effects)';
+    } else {
+      materialRuleNote = ' (Reusable focus · stays owned; ownership checked at approval and cast)';
+    }
 
     return (
       <div className="pf-spell-material-components">
         <span className="material-label">Materials: </span>
-        <span className="material-list">{materialComponents.join(', ')}</span>
-        <span className="material-note"> (not automatically consumed; GM/tabletop-managed)</span>
+        {matDisplay.hasItems && matDisplay.hasNotes ? (
+          <>
+            <span className="material-list" data-material-refs="true">{matDisplay.itemsSummary}</span>
+            <span className="material-custom-note" data-material-notes="true">
+              {' · '}
+              <span className="material-custom-note-label">Notes: </span>
+              <span className="material-custom-note-text">{matDisplay.notesText}</span>
+            </span>
+          </>
+        ) : matDisplay.hasItems ? (
+          <span className="material-list" data-material-refs="true">{matDisplay.itemsSummary}</span>
+        ) : (
+          <span className="material-list" data-material-notes="true">{matDisplay.notesText}</span>
+        )}
+        <span className="material-note">{materialRuleNote}</span>
+        {materialCompatibilityLabel && (
+          <span
+            className="material-compat-status"
+            data-material-compat-state={materialCompatibilityState}
+          >
+            {' '}· {materialCompatibilityLabel}
+          </span>
+        )}
+        {matDisplay.entries.length > 0 && (
+          <div className="material-ownership-list" data-material-ownership-list="true">
+            {matDisplay.entries.map((entry) => (
+              <span
+                key={entry.id}
+                className={`material-ownership-badge ${entry.owned ? 'is-owned' : 'is-missing'}`}
+                data-material-id={entry.id}
+                data-material-owned={entry.owned ? 'true' : 'false'}
+                data-material-owned-qty={String(entry.ownedQuantity || 0)}
+                data-material-decoy={entry.hasSameNameDecoy ? 'true' : 'false'}
+                data-material-mode={entry.mode}
+                data-material-consume-on-cast={entry.consumeOnCast ? 'true' : 'false'}
+                data-material-quantity={String(entry.quantityPerCast)}
+                data-material-mode-explicit={entry.consumeOnCastExplicit ? 'true' : 'false'}
+              >
+                {entry.consumeOnCastExplicit ? entry.cardLabel : entry.gmManagedLabel}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
     );
   };

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import { TokenCombatFloats } from '../combat/FloatingCombatText';
 import { createPortal } from 'react-dom';
 import useCharacterStore from '../../store/characterStore';
@@ -810,9 +810,30 @@ const CharacterToken = ({
 
       // Update token position to final position (should already be there, but ensure it)
       updateCharacterTokenPosition(pendingTokenId, finalPosition);
+      setLocalPosition({ x: finalPosition.x, y: finalPosition.y });
+      lastPositionUpdateRef.current = Date.now();
 
       // Track the movement and spend the required AP
       confirmMovement(pendingTokenId, requiredAP, totalDistance);
+
+      // Sync confirmed combat movement to multiplayer (and trigger server-side placed effects)
+      if (isInMultiplayer && multiplayerSocket && multiplayerSocket.connected && finalPosition) {
+        const movedToken = (characterTokens || []).find(t => t.id === pendingTokenId) || token;
+        const moveRouting = buildCharacterMoveRouting(movedToken, useGameStore.getState().multiplayerRoom);
+        if (!window.recentTokenMovements) window.recentTokenMovements = new Map();
+        window.recentTokenMovements.set(`token_${pendingTokenId}`, {
+          position: { x: finalPosition.x, y: finalPosition.y },
+          timestamp: Date.now(),
+          isLocal: true
+        });
+        multiplayerSocket.emit('character_moved', {
+          tokenId: pendingTokenId,
+          characterId: movedToken?.playerId || tokenPlayerId,
+          position: { x: Math.round(finalPosition.x), y: Math.round(finalPosition.y) },
+          ...moveRouting,
+          isDragging: false
+        });
+      }
 
       // Clear the pending confirmation
       clearPendingMovementConfirmation();
@@ -853,6 +874,11 @@ const CharacterToken = ({
     if (isSelectionMode) {
       toggleTokenSelection(tokenId);
       setShowTooltip(false);
+      window.tokenInteractionActive = false;
+      window.tokenInteractionTimestamp = null;
+      window._isDraggingToken = false;
+      window.multiplayerDragState?.delete('character');
+      clearMovementVisualization();
       return;
     }
 
@@ -894,6 +920,11 @@ const CharacterToken = ({
           matchIsPlayerToken: token?.isPlayerToken === true
         });
         setShowTooltip(false);
+        window.tokenInteractionActive = false;
+        window.tokenInteractionTimestamp = null;
+        window._isDraggingToken = false;
+        window.multiplayerDragState?.delete('character');
+        clearMovementVisualization();
         return;
       }
     }
@@ -902,6 +933,11 @@ const CharacterToken = ({
     if (isInCombat && !isMyTurn) {
       console.log('Cannot move character token - not your turn in combat');
       setShowTooltip(false);
+      window.tokenInteractionActive = false;
+      window.tokenInteractionTimestamp = null;
+      window._isDraggingToken = false;
+      window.multiplayerDragState?.delete('character');
+      clearMovementVisualization();
       return;
     }
 
@@ -955,11 +991,6 @@ const CharacterToken = ({
           return next;
         });
         return;
-      }
-
-      // Handle combat selection mode
-      if (isSelectionMode) {
-        toggleTokenSelection(tokenId);
       }
     }
   };
@@ -1165,18 +1196,28 @@ const CharacterToken = ({
 
         if (wasClick) {
           // This was a click, not a drag
-          // Removed excessive logging for performance
           setIsMouseDown(false);
           isMouseDownRef.current = false;
           setMouseDownPosition(null);
           setDragStartPosition(null);
+          window.tokenInteractionActive = false;
+          window.tokenInteractionTimestamp = null;
+          window._isDraggingToken = false;
+          window.multiplayerDragState?.delete('character');
+          clearMovementVisualization();
           return;
         } else {
           // Movement was significant but dragging never started - this shouldn't happen
           // but handle it gracefully by doing nothing (reset state)
           setIsMouseDown(false);
+          isMouseDownRef.current = false;
           setMouseDownPosition(null);
           setDragStartPosition(null);
+          window.tokenInteractionActive = false;
+          window.tokenInteractionTimestamp = null;
+          window._isDraggingToken = false;
+          window.multiplayerDragState?.delete('character');
+          clearMovementVisualization();
           return;
         }
       }
@@ -1255,6 +1296,16 @@ const CharacterToken = ({
         setLocalPosition({ x: dragStartPosition.x, y: dragStartPosition.y });
         updateCharacterTokenPosition(tokenId, { x: dragStartPosition.x, y: dragStartPosition.y });
         lastPositionUpdateRef.current = Date.now();
+        setIsDragging(false);
+        setIsMouseDown(false);
+        setMouseDownPosition(null);
+        setDragStartPosition(null);
+        pendingWorldPosRef.current = null;
+        window._isDraggingToken = false;
+        window.tokenInteractionActive = false;
+        window.tokenInteractionTimestamp = null;
+        window.multiplayerDragState?.delete('character');
+        clearMovementVisualization();
         return;
       }
 
@@ -1303,7 +1354,19 @@ const CharacterToken = ({
             });
             if (combatPath?.blocked) {
               setLocalPosition(dragStartPosition);
+              updateCharacterTokenPosition(tokenId, { x: dragStartPosition.x, y: dragStartPosition.y });
+              lastPositionUpdateRef.current = Date.now();
               setShowTooltip(false);
+              setIsDragging(false);
+              setIsMouseDown(false);
+              setMouseDownPosition(null);
+              setDragStartPosition(null);
+              pendingWorldPosRef.current = null;
+              window._isDraggingToken = false;
+              window.tokenInteractionActive = false;
+              window.tokenInteractionTimestamp = null;
+              window.multiplayerDragState?.delete('character');
+              clearMovementVisualization();
               return;
             }
           } catch (combatPathErr) {
@@ -1353,6 +1416,10 @@ const CharacterToken = ({
               isDragging: false
             });
           }
+        } else {
+          setLocalPosition({ x: dragStartPosition.x, y: dragStartPosition.y });
+          updateCharacterTokenPosition(tokenId, { x: dragStartPosition.x, y: dragStartPosition.y });
+          lastPositionUpdateRef.current = Date.now();
         }
       } else {
         // Not in combat - send final position to multiplayer
@@ -1519,25 +1586,73 @@ const CharacterToken = ({
     setShowContextMenu(true);
   };
 
-  // Close context menu when clicking outside and cleanup tooltip timeout
+  const [clampedMenuPos, setClampedMenuPos] = useState(null);
+  const [flipSubmenuLeft, setFlipSubmenuLeft] = useState(false);
+  const submenuRef = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!showContextMenu) {
+      setClampedMenuPos(null);
+      setFlipSubmenuLeft(false);
+      return;
+    }
+    const el = contextMenuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = rect.width || 180;
+    const height = rect.height || 240;
+    const left = Math.max(8, Math.min(contextMenuPosition.x, Math.max(8, vw - width - 8)));
+    const top = Math.max(8, Math.min(contextMenuPosition.y, Math.max(8, vh - height - 8)));
+    const shouldFlip = (left + width + 160 > vw - 8) && (left - 160 >= 8);
+    setClampedMenuPos({ left, top });
+    setFlipSubmenuLeft(shouldFlip);
+  }, [showContextMenu, contextMenuPosition]);
+
+  useLayoutEffect(() => {
+    const sub = submenuRef.current;
+    if (!sub) return;
+    sub.style.top = '0px';
+    if (!showContextMenu || hoveredMenuItem === null) return;
+    const rect = sub.getBoundingClientRect();
+    const maxBottom = window.innerHeight - 8;
+    if (rect.bottom > maxBottom) {
+      const maxShiftUp = Math.max(0, rect.top - 8);
+      const shiftUp = Math.min(rect.bottom - maxBottom, maxShiftUp);
+      sub.style.top = `${-shiftUp}px`;
+    }
+  }, [showContextMenu, hoveredMenuItem, clampedMenuPos]);
+
+  // Close context menu when clicking outside or pressing Escape
   useEffect(() => {
+    if (!showContextMenu) return undefined;
+
     const handleClickOutside = (e) => {
-      // Don't close if clicking on context menu or its children
       if (contextMenuRef.current && !contextMenuRef.current.contains(e.target)) {
-        // Use a small delay to allow onClick handlers to execute first
-        setTimeout(() => {
-          setShowContextMenu(false);
-        }, 10);
+        setShowContextMenu(false);
+        setHoveredMenuItem(null);
       }
     };
 
-    if (showContextMenu) {
-      // Use click instead of mousedown to allow onClick handlers to execute first
-      document.addEventListener('click', handleClickOutside, true);
-    }
+    const handleEscapeKey = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        setShowContextMenu(false);
+        setHoveredMenuItem(null);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside, true);
+    document.addEventListener('contextmenu', handleClickOutside, true);
+    document.addEventListener('keydown', handleEscapeKey, true);
 
     return () => {
-      document.removeEventListener('click', handleClickOutside, true);
+      document.removeEventListener('mousedown', handleClickOutside, true);
+      document.removeEventListener('contextmenu', handleClickOutside, true);
+      document.removeEventListener('keydown', handleEscapeKey, true);
     };
   }, [showContextMenu]);
 
@@ -2782,15 +2897,23 @@ const CharacterToken = ({
           });
         }
 
+        const menuLeft = clampedMenuPos
+          ? clampedMenuPos.left
+          : Math.max(8, Math.min(contextMenuPosition.x, Math.max(8, window.innerWidth - 280)));
+        const menuTop = clampedMenuPos
+          ? clampedMenuPos.top
+          : Math.max(8, Math.min(contextMenuPosition.y, Math.max(8, window.innerHeight - 260)));
+
         return createPortal(
           <div
             ref={contextMenuRef}
-            className="context-menu-container"
+            className={`context-menu-container${flipSubmenuLeft ? ' submenu-flip-left' : ''}`}
             style={{
               position: 'fixed',
-              left: contextMenuPosition.x,
-              top: contextMenuPosition.y,
-              zIndex: 10000,
+              left: menuLeft,
+              top: menuTop,
+              zIndex: 100000,
+              overflow: 'visible',
               backgroundColor: '#f0e6d2',
               border: '2px solid #a08c70',
               borderRadius: '8px',
@@ -2800,12 +2923,13 @@ const CharacterToken = ({
               padding: '0',
               display: 'flex',
               gap: '0',
-              minWidth: hoveredMenuItem !== null && menuItems[hoveredMenuItem]?.submenu ? '280px' : '160px'
+              minWidth: '160px'
             }}
             onMouseLeave={() => {
               // Close menu when mouse leaves entire container
               setHoveredMenuItem(null);
             }}
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Main menu items */}
@@ -2868,16 +2992,23 @@ const CharacterToken = ({
             {/* Submenu - always rendered but only visible when hovering */}
             {menuItems[hoveredMenuItem]?.submenu && (
               <div
+                ref={submenuRef}
                 style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: flipSubmenuLeft ? 'auto' : '100%',
+                  right: flipSubmenuLeft ? '100%' : 'auto',
+                  zIndex: 100001,
+                  pointerEvents: 'auto',
                   display: 'flex',
                   flexDirection: 'column',
                   backgroundColor: '#f0e6d2',
                   border: '1px solid #a08c70',
-                  borderLeft: 'none',
-                  borderRadius: '0 4px 4px 0',
+                  borderLeft: flipSubmenuLeft ? '1px solid #a08c70' : 'none',
+                  borderRight: flipSubmenuLeft ? 'none' : '1px solid #a08c70',
+                  borderRadius: flipSubmenuLeft ? '4px 0 0 4px' : '0 4px 4px 0',
                   padding: '8px 4px',
-                  minWidth: '130px',
-                  marginLeft: '4px',
+                  minWidth: '140px',
                   opacity: hoveredMenuItem !== null ? 1 : 0,
                   visibility: hoveredMenuItem !== null ? 'visible' : 'hidden',
                   transition: 'opacity 0.1s ease, visibility 0.1s ease'

@@ -36,11 +36,18 @@ import CompactSpellCard from './CompactSpellCard';
 import { extractPeriodicTiming, getPeriodicTimingPoints, formatAuthoredExpiry } from './spellTimingPresentation';
 import { authoredSaveDisclosure } from './spellSavePresentation';
 import { authoredTriggerDisclosure } from './spellTriggerPresentation';
+import { missingHealthDisclosure } from './healthFormulaDisclosure';
 import SpellBehaviorFlow from './SpellBehaviorFlow';
 import SpellCardHeader from './SpellCardHeader';
 import RollableTableSummary from './RollableTableSummary';
 import ProphecySummary from './ProphecySummary';
 import { useSpellLibrary } from '../../context/SpellLibraryContext';
+import {
+  readTickFormulas,
+  tickKindForEffectTypes,
+  tickFormulasText,
+  hasVariedTickFormulas
+} from '../../utils/channelTickFormulas';
 import { calculateManaCost } from '../../core/mechanics/resourceManager';
 import { normalizeSpell } from '../../core/utils/spellNormalizer';
 import useCharacterStore from '../../../../store/characterStore';
@@ -251,6 +258,7 @@ const UnifiedSpellCard = ({
  rollableTableData = null,
  categories = [],
  behaviorRecord = null,
+ compatibilityView = null,
  ...props
 }) => {
  // Get library context for proc system spell lookup
@@ -298,7 +306,7 @@ const UnifiedSpellCard = ({
  const { enhanceFormulaDisplay, getRarityClass, getSpellSchoolClass, getBorderColor, getSpellIcon } = useSpellMeta({ spell });
  const { formatCastTime, formatRange, formatEffectTargeting, formatTargetingType, formatPropagation, formatDuration, formatCooldown, formatTypeSpecificBullets } = useTargetingFormatters({ spell });
  const { getResourceIcon, getResourceColor, formatResourceCosts } = useResourceFormatters({ spell, variant, className, library });
- const { formatSpellComponents, formatMaterialComponentsText, formatMechanics, formatGraduatedEffects, processMechanicConfig } = useComponentFormatters({ spell, library, className });
+ const { formatSpellComponents, formatMaterialComponentsText, formatMechanics, formatGraduatedEffects, processMechanicConfig } = useComponentFormatters({ spell, library, className, compatibilityView });
  const { formatChanceOnHit, formatTriggerId, formatTriggerText, formatTriggerForConditionalDisplay } = useTriggerFormatters({ spell, library });
  const { getDamageTypeSuffix, formatCriticalHit, formatSavingThrow, formatDamage, formatHealing, formatCombinedHealing, getDamageTypes, getSpellTags } = useDamageHealingFormatters({ spell, variant, enhanceFormulaDisplay });
  const { formatStatusEffectDetails, formatBuffEffects, formatPurificationEffects, formatDebuffEffects } = useStatusEffectFormatters({ spell, library, categories, formatSavingThrow });
@@ -475,6 +483,28 @@ const UnifiedSpellCard = ({
  }
 
  // Regular spell card rendering for all other variants
+ const channelTickSource = spellProp || spell;
+ const channelTickKind = tickKindForEffectTypes(channelTickSource?.effectTypes || spell?.effectTypes);
+ const channelTickConfig = channelTickSource?.channelingConfig
+  || channelTickSource?.authoredDraft?.channelingConfig
+  || spell?.channelingConfig
+  || spell?.authoredDraft?.channelingConfig
+  || null;
+ const channelTickDuration = channelTickConfig?.maxDuration
+  ?? channelTickSource?.typeConfig?.maxChannelDuration
+  ?? spell?.typeConfig?.maxChannelDuration
+  ?? 3;
+ const channelTickBase = channelTickKind === 'healing'
+  ? (channelTickSource?.healingConfig?.formula || spell?.healingConfig?.formula || '')
+  : (channelTickSource?.damageConfig?.formula || spell?.damageConfig?.formula || '');
+ const channelTickRead = channelTickKind
+  ? readTickFormulas(channelTickConfig?.perRoundFormulas, channelTickDuration, channelTickKind, channelTickBase)
+  : { ok: false, absent: true, formulas: [] };
+ const channelTickSequence = channelTickRead.ok && !channelTickRead.absent && hasVariedTickFormulas(channelTickRead.formulas)
+  ? tickFormulasText(channelTickRead.formulas)
+  : '';
+ const healthDisclosure = missingHealthDisclosure(spell);
+
  return (
   <div
    className={`pf-spell-card wow-spell-card ${variant} ${getRarityClass()} ${getSpellSchoolClass()} ${isSelected ? 'selected' : ''} ${className}`}
@@ -507,6 +537,24 @@ const UnifiedSpellCard = ({
     getDamageTypes={getDamageTypes}
    />
 
+   {healthDisclosure && (
+    <div
+     data-testid="spell-missing-health-disclosure"
+     style={{
+      margin: '0 14px 8px',
+      padding: '7px 9px',
+      borderRadius: '4px',
+      border: '1px solid rgba(139, 115, 85, 0.35)',
+      background: 'rgba(139, 115, 85, 0.08)',
+      color: 'rgba(88, 68, 50, 0.98)',
+      fontSize: '12px',
+      lineHeight: 1.35
+     }}
+    >
+     <strong>Missing-health formula.</strong> {healthDisclosure}
+    </div>
+   )}
+
    {/* Card Body */}
    {(showDescription || (showStats && ((spell?.effectTypes && spell.effectTypes.length > 0) || Boolean(spell?.mechanicsConfig?.hunterFlow?.enabled || spell?.specialMechanics?.hunterFlow?.enabled || rollableTableData?.enabled || spell?.rollableTable?.enabled || spell?.mechanicsConfig?.rollableTable?.enabled))) || Boolean(spell?.ancestry?.requires || spell?.requirement)) && (
     <div className="pf-spell-card-body wow-spell-card-body">
@@ -514,6 +562,29 @@ const UnifiedSpellCard = ({
      {spell?.description && (
       <div className="item-description">
        {renderRichDescription(spell.description)}
+      </div>
+     )}
+
+     {channelTickSequence && (
+      <div
+       className="channel-tick-sequence"
+       data-testid="spell-card-channel-ticks"
+       style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+        flexWrap: 'wrap',
+        margin: '6px 0 10px',
+        padding: '6px 9px',
+        borderRadius: '4px',
+        background: 'rgba(0, 0, 0, 0.18)',
+        border: '1px solid rgba(102, 204, 255, 0.25)'
+       }}
+      >
+       <span style={{ fontSize: '11px', fontWeight: 'bold', letterSpacing: '0.04em', textTransform: 'uppercase', color: 'rgba(139, 115, 85, 0.95)' }}>
+        Channel ticks
+       </span>
+       <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#2f4f6f' }}>{channelTickSequence}</span>
       </div>
      )}
 
@@ -728,6 +799,8 @@ const UnifiedSpellCard = ({
        spellProp?.authoredDraft ||
        spellProp?.spellType === 'CHANNELED' ||
        spellProp?.controlConfig?.authoredCondition ||
+       spellProp?.buffConfig ||
+       spellProp?.debuffConfig ||
        spellProp?.mechanicsConfig?.hunterFlow?.enabled ||
        spellProp?.specialMechanics?.hunterFlow?.enabled ||
        spellProp?.rollableTable?.enabled ||
@@ -743,7 +816,7 @@ const UnifiedSpellCard = ({
        hasProphecy || hasRollableTable || hasStatusEffects;
 
       const behaviorFlowBlock = hasBehaviorRecord ? (
-       <SpellBehaviorFlow record={behaviorRecord || spellProp} compact />
+       <SpellBehaviorFlow record={behaviorRecord || spellProp} compatibilityView={compatibilityView} compact />
       ) : null;
 
       const statContent = (
@@ -3652,33 +3725,52 @@ const UnifiedSpellCard = ({
             }
 
             // Add consolidated stat changes if any exist
+            const formatDebuffExpiryText = (durationType, durationValue) => {
+             if (durationType === 'gm_manual') return 'GM removes';
+             if (durationType === 'target_turn_start' || durationType === 'target_turn_end') {
+              const isStart = durationType === 'target_turn_start';
+              const val = Number.isSafeInteger(durationValue) ? durationValue : 1;
+              const policy = val >= 2
+               ? (isStart ? 'target-start-count' : 'target-end-count')
+               : (isStart ? 'target-next-start' : 'target-next-end');
+              return formatAuthoredExpiry(policy, val >= 2 ? val : undefined) || 'GM removes';
+             }
+             return '';
+            };
+
+            const resolveDebuffSave = () => {
+             if (debuffData.hasSavingThrow === false) return { saveType: null, saveDC: null, saveOutcome: null };
+             const isSaveObj = debuffData.savingThrow && typeof debuffData.savingThrow === 'object';
+             const saveType = (isSaveObj ? debuffData.savingThrow.ability : debuffData.savingThrow) || debuffData.saveType || debuffData.savingThrowType;
+             const saveDC = (isSaveObj ? debuffData.savingThrow.difficultyClass : null) || debuffData.difficultyClass || debuffData.saveDC;
+             const saveOutcome = (isSaveObj ? debuffData.savingThrow.saveOutcome : null) || debuffData.saveOutcome || 'negates';
+             return { saveType, saveDC, saveOutcome };
+            };
+
             if (allStatChanges.length > 0) {
              let mechanicsText = allStatChanges.join(', ');
 
-             // Build save information for description line
+             // Build save information for description line (only when saving throw is enabled)
              let saveText = '';
-             const isSaveObj = debuffData.savingThrow && typeof debuffData.savingThrow === 'object';
-             const saveType = (isSaveObj ? debuffData.savingThrow.ability : debuffData.savingThrow) || debuffData.saveType;
-             const saveDC = (isSaveObj ? debuffData.savingThrow.difficultyClass : null) || debuffData.difficultyClass || debuffData.saveDC || 15;
-             const saveOutcome = (isSaveObj ? debuffData.savingThrow.saveOutcome : null) || debuffData.saveOutcome || 'negates';
+             const { saveType, saveDC, saveOutcome } = resolveDebuffSave();
 
              if (saveType && saveType !== 'none') {
               const outcomeMap = {
-               'negates': 'negate',
+               'negates': 'negates',
                'halves_effects': 'halves',
                'halves': 'halves',
                'none': 'no save'
               };
 
               const saveTypeName = normalizeSaveType(saveType);
-              const outcomeText = outcomeMap[saveOutcome] || 'negate';
-              saveText = `${saveTypeName} DC ${saveDC} (${outcomeText})`;
+              const outcomeText = outcomeMap[saveOutcome] || 'negates';
+              saveText = `${saveTypeName} DC ${saveDC || 15} (${outcomeText})`;
              }
 
              // Create duration text for description line
-             let durationText = '';
              const durationValue = debuffData.durationValue || debuffData.duration;
-             if (durationValue && debuffData.durationType !== 'instant') {
+             let durationText = formatDebuffExpiryText(debuffData.durationType, durationValue);
+             if (!durationText && durationValue && debuffData.durationType !== 'instant') {
               if (debuffData.durationType === 'permanent') {
                durationText = 'Permanent';
               } else if (debuffData.durationType === 'rounds') {
@@ -3707,10 +3799,11 @@ const UnifiedSpellCard = ({
 
              const debuffTargeting = formatEffectTargeting('debuff');
              effects.push({
-              name: `Stat Penalty`,
+              name: debuffData.label || 'Stat Penalty',
               description: descriptionText,
               mechanicsText: mechanicsText,
-              targeting: debuffTargeting
+              targeting: debuffTargeting,
+              saveDisclosure: authoredSaveDisclosure(spellProp)
              });
             }
 
@@ -3806,9 +3899,7 @@ const UnifiedSpellCard = ({
                 }
                 
                 // Add save info if available
-                const isSaveObj = debuffData.savingThrow && typeof debuffData.savingThrow === 'object';
-                const saveType = (isSaveObj ? debuffData.savingThrow.ability : debuffData.savingThrow) || debuffData.saveType || debuffData.savingThrowType;
-                const saveDC = (isSaveObj ? debuffData.savingThrow.difficultyClass : null) || debuffData.difficultyClass || debuffData.saveDC;
+                const { saveType, saveDC } = resolveDebuffSave();
                 if (saveType && saveType !== 'none' && saveDC) {
                  const saveTypeName = normalizeSaveType(saveType);
                  descriptionParts.push(`DC ${saveDC} ${saveTypeName} save`);
@@ -3816,7 +3907,10 @@ const UnifiedSpellCard = ({
                 
                 // Add duration if not already in description
                 const durationValue = debuffData.durationValue || debuffData.duration;
-                if (durationValue && debuffData.durationType && debuffData.durationType !== 'instant') {
+                const explicitExpiry = formatDebuffExpiryText(debuffData.durationType, durationValue);
+                if (explicitExpiry) {
+                 descriptionParts.push(explicitExpiry);
+                } else if (durationValue && debuffData.durationType && debuffData.durationType !== 'instant') {
                  if (debuffData.durationType === 'rounds') {
                   descriptionParts.push(`for ${durationValue} ${durationValue === 1 ? 'round' : 'rounds'}`);
                  } else if (debuffData.durationType === 'turns') {
@@ -3859,9 +3953,7 @@ const UnifiedSpellCard = ({
                let descriptionParts = [cleanEffectDescription];
 
                // Add save info if available
-               const isSaveObj = debuffData.savingThrow && typeof debuffData.savingThrow === 'object';
-               const saveType = (isSaveObj ? debuffData.savingThrow.ability : debuffData.savingThrow) || debuffData.saveType || debuffData.savingThrowType;
-               const saveDC = (isSaveObj ? debuffData.savingThrow.difficultyClass : null) || debuffData.difficultyClass || debuffData.saveDC;
+               const { saveType, saveDC } = resolveDebuffSave();
                if (saveType && saveType !== 'none' && saveDC) {
                 const saveTypeName = normalizeSaveType(saveType);
 
@@ -3888,7 +3980,10 @@ const UnifiedSpellCard = ({
 
                // Add duration in a more natural format
                const durationValue = debuffData.durationValue || debuffData.duration;
-               if (durationValue && debuffData.durationType && debuffData.durationType !== 'instant') {
+               const explicitExpiry = formatDebuffExpiryText(debuffData.durationType, durationValue);
+               if (explicitExpiry) {
+                descriptionParts.push(explicitExpiry);
+               } else if (durationValue && debuffData.durationType && debuffData.durationType !== 'instant') {
                 if (debuffData.durationType === 'rounds') {
                  descriptionParts.push(`for ${durationValue} ${durationValue === 1 ? 'round' : 'rounds'}`);
                 } else if (debuffData.durationType === 'turns') {
@@ -3924,9 +4019,7 @@ const UnifiedSpellCard = ({
                } else {
                 // Build description from parts
                 // Add save info if available
-                const isSaveObj = debuffData.savingThrow && typeof debuffData.savingThrow === 'object';
-                const saveType = (isSaveObj ? debuffData.savingThrow.ability : debuffData.savingThrow) || debuffData.saveType || debuffData.savingThrowType;
-                const saveDC = (isSaveObj ? debuffData.savingThrow.difficultyClass : null) || debuffData.difficultyClass || debuffData.saveDC;
+                const { saveType, saveDC } = resolveDebuffSave();
                 if (saveType && saveType !== 'none' && saveDC) {
                  const saveTypeName = normalizeSaveType(saveType);
                  descriptionParts.push(`DC ${saveDC} ${saveTypeName} save`);
@@ -3934,7 +4027,10 @@ const UnifiedSpellCard = ({
                 
                 // Add duration if not already in description
                 const durationValue = debuffData.durationValue || debuffData.duration;
-                if (durationValue && debuffData.durationType && debuffData.durationType !== 'instant') {
+                const explicitExpiry = formatDebuffExpiryText(debuffData.durationType, durationValue);
+                if (explicitExpiry) {
+                 descriptionParts.push(explicitExpiry);
+                } else if (durationValue && debuffData.durationType && debuffData.durationType !== 'instant') {
                  if (debuffData.durationType === 'rounds') {
                   descriptionParts.push(`${durationValue} ${durationValue === 1 ? 'Round' : 'Rounds'}`);
                  } else if (debuffData.durationType === 'turns') {
@@ -3969,9 +4065,7 @@ const UnifiedSpellCard = ({
             // Handle status effects with enhanced formatting (legacy structure)
             if (debuffData?.statusEffects?.length > 0) {
              // Build global save and duration text for status effects
-             const isSaveObj = debuffData.savingThrow && typeof debuffData.savingThrow === 'object';
-             const globalSaveType = (isSaveObj ? debuffData.savingThrow.ability : debuffData.savingThrow) || debuffData.saveType;
-             const globalSaveDC = (isSaveObj ? debuffData.savingThrow.difficultyClass : null) || debuffData.difficultyClass || debuffData.saveDC;
+             const { saveType: globalSaveType, saveDC: globalSaveDC } = resolveDebuffSave();
 
              debuffData.statusEffects.forEach(status => {
               // Format status effect based on its configuration
@@ -4023,15 +4117,16 @@ const UnifiedSpellCard = ({
             // If we still have no effects but have save/duration config, show a basic entry
             if (effects.length === 0) {
              let configParts = [];
-             const isSaveObj = debuffData.savingThrow && typeof debuffData.savingThrow === 'object';
-             const saveType = (isSaveObj ? debuffData.savingThrow.ability : debuffData.savingThrow) || debuffData.saveType;
-             const saveDC = (isSaveObj ? debuffData.savingThrow.difficultyClass : null) || debuffData.difficultyClass || debuffData.saveDC;
+             const { saveType, saveDC } = resolveDebuffSave();
              if (saveType && saveType !== 'none' && saveDC) {
               configParts.push(`${normalizeSaveType(saveType)} DC ${saveDC}`);
              }
              const durVal = debuffData.durationValue || debuffData.duration;
              const durType = debuffData.durationType;
-             if (durVal && durType !== 'instant' && durType !== 'permanent') {
+             const explicitExpiry = formatDebuffExpiryText(durType, durVal);
+             if (explicitExpiry) {
+              configParts.push(explicitExpiry);
+             } else if (durVal && durType !== 'instant' && durType !== 'permanent') {
               const unitMap = { 'turns': durVal === 1 ? 'turn' : 'turns', 'rounds': durVal === 1 ? 'round' : 'rounds', 'minutes': durVal === 1 ? 'minute' : 'minutes', 'hours': durVal === 1 ? 'hour' : 'hours' };
               const unit = unitMap[durType] || durType || 'rounds';
               configParts.push(`for ${durVal} ${unit}`);
@@ -4039,10 +4134,11 @@ const UnifiedSpellCard = ({
              if (configParts.length > 0) {
               const debuffTargeting = formatEffectTargeting('debuff');
               effects.push({
-               name: debuffData?.customName || 'Debuff Effect',
+               name: debuffData?.label || debuffData?.customName || 'Debuff Effect',
                description: configParts.join(' • '),
                mechanicsText: '',
-               targeting: debuffTargeting
+               targeting: debuffTargeting,
+               saveDisclosure: authoredSaveDisclosure(spellProp)
               });
              }
             }
@@ -4138,6 +4234,13 @@ const UnifiedSpellCard = ({
                   <div className="healing-effect-details">
                    <div className="healing-effect-mechanics">
                     {effect.mechanicsText}
+                   </div>
+                  </div>
+                 )}
+                 {effect.saveDisclosure && (
+                  <div className="healing-effect-details healing-effect-save" data-save-disclosure={effect.saveDisclosure.status || (effect.saveDisclosure.executable ? 'executable' : 'manual')}>
+                   <div className="healing-effect-mechanics">
+                    {effect.saveDisclosure.text}
                    </div>
                   </div>
                  )}

@@ -4,6 +4,9 @@ import { isKnownWeaponType, resolveWeaponRank } from '../utils/weaponProficiency
 import { getWeaponArchetype, getWeaponSimpleTable, WEAPON_TYPE_TIERS } from '../constants/weaponTypeSimpleTables';
 import { canonical, depleteTempFirst, exactActor } from './featherSlash';
 import { combatAttributes } from './combatAttributes';
+import { afterTier, classifyTypedDefenses, calculateDamageBreakdown } from './damageSettlement';
+
+export { afterTier };
 
 export const CAPABILITY = 'p12a-strike:v1';
 export const STRIKE_AP = 2;
@@ -65,37 +68,27 @@ export function buildApproval({ support, source, target, actionEpoch, baseCommit
   return { version: 1, roomId: source.roomId, approvalId, actionEpoch, baseCommitSequence, source, target, weapon: support.weapon,
     roll: recordFaces(roll.mode, support.weapon.die, roll.faces), proficiency: { ...support.proficiency, roll: recordFaces(proficiencyRoll.mode, support.proficiency.die, proficiencyRoll.faces, true) }, price: { ap: STRIKE_AP } };
 }
-export const afterTier = (amount, kind, percent) => kind === 'resistance' ? Math.floor(amount * (100 - percent) / 100) : Math.ceil(amount * (100 + percent) / 100);
-const defensive = /(resist|immune|immunity|reduced|reduces? (all )?damage|vulnerab|damage reduction|\bDR\b|absorb|evasion|evade|miss chance|pass through|deflect)/i;
-/** Only bundled, unedited published tiers and one lone numeric flat DR are automated. No prose is executed. */
-export function classifyDefenses({ approval, target, loaded, bundled, abilities = [] }) {
-  const { proposed, rollOutcome } = derive(approval.weapon, approval.roll), type = approval.weapon.damageType;
-  const manual = [], obsolete = [];
-  let automated = null;
-  const add = (source, name, text) => manual.push({ source, name, text });
-  if (rollOutcome === 'miss') return { automated: null, afterDefense: 0, manual, obsolete };
-  const sameLibrary = bundled && loaded && canonical(loaded.resistances || {}) === canonical(bundled.resistances || {}) && canonical(loaded.vulnerabilities || {}) === canonical(bundled.vulnerabilities || {});
-  if (!bundled) add('custom', 'Custom creature: defenses not known to the VTT', 'Homebrew encoding, campaign prose, Defend and conversion require a GM ruling.');
-  const entry = loaded || bundled || target?.creature || target || {};
-  const entries = ['resistances', 'vulnerabilities'].flatMap(field => Object.entries(entry[field] || {}).map(([key, value]) => ({ key, value, kind: field === 'resistances' ? 'resistance' : 'vulnerability' })));
-  const relevant = entries.filter(e => [type, 'all', 'iron', 'copper'].includes(e.key));
-  const typed = entries.filter(e => e.key === type);
-  if (sameLibrary && DAMAGE_TYPES.includes(type) && typed.length === 1 && [25, 50, 100].includes(typed[0].value) && !entries.some(e => e.key === 'all')) automated = { kind: typed[0].kind, percent: typed[0].value };
-  relevant.forEach(e => { if (!(automated && e === typed[0])) add(bundled ? 'library' : 'custom', `${e.key} ${e.kind}${sameLibrary ? '' : ' (custom or edited)'}`, `${e.value} — GM ruling; encoding/order not inferred.`); });
-  if (bundled) abilities.forEach(a => {
-    const text = `${a.description || ''} ${(a.buffConfig?.effects || []).map(e => e.description || '').join(' ')}`.trim();
-    if (defensive.test(text)) add('ability', a.name || a.id, text);
+/** Only bundled, unedited published tiers, eligible physical equipment DR, and lone numeric flat DR are automated in the signed order. No prose is executed. */
+export function classifyDefenses({ approval, target, loaded, bundled, abilities = [], equipmentBlock = null }) {
+  const { proposed, rollOutcome } = derive(approval.weapon, approval.roll);
+  const classified = classifyTypedDefenses({
+    proposed,
+    damageTypes: [approval.weapon.damageType],
+    rollOutcome,
+    target,
+    loaded,
+    bundled,
+    abilities,
+    equipmentBlock,
+    bundledDataLoaded: true
   });
-  const conditions = Array.isArray(target?.state?.conditions) ? target.state.conditions : [];
-  const dr = conditions.filter(c => typeof c?.effects?.damageReduction === 'number' && c.effects.damageReduction !== 0);
-  const lone = dr.length === 1 && Number.isInteger(dr[0].effects.damageReduction) && dr[0].effects.damageReduction >= 1 && dr[0].effects.damageReduction <= 1000 && typeof (dr[0].recordId || dr[0].id) === 'string';
-  if (!automated && lone && rollOutcome !== 'critical') automated = { kind: 'flatDr', amount: dr[0].effects.damageReduction, recordId: dr[0].recordId || dr[0].id };
-  conditions.forEach(c => {
-    if (c.effects?.damageReduction != null && c.effects.damageReduction !== 0 && !(automated?.kind === 'flatDr' && (c.recordId || c.id) === automated.recordId)) add('condition', c.name || 'Flat DR', `${c.effects.damageReduction} flat DR. ${rollOutcome === 'critical' ? 'Critical interaction is GM-adjudicated; armor bypass is not a flat-DR rule.' : 'Combined or ambiguous DR needs a GM ruling.'}`);
-    if (c.effects?.armor != null) obsolete.push(`${c.name || 'Condition'}: armor ${c.effects.armor} — obsolete information, not applied.`);
-  });
-  const afterDefense = automated?.kind === 'flatDr' ? Math.max(0, proposed - automated.amount) : automated ? afterTier(proposed, automated.kind, automated.percent) : proposed;
-  return { automated, afterDefense, manual, obsolete };
+  return {
+    automated: classified.automated,
+    afterDefense: classified.afterDefense,
+    manual: classified.manual,
+    obsolete: classified.obsolete,
+    ...(classified.equipmentStatus ? { equipmentStatus: classified.equipmentStatus } : {})
+  };
 }
 export function proficiencyChoice(weaponType, choice, reason = '') {
   if (choice === 'deferred') return { kind: 'deferred' };
@@ -124,17 +117,34 @@ export function planStrikeCommand({ approval, contentHash, tokens, defense, choi
   if (defense.manual.length && !['not-applicable', 'applied-in-final'].includes(verdict)) throw Error('Choose one verdict for the listed defenses.');
   if (!choice) throw Error('A manual proficiency ruling is required.');
   const categories = [...new Set(defense.manual.map(item => item.source))];
+  const defenseRecord = {
+    damageType: approval.weapon.damageType,
+    automated: defense.automated,
+    afterDefense: defense.afterDefense,
+    manual: categories,
+    ruling: categories.length ? { verdict, note } : null
+  };
+  const breakdown = calculateDamageBreakdown({
+    route: 'weapon-strike',
+    damageTypes: [approval.weapon.damageType],
+    roll: approval.roll,
+    rollOutcome: derived.rollOutcome,
+    proposed: derived.proposed,
+    defense,
+    gmFinalAmount: finalAmount,
+    adjustmentReason: reason,
+    beforeHp: { current: target.state.currentHp, temp: target.state.tempHealth || 0 }
+  });
   const chosen = { capability: CAPABILITY, approvalId: approval.approvalId, gmConfirmed: true, names: { source: nameOf(source), target: nameOf(target) },
     weapon: approval.weapon, roll: approval.roll, proficiencyRecord: approval.proficiency, ...derived, proficiency: choice,
-    defense: { damageType: approval.weapon.damageType, automated: defense.automated, afterDefense: defense.afterDefense, manual: categories,
-      ruling: categories.length ? { verdict, note } : null }, notApplied: notApplied(approval, choice) };
+    defense: defenseRecord, settlement: breakdown.settlement, notApplied: notApplied(approval, choice) };
   const ap = depleteTempFirst(source.character.actionPoints.current, source.character.tempActionPoints || 0, STRIKE_AP, true);
-  const fromTemp = Math.min(target.state.tempHealth || 0, finalAmount);
-  const hp = { current: Math.max(0, target.state.currentHp - (finalAmount - fromTemp)), temp: (target.state.tempHealth || 0) - fromTemp };
+  const hp = breakdown.finalHp;
   return { entries: [{ ref: approval.source, expectedRevision: source.state.actorContract.revision, finalResources: { ap } },
     { ref: approval.target, expectedRevision: target.state.actorContract.revision, finalResources: { hp } }],
     extra: { source: approval.source, target: approval.target, approval: { approvalId: approval.approvalId, contentHash },
-      adjudication: { definitionId: 'basic-weapon-strike', definitionVersionOrHash: `${CAPABILITY}/basic-weapon-strike`, chosenResult: JSON.stringify(chosen), finalAmount, adjustmentReason: reason } } };
+      adjudication: { definitionId: 'basic-weapon-strike', definitionVersionOrHash: `${CAPABILITY}/basic-weapon-strike`, chosenResult: JSON.stringify(chosen), finalAmount, adjustmentReason: reason } },
+    breakdown };
 }
 export function strikeReceipt(result) {
   const receipt = result?.receipt;
@@ -146,5 +156,8 @@ export function acceptedText(result) {
   if (!view) return '';
   const { recorded: r, receipt } = view;
   const effects = r.notApplied.map(e => e.source === 'proficiency-face' ? `${e.text}: ${r.proficiency.tier} — ${r.proficiency.text}` : e.text);
-  return `Accepted: AP −2 (${r.names.source}), ${r.rollOutcome === 'miss' ? 'Miss — HP unchanged' : `HP damage ${receipt.adjudication.finalAmount} (${r.names.target})`}. Only AP/HP committed.${effects.length ? ` Not applied by the VTT: ${effects.join('; ')}` : ''}`;
+  const poolNote = r.rollOutcome !== 'miss' && r.settlement && r.settlement.tempHpAbsorbed > 0
+    ? ` (${r.settlement.tempHpAbsorbed} temp HP absorbed, ${r.settlement.baseHpLost} base HP lost)`
+    : '';
+  return `Accepted: AP −2 (${r.names.source}), ${r.rollOutcome === 'miss' ? 'Miss — HP unchanged' : `HP damage ${receipt.adjudication.finalAmount}${poolNote} (${r.names.target})`}. Only AP/HP committed.${effects.length ? ` Not applied by the VTT: ${effects.join('; ')}` : ''}`;
 }

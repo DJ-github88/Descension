@@ -12,7 +12,7 @@
 .tpo-aim-blocked { stroke: #8b3a2a; stroke-width: 3; stroke-dasharray: 10 7; }
 .tpo-aim-unknown { stroke: #68533e; stroke-dasharray: 2 6; }
 .tpo-label { font: 700 14px 'Crimson Text', Georgia, serif; fill: #34251a; paint-order: stroke; stroke: #f8f5ee; stroke-width: 4px; }
-.tpo-bar { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 520; pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+.tpo-bar { position: fixed; left: 50%; bottom: 112px; transform: translateX(-50%); z-index: 10030; pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
   max-width: min(640px, calc(100vw - 32px)); padding: 8px 12px; background: #f6efe1; color: #2b2116; border: 1px solid #8a6d45; border-radius: 6px; font: 15px/1.4 'Crimson Text', Georgia, serif; }
 .tpo-meta { color: #5d4b33; font-size: 13px; }
 .tpo-bar button { font: inherit; padding: 4px 10px; background: #efe3c8; color: #2b2116; border: 1px solid #8a6d45; border-radius: 4px; cursor: pointer; }

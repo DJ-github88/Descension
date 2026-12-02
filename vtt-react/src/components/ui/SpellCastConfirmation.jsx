@@ -1,12 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import useCharacterStore from '../../store/characterStore';
+import useItemStore from '../../store/itemStore';
+import useInventoryStore from '../../store/inventoryStore';
+import useCharacterTokenStore from '../../store/characterTokenStore';
+import useConditionStore from '../../store/conditionStore';
+import { formatMaterialComponentDisplay } from '../spellcrafting-wizard/components/common/spellFormatterUtils';
+import { buildSpellComponentFeedback, materialsFromSpell } from '../../services/spellComponentFeedback';
 import { migrateBlockId } from '../../utils/arcanoneerMigration';
+import { getSpellDisplayName } from '../../utils/spellDisplayNames';
 import { normalizeManagedClassResource, getManagedSpellResourcePlan } from '../../data/classResourceContracts';
 import { MINSTREL_PITCHES, MINSTREL_MAX_PER_PITCH } from '../../data/classResourceBanks';
 import { spellDiagnostic } from '../../services/spellConsequenceService';
 import { strikeDiagnostic } from '../../services/weaponStrikeService';
-import { MANUAL_NOTE } from '../../services/manualActionGate';
+import { MANUAL_NOTE, extractManualSpellDraft } from '../../services/manualActionGate';
 import './SpellCastConfirmation.css';
 import useSpellAoEStore from '../../store/spellAoEStore';
 import { RADIANT_BURST_ID, radiantPreviewProfile, previewFingerprint } from '../../services/areaPreview';
@@ -22,6 +29,18 @@ const SpellCastConfirmation = ({ spell, onConfirm, onCancel, classResource: clas
     const currentAP = useCharacterStore(state => state.actionPoints);
     const storeClassResource = useCharacterStore(state => state.classResource);
     const characterClass = useCharacterStore(state => state.class);
+    const equipment = useCharacterStore(state => state?.equipment || state?.currentCharacter?.equipment || null);
+    const storeItems = useItemStore(state => state?.items);
+    const items = Array.isArray(storeItems)
+        ? storeItems
+        : (Array.isArray(storeItems?.items) ? storeItems.items : []);
+    const rawInventoryItems = useInventoryStore(state => state?.items);
+    const inventoryItems = Array.isArray(rawInventoryItems) ? rawInventoryItems : [];
+    const currentCharacterId = useCharacterStore(state => state?.currentCharacterId);
+    const storeConditions = useCharacterStore(state => state?.conditions || state?.currentCharacter?.conditions);
+    const characterTokens = useCharacterTokenStore(state => state?.characterTokens);
+    const activeBuffs = useConditionStore(state => state?.activeBuffs);
+    const activeDebuffs = useConditionStore(state => state?.activeDebuffs);
     const [previewEffect, setPreviewEffect] = useState('damage');
     const [previewError, setPreviewError] = useState('');
     const previewButton = useRef(null);
@@ -67,9 +86,70 @@ const SpellCastConfirmation = ({ spell, onConfirm, onCancel, classResource: clas
 
     // Extract resource costs from spell
     const resourceCost = spell.resourceCost || {};
+    const materialDisplay = formatMaterialComponentDisplay({
+        materialComponents: resourceCost.materialComponents ?? spell.materialComponents,
+        materialComponentRefs: resourceCost.materialComponentRefs ?? spell.materialComponentRefs,
+        materials: resourceCost.materials ?? spell.materials,
+        materialText: resourceCost.materialText ?? spell.materialText,
+        items,
+        inventoryItems,
+        equipment
+    });
+
+    // B42: use the completed policy results (not card labels) for the exact reason
+    // and the owner's next step. Only explicit focus/ingredient links are enforced;
+    // legacy free-text materials remain GM-managed.
+    const explicitMaterialEntries = (materialDisplay.entries || []).filter(entry => entry.consumeOnCastExplicit === true);
+    const displayedMaterials = explicitMaterialEntries.length
+        ? explicitMaterialEntries.map(entry => ({
+            definitionId: entry.definitionId,
+            name: entry.displayName,
+            consumeOnCast: entry.consumeOnCast,
+            quantityPerCast: entry.quantityPerCast
+        }))
+        : materialsFromSpell(spell);
+    const casterConditions = [];
+    let casterEquipment = equipment;
+    if (Array.isArray(characterTokens)) {
+        const token = characterTokens.find(item => item?.state?.actorContract?.primary &&
+            (item.character?.id === currentCharacterId || item.playerId === currentCharacterId)) ||
+            characterTokens.find(item => item?.character?.id === currentCharacterId) ||
+            characterTokens.find(item => item?.playerId === currentCharacterId) ||
+            (!currentCharacterId ? characterTokens.find(item => item?.state?.actorContract?.primary) : null);
+        if (Array.isArray(token?.state?.conditions)) casterConditions.push(...token.state.conditions);
+        if (token?.character?.equipment) casterEquipment = token.character.equipment;
+    }
+    if (Array.isArray(storeConditions)) casterConditions.push(...storeConditions);
+    if (Array.isArray(activeBuffs)) casterConditions.push(...activeBuffs);
+    if (Array.isArray(activeDebuffs)) casterConditions.push(...activeDebuffs);
+    // B42 evaluates the same flat holding stacks and equipment split the server
+    // uses: equipped reusable focus counts, equipped ingredients do not.
+    const componentFeedback = buildSpellComponentFeedback({
+        spell,
+        materials: displayedMaterials,
+        conditions: casterConditions,
+        holdingsItems: inventoryItems,
+        equipment: casterEquipment,
+        stage: 'approval'
+    });
+    const componentBlocked = !p9Diagnostic && !componentFeedback.ok;
+    const blockedMaterialIds = new Set(componentFeedback.blockers
+        .filter(blocker => blocker.kind === 'material')
+        .map(blocker => blocker.definitionId));
+
     const resourceValues = resourceCost.resourceValues || {};
     const manaCost = resourceValues.mana || resourceCost.mana || 0;
     const apCost = resourceCost.actionPoints || 0;
+    const manualMaterialSummary = materialDisplay?.entries?.length > 0
+        ? materialDisplay.entries.map((entry) => (
+            entry.consumeOnCastExplicit
+                ? `${entry.displayName} — ${entry.requirementLabel} · ${entry.ownershipLabel}`
+                : entry.gmManagedLabel
+        )).join('; ')
+        : (materialDisplay?.gmManagedLabel || '');
+    const manualDraft = p9Diagnostic
+        ? extractManualSpellDraft(spell, { materialSummary: manualMaterialSummary })
+        : null;
     
     // Ascension is a gain, but it never removes a separate pre-cast minimum.
     const infernoAscend = spell.infernoAscend ?? resourceValues.inferno_ascend ?? 0;
@@ -148,7 +228,7 @@ const SpellCastConfirmation = ({ spell, onConfirm, onCancel, classResource: clas
     // Only check inferno_required - inferno_ascend does NOT block casting
     const hasEnoughInferno = managedPlan.handled || !infernoRequired || (currentClassResource && currentClassResource.current >= infernoRequired);
     const canCast = hasEnoughMana && hasEnoughAP && hasEnoughInferno && hasEnoughSpheres && hasEnoughGenericCr &&
-        (!managedPlan.handled || managedPlan.affordable);
+        (!managedPlan.handled || managedPlan.affordable) && !componentBlocked;
 
     // Build resource cost display with availability indicators
     const resourceCosts = [];
@@ -292,7 +372,19 @@ const SpellCastConfirmation = ({ spell, onConfirm, onCancel, classResource: clas
                     {p9Diagnostic && (
                         <div className="p9-manual-diagnostic" role="note">{MANUAL_NOTE} Reason: {p9Diagnostic}</div>
                     )}
-                    <div className="spell-name">{spell.name || 'Unknown Spell'}</div>
+                    <div className="spell-name">{getSpellDisplayName(spell) || 'Unknown Spell'}</div>
+                    {p9Diagnostic && manualDraft && (
+                        <div className="p9-manual-draft-summary" data-testid="manual-spell-draft-summary">
+                            <div className="p9-manual-draft-title">GM-Managed Draft Sent With Notice (Unchanged)</div>
+                            <dl className="p9-manual-draft-grid">
+                                {manualDraft.rangeText && (<><dt>Range</dt><dd>{manualDraft.rangeText}</dd></>)}
+                                {manualDraft.jumpsText && (<><dt>Jumps</dt><dd>{manualDraft.jumpsText}</dd></>)}
+                                {manualDraft.decayText && (<><dt>Decay</dt><dd>{manualDraft.decayText}</dd></>)}
+                                {manualDraft.diceText && (<><dt>Dice</dt><dd>{manualDraft.diceText}</dd></>)}
+                                {manualDraft.costsText && (<><dt>Listed costs</dt><dd>{manualDraft.costsText}</dd></>)}
+                            </dl>
+                        </div>
+                    )}
                     {p9Diagnostic && spell.id === 'universal_defend' && <SharedConditionEntry ownCharacter label="Enter manually resolved Defending" />}
                     {p9Diagnostic && spell.id === RADIANT_BURST_ID && <div className="b2-entry">
                         <label>Preview effect channel{' '}
@@ -378,6 +470,67 @@ const SpellCastConfirmation = ({ spell, onConfirm, onCancel, classResource: clas
                                     >
                                         <span className="resource-amount" style={{ color: change.color }}>{change.amount}</span>
                                         <span className="resource-label" style={{ color: change.color }}>{change.label}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {materialDisplay.hasAny && (
+                        <div className="resource-costs-section" data-testid="cast-material-requirements">
+                            <div className="section-label">Material Requirement:</div>
+                            <div className="material-requirement-list">
+                                {materialDisplay.entries.map((entry) => (
+                                    <div
+                                        key={entry.id}
+                                        className={`material-requirement-entry ${entry.owned && !blockedMaterialIds.has(entry.id) ? 'is-owned' : 'is-missing'}`}
+                                        data-material-id={entry.id}
+                                        data-material-owned={entry.owned ? 'true' : 'false'}
+                                        data-material-satisfied={entry.owned && !blockedMaterialIds.has(entry.id) ? 'true' : 'false'}
+                                        data-material-owned-qty={String(entry.ownedQuantity || 0)}
+                                        data-material-decoy={entry.hasSameNameDecoy ? 'true' : 'false'}
+                                        data-material-mode={entry.mode}
+                                        data-material-consume-on-cast={entry.consumeOnCast ? 'true' : 'false'}
+                                        data-material-quantity={String(entry.quantityPerCast)}
+                                        data-material-mode-explicit={entry.consumeOnCastExplicit ? 'true' : 'false'}
+                                    >
+                                        <span className="material-requirement-name">
+                                            {entry.consumeOnCastExplicit ? entry.requirementLabel : entry.displayName}
+                                        </span>
+                                        <span className="material-requirement-status">
+                                            {entry.consumeOnCastExplicit ? entry.ownershipLabel : entry.gmManagedLabel}
+                                        </span>
+                                    </div>
+                                ))}
+                                {materialDisplay.hasNotes && (
+                                    <div className="material-requirement-notes" data-material-notes="true">
+                                        Notes: {materialDisplay.notesText}
+                                    </div>
+                                )}
+                                <div className="material-requirement-rule-note">
+                                    {materialDisplay.hasExplicitModes
+                                        ? 'Reusable focus stays owned; consumed ingredients are deducted atomically with AP, mana, class payment, and effects.'
+                                        : 'GM-managed — not automatically enforced or consumed while INT-40 is open.'}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {!p9Diagnostic && componentFeedback.blockers.length > 0 && (
+                        <div className="resource-costs-section cast-component-feedback" data-testid="cast-component-feedback" role="alert">
+                            <div className="section-label">Cast Requirement:</div>
+                            <div className="component-requirement-list">
+                                {componentFeedback.blockers.map((blocker) => (
+                                    <div
+                                        key={blocker.id}
+                                        className="component-requirement-entry is-blocked"
+                                        data-component-code={blocker.code}
+                                        data-component-kind={blocker.kind}
+                                    >
+                                        <span className="component-requirement-reason">{blocker.reason}</span>
+                                        <span className="component-requirement-next">
+                                            <strong>Next step:</strong> {blocker.nextStep}
+                                        </span>
                                     </div>
                                 ))}
                             </div>

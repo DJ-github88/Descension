@@ -186,7 +186,7 @@ function occurrenceOf(room, receipt, command, approved, binder, entries) {
   const isOutcome = authored.isOutcome(approval);
   const effectKind = isOutcome ? approval.chosenBranch?.effect?.kind : approval.spell?.kind;
   if (require('../shared/services/authoredCondition').isCondition(approval) || require('../shared/services/authoredEffect').isEffect(approval) ||
-      require('../shared/services/classEffect').isClassEffect(approval) || authored.isArea(approval) || !['damage', 'healing'].includes(effectKind) || !approval.target) {return null;}
+      require('../shared/services/classEffect').isClassEffect(approval) || authored.isArea(approval) || authored.isChain(approval) || !['damage', 'healing'].includes(effectKind) || !approval.target) {return null;}
   const entry = entries.find(item => hash(item.ref) === hash(approval.target));
   if (!entry) {return null;}
   const before = actors.resources(actors.locate(room, approval.target).token, approval.target.kind).hp, after = entry.finalResources.hp;
@@ -839,7 +839,49 @@ function audience(room) {
   if (!stored) {return [];}
   return [...new Set([...stored.listeners.map(item => item.source), ...Object.values(stored.obligations).map(item => item.listener.source)].filter(ref => ref.kind === 'character').map(ref => ref.ownerUid))];
 }
+const FOLLOWUP_DAMAGE_ON_HASH = hash(plans.FOLLOWUP_SUBSCRIPTION.on);
+/** Read-only projection of one newly committed whole-spell `follow-up-after-damage` (T1-T6)
+ * cast occurrence for P13B-W's `after_damage` eight-second declaration window, or null.
+ * Never mutates `triggerLedger` and never invents eligibility beyond the admitted `pending-offer`. */
+function afterDamageReactionTrigger(room, receipt) {
+  if (!room?.gameState || !receipt) {return null;}
+  const stored = ledger(room.gameState);
+  if (!stored) {return null;}
+  const matching = Object.values(stored.obligations).filter(offer =>
+    isPlain(offer) &&
+    offer.state === 'pending-offer' &&
+    offer.mode === FOLLOWUP_MODE &&
+    offer.listener?.watch === undefined &&
+    offer.listener?.gmUid === room.gmId &&
+    hash(offer.listener?.on) === FOLLOWUP_DAMAGE_ON_HASH &&
+    offer.occurrence?.kind === 'immediate-damage' &&
+    offer.occurrence?.component === undefined &&
+    Number.isSafeInteger(offer.occurrence?.evidence?.baseHpLost) &&
+    offer.occurrence.evidence.baseHpLost >= 1 &&
+    offer.origin?.submitterUid === receipt.submitterUid &&
+    offer.origin?.commandId === receipt.commandId &&
+    offer.origin?.commitSequence === receipt.commitSequence
+  );
+  if (!matching.length) {return null;}
+  const byOwner = new Map();
+  for (const offer of matching) {
+    const ref = offer.listener.source;
+    if (ref?.kind !== 'character' || !ref.ownerUid || ref.ownerUid === room.gmId || byOwner.has(ref.ownerUid)) {continue;}
+    byOwner.set(ref.ownerUid, clone(ref));
+  }
+  const invited = [...byOwner.values()].sort((a, b) => hash(a).localeCompare(hash(b)));
+  if (!invited.length || invited.length > 16) {return null;}
+  const first = matching[0];
+  return {
+    causeId: first.occurrence.occurrenceId,
+    moment: 'after_damage',
+    occurrence: '1',
+    basis: 'authored-attested',
+    source: clone(first.occurrence.source),
+    invited
+  };
+}
 module.exports = { COMPONENT_MODE, executableMode, watchPlanFor, watchRefusal, componentOccurrenceOf, planFor, authorityOf, sameBinding, HEALING_FOLLOWUP_POLICY, FOLLOWUP_APPROVALS, CAPABILITY, DISMISS_REASON, FOLLOWUP_MODE, FOLLOWUP_CAPABILITY, FOLLOWUP_DISMISS_REASON, FOLLOWUP_EXPIRED_REASON, FOLLOWUP_ROSTER_REASON, FOLLOWUP_TARGET_REASON, FOLLOWUP_POLICY, LAPSE_CAPABILITY, followUpAvailable, MAX_LISTENERS, MAX_OPEN, MAX_CLOSED, EVIDENCE,
-  ledger, eligibility, occurrenceOf, readOutcomeFacts, readCommittedOutcome, outcomeOccurrenceOf, validateOffer, lapseFor, lapseState, checkOfferApproval, record, closeForRoster, planRegister, planRevoke, validateDismiss, stageDismiss, isReceipt, project, describe, obligationMode, audience };
+  ledger, eligibility, occurrenceOf, readOutcomeFacts, readCommittedOutcome, outcomeOccurrenceOf, validateOffer, lapseFor, lapseState, checkOfferApproval, record, closeForRoster, planRegister, planRevoke, validateDismiss, stageDismiss, isReceipt, project, describe, obligationMode, audience, afterDamageReactionTrigger };
 
 

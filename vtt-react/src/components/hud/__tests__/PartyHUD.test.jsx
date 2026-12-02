@@ -3,6 +3,10 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import PartyHUD from '../PartyHUD';
 import useCharacterStore from '../../../store/characterStore';
+import useCharacterTokenStore from '../../../store/characterTokenStore';
+import { useSharedConditionStore } from '../../../services/sharedConditionService';
+import { canonical, makeMovementRecord } from '../../../services/sharedConditionProfile';
+import { instanceKey, positionKey } from '../../../services/sharedEffectTiming';
 
 // Mock all required Zustand stores
 jest.mock('../../../store/partyStore', () => {
@@ -477,6 +481,89 @@ describe('PartyHUD Component', () => {
       store.class = prevClass;
       store.lore.characterIcon = prevIcon;
       store.lore.characterImage = prevImage;
+    }
+  });
+
+  it('shows Galebind Drag movement penalty and actual turn-boundary expiry on hover and keyboard focus', () => {
+    const roomId = 'room-party-condition';
+    const mapId = 'arena';
+    const recordId = 'b0000000-0000-4000-8000-000000000021';
+    const combatId = 'c0000000-0000-4000-8000-000000000021';
+    const ref = (tokenId, instanceId, characterId) => ({
+      kind: 'character', roomId, mapId, tokenId, instanceId, ownerUid: 'user-123', characterId
+    });
+    const targetRef = ref('current-player', 'pc-instance', 'char-1');
+    const casterRef = ref('caster', 'caster-instance', 'char-2');
+    const otherRef = ref('other', 'other-instance', 'char-3');
+    const record = makeMovementRecord(targetRef, recordId, {
+      sourceOccurrence: `authored-effect:${recordId}`,
+      timing: 'authored-target-end-count',
+      occurrences: 2,
+      sourceActor: casterRef,
+      authoredDuration: '2 target turn ends',
+      feet: -15,
+      label: 'Galebind Drag',
+      effectDefinition: `authored:${recordId}:1:${'a'.repeat(64)}`
+    });
+    const turnOrder = [
+      { tokenId: 'caster', actorRef: casterRef },
+      { tokenId: 'current-player', actorRef: targetRef },
+      { tokenId: 'other', actorRef: otherRef }
+    ];
+    const combat = {
+      isActive: true,
+      round: 1,
+      currentTurnIndex: 0,
+      turnOrder,
+      effectLifecycle: {
+        version: 1,
+        id: combatId,
+        sequence: 0,
+        positionKey: positionKey({ isActive: true, round: 1, currentTurnIndex: 0, turnOrder }),
+        schedules: {
+          [instanceKey(targetRef, recordId)]: {
+            combatId,
+            ref: targetRef,
+            recordId,
+            recordKey: canonical(record),
+            dueSequence: 5,
+            occurrences: 2,
+            period: 3,
+            boundary: 'end'
+          }
+        }
+      }
+    };
+
+    const tokenStore = useCharacterTokenStore.getState();
+    const sharedStore = useSharedConditionStore.getState();
+    const previousCombat = sharedStore.combat;
+    tokenStore.characterTokens.push({
+      id: 'current-player',
+      playerId: 'current-player',
+      stats: { speed: 30 },
+      state: { conditions: [record] }
+    });
+    useSharedConditionStore.setState({ combat });
+
+    let unmount;
+    try {
+      const view = render(<PartyHUD onOpenCharacterSheet={jest.fn()} onCreateToken={jest.fn()} />);
+      unmount = view.unmount;
+      const icon = screen.getByRole('button', { name: 'Galebind Drag condition details' });
+
+      fireEvent.focus(icon);
+      expect(screen.getByText('Currently changes')).toBeInTheDocument();
+      expect(screen.getByText('Movement speed 15 ft now (base 30 ft, −15 ft)')).toBeInTheDocument();
+      expect(screen.getByText("Expires at the end of the target's 2nd upcoming turn (boundary 5)")).toBeInTheDocument();
+      expect(screen.getByText('2 of 2 target-turn ends remaining · next at boundary 2')).toBeInTheDocument();
+
+      fireEvent.mouseEnter(icon, { clientX: 100, clientY: 100 });
+      expect(screen.getByText('Movement speed 15 ft now (base 30 ft, −15 ft)')).toBeInTheDocument();
+    } finally {
+      unmount?.();
+      tokenStore.characterTokens.length = 0;
+      useSharedConditionStore.setState({ combat: previousCombat });
     }
   });
 });

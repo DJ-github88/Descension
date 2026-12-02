@@ -2889,8 +2889,6 @@ const ObjectSystem = () => {
             return; // Let the token's or HUD's own event handler deal with it
         }
 
-        e.preventDefault();
-
         const canvasRect = canvasRef.current.getBoundingClientRect();
         const screenX = e.clientX - canvasRect.left;
         const screenY = e.clientY - canvasRect.top;
@@ -2904,6 +2902,8 @@ const ObjectSystem = () => {
             // Locked objects only expose their menu (Lock/Unlock) while the
             // editor window is open; outside the editor they stay click-through.
             if ((isEditorMode || isGMMode) && (isEditorOpen || !clickedObject.locked)) {
+                e.preventDefault();
+                e.stopPropagation();
                 console.log('🎯 Showing context menu for object:', clickedObject.id, clickedObject.type);
                 selectEnvironmentalObject(clickedObject.id);
                 setSelectedObject(clickedObject);
@@ -3231,13 +3231,7 @@ const ObjectSystem = () => {
             // the cursor, which made it impossible to place objects on top of
             // an existing object (e.g. a stool on a table).
             if (isEditorMode && useLevelEditorStore.getState().selectedTool !== 'select') return;
-            if (e.target.closest('.unified-context-menu')) return;
-            if (e.target.closest('.mythrill-window') ||
-                e.target.closest('.level-editor-window') ||
-                e.target.closest('.action-bar-container') ||
-                e.target.closest('.modal-content') ||
-                e.target.closest('.party-hud-frame') ||
-                e.target.closest('.target-hud-frame')) {
+            if (e.target?.closest?.('.unified-context-menu, .mythrill-window, .wow-window, .level-editor-window, .action-bar-container, .action-bar-assembly, .modal-content, .party-hud-frames, .party-hud-frame, .party-member-frame, .target-hud-frame, .creature-token, .character-token, .grid-item, .tpo-catcher, .tpo-bar, .b2-catcher, .b2-panel, .peo-catcher, .peo-bar, .peo-marker-hit, .peo-remove-btn, .spell-aoe-catcher, .combat-timeline-window-compact, .combat-selection-overlay, .actor-consequence-layer, .pcd-root, .rw-overlay, .p9-overlay, .p9-panel, .p12-panel, .nav-wrapper, .camera-compass-dock, .dialogue-controls, .context-menu-container, .context-menu-overlay')) {
                 return;
             }
             if (!objectManipulationEnabled) return; // Respect the interaction lock

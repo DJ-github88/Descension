@@ -9,8 +9,11 @@ import { WEAPON_TYPE_META } from '../../constants/weaponTypeMeta';
 import { getWeaponSimpleTable, WEAPON_TYPE_TIERS } from '../../constants/weaponTypeSimpleTables';
 import { refOf, selectOwnerAttachment, findActor } from '../../services/actorConsequenceService';
 import { supportStrike, digitalRoll, recordFaces, derive, proficiencyChoice, notApplied, nameOf, OPEN_PROFICIENCY, acceptedText } from '../../services/weaponStrike';
+import { calculateDamageBreakdown, formatDamageBreakdownText, tierDisplayLabel } from '../../services/damageSettlement';
+import RuleHelpLink, { RULE_LINKS } from '../common/RuleHelpLink';
 import { useWeaponStrikeStore, closeStrikePanel, ownerSource, sendStrikeApproval, checkStrikeApproval, withdrawStrikeApproval,
   reconcileStrike, restoreStrikeCustody, refreshStrikeApprovals, loadStrikeData, strikeDefenses, gmAcceptStrike, gmCheckStrikeCommand, gmDeclineStrike, reconcileGmStrike } from '../../services/weaponStrikeService';
+import { useReactionWindowStore } from '../../services/reactionWindowService';
 import { unresolvedStrike } from '../../services/weaponStrikeCustody';
 import { strikeDraftContext, loadStrikeDraft, loadDiscardedStrikeDrafts, saveStrikeDraft, discardStrikeDraft, reconcilableStrike } from '../../services/weaponStrikeService';
 import { describeDraft, sameDraftContext, planarFeet, rangeText } from '../../services/targetPick';
@@ -125,6 +128,8 @@ function OwnerPanel() {
 function GmCard({ entry }) {
   const { approval } = entry, id = approval.approvalId;
   const status = useWeaponStrikeStore(s => s.gmStatus[id]);
+  const reactionWindows = useReactionWindowStore(s => s.windows);
+  const activeHold = (reactionWindows || []).find(w => w.status === 'open' && ['targeting', 'before_roll', 'after_roll', 'on_hit'].includes(w.moment) && w.trigger?.causeId === id);
   useWeaponStrikeStore(s => s.data);
   useCreatureStore(s => s.creatureTokens); useCharacterTokenStore(s => s.characterTokens); useCreatureStore(s => s.creatures);
   const [draft, setDraft] = useState({ choice: '', noneReason: '', verdict: '', note: '', reason: '' }), [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -133,6 +138,20 @@ function GmCard({ entry }) {
   try { defense = strikeDefenses(approval); } catch (e) { defenseError = e.message; }
   try { choice = proficiencyChoice(approval.weapon.weaponType, draft.choice, draft.noneReason); } catch (_) { /* explicit choice remains unselected */ }
   const derived = derive(approval.weapon, approval.roll), finalAmount = draft.final === undefined ? defense?.afterDefense : Number(draft.final);
+  const targetToken = findActor(approval.target);
+  const strikeBreakdown = defense && targetToken && Number.isSafeInteger(targetToken.state?.currentHp) && Number.isSafeInteger(finalAmount) && finalAmount >= 0
+    ? calculateDamageBreakdown({
+        route: 'weapon-strike',
+        damageTypes: [approval.weapon.damageType],
+        roll: approval.roll,
+        rollOutcome: derived.rollOutcome,
+        proposed: derived.proposed,
+        defense,
+        gmFinalAmount: finalAmount,
+        adjustmentReason: draft.reason || '',
+        beforeHp: { current: targetToken.state.currentHp, temp: targetToken.state.tempHealth || 0 }
+      })
+    : null;
   const locked = ['submitting', 'unknown'].includes(status?.phase);
   const perform = async action => { setBusy(true); setError(''); try { await action(); } catch (e) { setError(e.message); } finally { setBusy(false); } };
   return <article className="p12-gm-card">
@@ -149,7 +168,7 @@ function GmCard({ entry }) {
     </fieldset>
     {defenseError ? <p role="alert">{defenseError}</p> : <>
       <h4>Relevant defenses · GM private</h4>
-      <p>{defense.automated ? `${defense.automated.kind === 'flatDr' ? `Flat DR ${defense.automated.amount}` : `${defense.automated.kind} ${defense.automated.percent}%`}: ${derived.proposed} → ${defense.afterDefense} (Laws rounding)` : `No automated defense step: ${derived.proposed} → ${defense.afterDefense}`}</p>
+      <p>{defense.automated ? `${tierDisplayLabel(defense.automated)}: ${derived.proposed} → ${defense.afterDefense} (Laws rounding)` : `No automated defense step: ${derived.proposed} → ${defense.afterDefense}`}</p>
       {defense.manual.map((item, i) => <details key={i}><summary>{item.name} · GM ruling</summary><p>{item.text}</p></details>)}
       {defense.obsolete.map((text, i) => <p className="p12-meta" key={i}>{text}</p>)}
       <fieldset disabled={busy || locked}>
@@ -158,10 +177,12 @@ function GmCard({ entry }) {
         <label>Adjustment reason (public; required if different from {defense.afterDefense}) <input maxLength={2000} value={draft.reason} onChange={e => update({ reason: e.target.value })} /></label>
       </fieldset>
       <p className="p12-meta">{(() => { const a = findActor(approval.source), b = findActor(approval.target), g = useGameStore.getState(); return rangeText(a && b ? planarFeet(a.position, b.position, g.gridSize, g.feetPerTile) : null, null, ''); })()} Range is advisory; you adjudicate.</p>
+      {strikeBreakdown && <p className="p12-breakdown" role="status"><strong>Damage breakdown:</strong> {formatDamageBreakdownText(strikeBreakdown)} <RuleHelpLink target={RULE_LINKS.damageResistance}>Damage resistance rules</RuleHelpLink></p>}
       <p><strong>Commit preview:</strong> attacker AP −2 and this creature HP damage {finalAmount} (temporary pools first). {derived.rollOutcome === 'miss' ? 'Miss — HP unchanged.' : ''} Adjudicate legality, reach and line of effect here.</p>
       <p><strong>Not applied by the VTT:</strong> {choice ? notApplied(approval, choice).map(e => e.source === 'proficiency-face' ? `${e.text}: ${choice.text}` : e.text).join('; ') || 'No additional recorded effects.' : 'Choose the manual proficiency outcome.'} No stun, wear, free attack, movement or other manual effect is committed.</p>
-      <button type="button" disabled={busy || locked || !choice || (defense.manual.length > 0 && !draft.verdict)} onClick={() => perform(() => gmAcceptStrike(id, { defense, choice, verdict: draft.verdict, note: draft.note, finalAmount, reason: draft.reason }))}>Confirm and apply</button>
+      <button type="button" disabled={busy || locked || Boolean(activeHold) || !choice || (defense.manual.length > 0 && !draft.verdict)} onClick={() => perform(() => gmAcceptStrike(id, { defense, choice, verdict: draft.verdict, note: draft.note, finalAmount, reason: draft.reason }))}>Confirm and apply</button>
     </>}
+    {activeHold && <p role="status">Strike held by open {activeHold.moment.replace(/_/g, ' ')} reaction window ({activeHold.windowId.slice(0, 8)}). Wait for cutoff or interrupt before applying.</p>}
     <button type="button" disabled={busy || locked} onClick={() => perform(() => gmDeclineStrike(id))}>Decline strike</button>
     {status?.command && <button type="button" disabled={busy} onClick={() => perform(() => gmCheckStrikeCommand(id))}>Check same command</button>}
     {locked && <button type="button" disabled={busy} onClick={() => reconcileGmStrike(id)}>Reconciled at table — retain history</button>}

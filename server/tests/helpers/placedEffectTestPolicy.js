@@ -39,10 +39,12 @@ function setTestRulesForTest(overrides) {
   if (typeof overrides !== 'object' || Array.isArray(overrides)) {
     throw new Error('Test rules overrides must be a plain object or null.');
   }
-  const base = shipped.POLICY.proposedTrapRules;
+  const base = shipped.POLICY.approvedTrapRules || shipped.POLICY.proposedTrapRules;
   const vis = overrides.visibility ?? base.visibility;
   const exp = overrides.expiry ?? base.expiry;
   const pay = overrides.payment ?? base.payment;
+  const refundOnDisarmOrRemove = overrides.refundOnDisarmOrRemove ?? base.refundOnDisarmOrRemove ?? false;
+  const revealMode = overrides.revealMode ?? base.revealMode ?? 'gm-context-menu-per-player';
   if (!shipped.VISIBILITY_MODES.includes(vis)) throw new Error(`Invalid test visibility mode: ${vis}`);
   if (!shipped.EXPIRY_MODES.includes(exp)) throw new Error(`Invalid test expiry mode: ${exp}`);
   if (!shipped.PAYMENT_MODES.includes(pay)) throw new Error(`Invalid test payment mode: ${pay}`);
@@ -51,14 +53,18 @@ function setTestRulesForTest(overrides) {
   const actorKind = eligIn.actorKind ?? base.triggerEligibility.actorKind;
   const relationship = eligIn.relationship ?? base.triggerEligibility.relationship;
   const voluntaryMoveOnly = eligIn.voluntaryMoveOnly ?? base.triggerEligibility.voluntaryMoveOnly;
+  const triggersRegardlessOfDiscovery = eligIn.triggersRegardlessOfDiscovery ?? base.triggerEligibility.triggersRegardlessOfDiscovery ?? true;
   if (!shipped.ACTOR_KINDS.includes(actorKind)) throw new Error(`Invalid test actorKind: ${actorKind}`);
   if (!shipped.RELATIONSHIPS.includes(relationship)) throw new Error(`Invalid test relationship: ${relationship}`);
   if (typeof voluntaryMoveOnly !== 'boolean') throw new Error('voluntaryMoveOnly must be boolean');
+  if (typeof triggersRegardlessOfDiscovery !== 'boolean') throw new Error('triggersRegardlessOfDiscovery must be boolean');
 
   testRules = Object.freeze({
-    triggerEligibility: Object.freeze({ actorKind, relationship, voluntaryMoveOnly }),
+    triggerEligibility: Object.freeze({ actorKind, relationship, voluntaryMoveOnly, triggersRegardlessOfDiscovery }),
     payment: pay,
+    refundOnDisarmOrRemove: Boolean(refundOnDisarmOrRemove),
     visibility: vis,
+    revealMode,
     expiry: exp
   });
 }
@@ -72,12 +78,14 @@ function activeRules() {
   if (!armedApproved()) {
     return shipped.POLICY.unapprovedRules;
   }
-  const chosen = testRules || shipped.POLICY.proposedTrapRules;
+  const chosen = testRules || (shipped.POLICY.approvedTrapRules || shipped.POLICY.proposedTrapRules);
   return Object.freeze({
     armedAllowed: true,
     triggerEligibility: chosen.triggerEligibility,
     payment: chosen.payment,
+    refundOnDisarmOrRemove: chosen.refundOnDisarmOrRemove ?? false,
     visibility: chosen.visibility,
+    revealMode: chosen.revealMode ?? 'gm-context-menu-per-player',
     expiry: chosen.expiry
   });
 }

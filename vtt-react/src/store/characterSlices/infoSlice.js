@@ -1,6 +1,8 @@
 import { initializeClassResource } from '../../data/classResources';
 import { getFullRaceData, getRaceData } from '../../data/raceData';
-import { getRacialSpells, getRacialStatModifiers } from '../../utils/raceDisciplineSpellUtils';
+import { getRacialSpells } from '../../utils/raceDisciplineSpellUtils';
+import { resolveAmbientTraitContext, resolveRacialPassiveEffects } from '../../utils/racialDerivedStats';
+import { buildCharacterResourceSnapshot } from '../../utils/characterResourceSnapshot';
 import { updateCharacterData } from '../../services/offlineService';
 import { getCurrentUserId, isGuestUser, triggerCharacterAutoSave } from '../characterHelpers';
 import { saveRoster } from '../../persistence/characterScopedStorage';
@@ -50,6 +52,8 @@ export const createInfoSlice = (set, get) => ({
 
     // Ancestral Gifts: permanent heritage loadout { heritageId, core, picks, catalogVersion, finalizedAt }
     ancestry: null,
+    // Situational/environmental condition flags for conditional passive traits (e.g. first_combat_after_long_rest)
+    traitConditions: {},
 
     // Racial traits and information
     racialTraits: [],
@@ -471,6 +475,25 @@ export const createInfoSlice = (set, get) => ({
                 newState.racialTraits = getRacialSpells(state.race, state.subrace, value, state.ancestry);
             }
 
+            // If ancestry is being changed, refresh racial traits, speed, durability, DR, resistances, and immunities
+            if (field === 'ancestry' && value !== state.ancestry && state.race && state.subrace) {
+                const raceData = getFullRaceData(state.race, state.subrace);
+                if (raceData) {
+                    newState.racialTraits = getRacialSpells(state.race, state.subrace, state.class, value);
+                    const racialEffects = resolveRacialPassiveEffects(
+                        state.race,
+                        state.subrace,
+                        value,
+                        resolveAmbientTraitContext({ ...state, ancestry: value })
+                    );
+                    newState.racialSpeed = Math.max(0, (raceData.combinedTraits.speed || 30) + racialEffects.flatBonuses.movementSpeed);
+                    newState.durability = racialEffects.flatBonuses.durability;
+                    newState.damageReduction = racialEffects.flatBonuses.damageReduction;
+                    newState.resistances = { ...state.resistances, ...racialEffects.resistances };
+                    newState.immunities = [...racialEffects.immunities];
+                }
+            }
+
             // If subrace is being changed, update racial traits
             if (field === 'subrace' && value && value !== state.subrace) {
                 const raceData = getFullRaceData(state.race, value);
@@ -479,286 +502,22 @@ export const createInfoSlice = (set, get) => ({
                     // Passive stat modifiers are handled separately and applied directly to stats
                     newState.racialTraits = getRacialSpells(state.race, value, state.class, state.ancestry);
                     newState.racialLanguages = raceData.combinedTraits.languages;
-                    newState.racialSpeed = raceData.combinedTraits.speed;
                     // Show only the subrace name. The race is implied by the subrace
                     // (e.g. "Arch Mimir" already conveys the Mimir lineage), so we avoid
                     // noisy duplicates like "Arch Mimir (Mimir)" or "Skald (Human)".
                     newState.raceDisplayName = raceData.subrace.name;
 
-                    // Apply passive stat modifiers (resistances, vulnerabilities, immunities) to character stats
-                    const passiveModifiers = getRacialStatModifiers(state.race, value, state.ancestry);
-
-                    // Start with current resistances and immunities, or initialize if they don't exist
-                    let updatedResistances = { ...state.resistances };
-                    let updatedImmunities = [...(state.immunities || [])];
-
-                    // Initialize all damage type resistances if they don't exist
-                    const damageTypes = ['smashing', 'stabbing', 'slicing', 'ember', 'rime', 'storm', 'arcane', 'primal', 'blight', 'wyrd', 'sacred'];
-                    damageTypes.forEach(type => {
-                        if (!updatedResistances[type]) {
-                            updatedResistances[type] = { level: 100, multiplier: 1.0 };
-                        }
-                    });
-
-                    // Apply each passive modifier
-                    passiveModifiers.forEach(modifier => {
-                        // Check if this passive has conditional triggers (like health threshold)
-                        let shouldApplyBuff = true;
-                        if (modifier.triggerConfig?.global?.compoundTriggers && state.health) {
-                            const healthTrigger = modifier.triggerConfig.global.compoundTriggers.find(t => t.id === 'health_threshold');
-                            if (healthTrigger?.parameters) {
-                                const healthPercentage = (state.health.current / state.health.max) * 100;
-                                const threshold = healthTrigger.parameters.percentage;
-                                const comparison = healthTrigger.parameters.comparison;
-
-                                if (comparison === 'less_than' || comparison === 'below') {
-                                    shouldApplyBuff = healthPercentage <= threshold;
-                                } else if (comparison === 'greater_than' || comparison === 'above') {
-                                    shouldApplyBuff = healthPercentage >= threshold;
-                                } else if (comparison === 'equal' || comparison === 'exactly') {
-                                    shouldApplyBuff = Math.abs(healthPercentage - threshold) < 1;
-                                }
-                            }
-                        }
-
-                        // Handle buff config (resistances and immunities)
-                        if (shouldApplyBuff && modifier.buffConfig?.effects) {
-                            modifier.buffConfig.effects.forEach(effect => {
-                                // Handle stat modifiers (resistances)
-                                if (effect.statModifier) {
-                                    const statName = effect.statModifier.stat;
-                                    const magnitude = effect.statModifier.magnitude;
-                                    const magnitudeType = effect.statModifier.magnitudeType;
-
-                                    // Map resistance stat names to resistance types
-                                    const resistanceMap = {
-                                        'smashing_resistance': 'smashing',
-                                        'bludgeoning_resistance': 'smashing',
-                                        'physical_resistance': 'smashing',
-                                        'stabbing_resistance': 'stabbing',
-                                        'piercing_resistance': 'stabbing',
-                                        'ranged_resistance': 'stabbing',
-                                        'slicing_resistance': 'slicing',
-                                        'slashing_resistance': 'slicing',
-                                        'ember_resistance': 'ember',
-                                        'fire_resistance': 'ember',
-                                        'rime_resistance': 'rime',
-                                        'frost_resistance': 'rime',
-                                        'cold_resistance': 'rime',
-                                        'ice_resistance': 'rime',
-                                        'storm_resistance': 'storm',
-                                        'lightning_resistance': 'storm',
-                                        'thunder_resistance': 'storm',
-                                        'electric_resistance': 'storm',
-                                        'primal_resistance': 'primal',
-                                        'nature_resistance': 'primal',
-                                        'arcane_resistance': 'arcane',
-                                        'force_resistance': 'arcane',
-                                        'blight_resistance': 'blight',
-                                        'necrotic_resistance': 'blight',
-                                        'shadow_resistance': 'blight',
-                                        'void_resistance': 'blight',
-                                        'silence_resistance': 'blight',
-                                        'poison_resistance': 'blight',
-                                        'acid_resistance': 'blight',
-                                        'wyrd_resistance': 'wyrd',
-                                        'psychic_resistance': 'wyrd',
-                                        'chaos_resistance': 'wyrd',
-                                        'sacred_resistance': 'sacred',
-                                        'radiant_resistance': 'sacred',
-                                        'holy_resistance': 'sacred',
-                                        'divine_resistance': 'sacred'
-                                    };
-
-                                    const resistanceType = resistanceMap[statName];
-                                    if (resistanceType && updatedResistances[resistanceType]) {
-                                        // Convert percentage to resistance level and multiplier
-                                        if (magnitudeType === 'percentage') {
-                                            // Calculate multiplier: 50% resistance = 0.5 multiplier (takes 50% damage)
-                                            const multiplier = Math.max(0, 1 - (magnitude / 100));
-
-                                            if (magnitude >= 100) {
-                                                updatedResistances[resistanceType].level = 0;
-                                                updatedResistances[resistanceType].multiplier = 0.0;
-                                                // Add to immunities array if not already there
-                                                if (!updatedImmunities.includes(resistanceType)) {
-                                                    updatedImmunities.push(resistanceType);
-                                                }
-                                            } else if (magnitude >= 50) {
-                                                updatedResistances[resistanceType].level = 50;
-                                                updatedResistances[resistanceType].multiplier = multiplier;
-                                            } else if (magnitude >= 25) {
-                                                updatedResistances[resistanceType].level = 75;
-                                                updatedResistances[resistanceType].multiplier = multiplier;
-                                            } else if (magnitude <= -50) {
-                                                updatedResistances[resistanceType].level = 200;
-                                                updatedResistances[resistanceType].multiplier = multiplier;
-                                            } else if (magnitude <= -25) {
-                                                updatedResistances[resistanceType].level = 150;
-                                                updatedResistances[resistanceType].multiplier = multiplier;
-                                            } else {
-                                                // Normal resistance, but still set multiplier
-                                                updatedResistances[resistanceType].level = 100;
-                                                updatedResistances[resistanceType].multiplier = multiplier;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Handle statusEffect immunities (like Undead Resilience)
-                                if (effect.statusEffect && effect.statusEffect.level === 'extreme') {
-                                    const effectName = (effect.name || '').toLowerCase();
-                                    const effectDesc = (effect.description || '').toLowerCase();
-
-                                    // Check if this is an immunity effect
-                                    if (effectName.includes('immunity') || effectName.includes('immune') ||
-                                        effectDesc.includes('immune') || effectDesc.includes('immunity')) {
-
-                                        // Map immunity names to damage types or conditions
-                                        const immunityMap = {
-                                            'smashing': 'smashing',
-                                            'bludgeoning': 'smashing',
-                                            'physical': 'smashing',
-                                            'stabbing': 'stabbing',
-                                            'piercing': 'stabbing',
-                                            'ranged': 'stabbing',
-                                            'slicing': 'slicing',
-                                            'slashing': 'slicing',
-                                            'ember': 'ember',
-                                            'fire': 'ember',
-                                            'rime': 'rime',
-                                            'frost': 'rime',
-                                            'cold': 'rime',
-                                            'ice': 'rime',
-                                            'storm': 'storm',
-                                            'lightning': 'storm',
-                                            'thunder': 'storm',
-                                            'electric': 'storm',
-                                            'arcane': 'arcane',
-                                            'force': 'arcane',
-                                            'primal': 'primal',
-                                            'nature': 'primal',
-                                            'blight': 'blight',
-                                            'necrotic': 'blight',
-                                            'shadow': 'blight',
-                                            'void': 'blight',
-                                            'silence': 'blight',
-                                            'poison': 'blight',
-                                            'acid': 'blight',
-                                            'wyrd': 'wyrd',
-                                            'psychic': 'wyrd',
-                                            'chaos': 'wyrd',
-                                            'sacred': 'sacred',
-                                            'radiant': 'sacred',
-                                            'holy': 'sacred',
-                                            'divine': 'sacred',
-                                            'disease': 'disease',
-                                            'exhaustion': 'exhaustion'
-                                        };
-
-                                        // Try to match by name
-                                        let immunityType = null;
-                                        for (const [key, value] of Object.entries(immunityMap)) {
-                                            if (effectName.includes(key) || effectDesc.includes(key)) {
-                                                immunityType = value;
-                                                break;
-                                            }
-                                        }
-
-                                        // If it's a damage type immunity, add to both resistances and immunities
-                                        if (immunityType && damageTypes.includes(immunityType)) {
-                                            if (!updatedResistances[immunityType]) {
-                                                updatedResistances[immunityType] = { level: 100, multiplier: 1.0 };
-                                            }
-                                            updatedResistances[immunityType].level = 0;
-                                            updatedResistances[immunityType].multiplier = 0.0;
-                                            if (!updatedImmunities.includes(immunityType)) {
-                                                updatedImmunities.push(immunityType);
-                                            }
-                                        } else if (immunityType) {
-                                            // For condition immunities (like exhaustion), just add to immunities
-                                            if (!updatedImmunities.includes(immunityType)) {
-                                                updatedImmunities.push(immunityType);
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-                        }
-
-                        // Handle debuff config (vulnerabilities)
-                        // Check if this passive has conditional triggers (like health threshold)
-                        let shouldApplyDebuff = true;
-                        if (modifier.triggerConfig?.global?.compoundTriggers && state.health) {
-                            const healthTrigger = modifier.triggerConfig.global.compoundTriggers.find(t => t.id === 'health_threshold');
-                            if (healthTrigger?.parameters) {
-                                const healthPercentage = (state.health.current / state.health.max) * 100;
-                                const threshold = healthTrigger.parameters.percentage;
-                                const comparison = healthTrigger.parameters.comparison;
-
-                                if (comparison === 'less_than' || comparison === 'below') {
-                                    shouldApplyDebuff = healthPercentage <= threshold;
-                                } else if (comparison === 'greater_than' || comparison === 'above') {
-                                    shouldApplyDebuff = healthPercentage >= threshold;
-                                } else if (comparison === 'equal' || comparison === 'exactly') {
-                                    shouldApplyDebuff = Math.abs(healthPercentage - threshold) < 1;
-                                }
-                            }
-                        }
-
-                        if (shouldApplyDebuff && modifier.debuffConfig?.effects) {
-                            modifier.debuffConfig.effects.forEach(effect => {
-                                if (effect.statusEffect?.vulnerabilityType) {
-                                    let vulnerabilityType = effect.statusEffect.vulnerabilityType;
-                                    const vulnerabilityPercent = effect.statusEffect.vulnerabilityPercent || 0;
-
-                                    // Map legacy damage type names to new types for vulnerabilities
-                                    const vulnerabilityLegacyMap = {
-                                        'cold': 'rime', 'frost': 'rime', 'ice': 'rime',
-                                        'fire': 'ember',
-                                        'lightning': 'storm', 'thunder': 'storm', 'electric': 'storm',
-                                        'acid': 'blight', 'poison': 'blight', 'necrotic': 'blight', 'void': 'blight', 'shadow': 'blight', 'silence': 'blight',
-                                        'nature': 'primal', 'viscera': 'primal',
-                                        'psychic': 'wyrd', 'chaos': 'wyrd',
-                                        'force': 'arcane',
-                                        'radiant': 'sacred', 'holy': 'sacred', 'divine': 'sacred',
-                                        'bludgeoning': 'smashing', 'piercing': 'stabbing', 'ranged': 'stabbing', 'slashing': 'slicing',
-                                        'physical': 'smashing'
-                                    };
-                                    if (vulnerabilityLegacyMap[vulnerabilityType]) {
-                                        vulnerabilityType = vulnerabilityLegacyMap[vulnerabilityType];
-                                    }
-
-                                    // Initialize resistance if it doesn't exist
-                                    if (!updatedResistances[vulnerabilityType]) {
-                                        updatedResistances[vulnerabilityType] = { level: 100, multiplier: 1.0 };
-                                    }
-
-                                    // Convert vulnerability percentage to resistance level and multiplier
-                                    // 50% vulnerability = 1.5x damage = 150 level
-                                    const multiplier = 1 + (vulnerabilityPercent / 100);
-
-                                    if (vulnerabilityPercent >= 100) {
-                                        updatedResistances[vulnerabilityType].level = 200;
-                                        updatedResistances[vulnerabilityType].multiplier = multiplier;
-                                    } else if (vulnerabilityPercent >= 50) {
-                                        updatedResistances[vulnerabilityType].level = 150;
-                                        updatedResistances[vulnerabilityType].multiplier = multiplier;
-                                    } else if (vulnerabilityPercent >= 25) {
-                                        updatedResistances[vulnerabilityType].level = 125;
-                                        updatedResistances[vulnerabilityType].multiplier = multiplier;
-                                    } else {
-                                        // Small vulnerability
-                                        updatedResistances[vulnerabilityType].level = 100;
-                                        updatedResistances[vulnerabilityType].multiplier = multiplier;
-                                    }
-                                }
-                            });
-                        }
-                    });
-
-                    newState.resistances = updatedResistances;
-                    newState.immunities = [...new Set(updatedImmunities)]; // Remove duplicates
+                    const racialEffects = resolveRacialPassiveEffects(
+                        state.race,
+                        value,
+                        state.ancestry,
+                        resolveAmbientTraitContext({ ...state, subrace: value })
+                    );
+                    newState.racialSpeed = Math.max(0, (raceData.combinedTraits.speed || 30) + racialEffects.flatBonuses.movementSpeed);
+                    newState.durability = racialEffects.flatBonuses.durability;
+                    newState.damageReduction = racialEffects.flatBonuses.damageReduction;
+                    newState.resistances = { ...state.resistances, ...racialEffects.resistances };
+                    newState.immunities = [...racialEffects.immunities];
                 }
             }
 
@@ -976,8 +735,28 @@ export const createInfoSlice = (set, get) => ({
             get().reconcileHunterTalents?.();
         }
 
+        if (field === 'race' || field === 'subrace' || field === 'ancestry' || field === 'traitConditions') {
+            const snap = buildCharacterResourceSnapshot(get());
+            set({ derivedStats: snap.derivedStats });
+            get().recalculateResistancesFromPassives?.();
+        }
+
         // Sync with multiplayer
         get().syncWithMultiplayer();
+    },
+
+    setTraitCondition: (conditionKey, active) => {
+        if (!conditionKey) return;
+        set(state => ({
+            traitConditions: {
+                ...(state.traitConditions || {}),
+                [conditionKey]: !!active
+            }
+        }));
+        const snap = buildCharacterResourceSnapshot(get());
+        set({ derivedStats: snap.derivedStats });
+        get().recalculateResistancesFromPassives?.();
+        get().syncWithMultiplayer?.();
     },
 
     setTalents: (newTalents, options = {}) => {
@@ -996,7 +775,13 @@ export const createInfoSlice = (set, get) => ({
             // character's pruned known-spell list before shared copies settle.
             get().removeTalentGrantSpells([...removed], { talents: newTalents });
         } else {
-            set({ talents: newTalents });
+            set(current => ({
+                talents: newTalents,
+                characters: current.currentCharacterId && Array.isArray(current.characters)
+                    ? current.characters.map(char =>
+                        char.id === current.currentCharacterId ? { ...char, talents: newTalents } : char)
+                    : current.characters
+            }));
         }
 
         if (get().currentCharacterId) {
@@ -1041,7 +826,13 @@ export const createInfoSlice = (set, get) => ({
     },
 
     setPrimarySpecialization: (specId) => {
-        set({ primarySpecialization: specId });
+        set(current => ({
+            primarySpecialization: specId,
+            characters: current.currentCharacterId && Array.isArray(current.characters)
+                ? current.characters.map(char =>
+                    char.id === current.currentCharacterId ? { ...char, primarySpecialization: specId } : char)
+                : current.characters
+        }));
 
         if (get().currentCharacterId) {
             const userId = getCurrentUserId();

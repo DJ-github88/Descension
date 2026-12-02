@@ -250,9 +250,14 @@ The toll is sacred. Every outsider who crosses an Ancestor-Span must pay somethi
       id: 'morgh_groven',
       name: 'Morgh',
         crest: '/assets/images/crests/groven_morgh_crest.png',
+      portrait: '/assets/images/races/groven_morgh_portrait_bust.jpg',
       illustration: '/assets/images/races/groven_morgh_city_karstmorgh.jpg',
       illustrationCaption: '“In the deep heat of Morgh-Deep, we bake the clay and temper the bedrock until the mountain itself yields to our hands.” — Kiln-Master of the Vat',
       illustrations: [
+        {
+          src: '/assets/images/races/groven_morgh_portrait_bust.jpg',
+          caption: 'Morgh Groven — Ancient cracked-granite hearth elder contemplating a carved Groven glyph-stone.'
+        },
         {
           src: '/assets/images/races/groven_morgh_city_karstmorgh.jpg',
           caption: '“In the deep heat of Morgh-Deep, we bake the clay and temper the bedrock until the mountain itself yields to our hands.” — Kiln-Master of the Vat'
@@ -540,9 +545,18 @@ The toll is sacred. Every outsider who crosses an Ancestor-Span must pay somethi
       id: 'ithran_groven',
       name: 'Amordjin',
         crest: '/assets/images/crests/groven_ithran_crest.png',
+      portrait: '/assets/images/races/groven_ithran_portrait_bust.jpg',
       illustration: '/assets/images/races/groven_ithran_city_cragspan.jpg',
       illustrationCaption: '“Spanning the chasm where the mountain winds scream, Bridge-Peak anchors our clans above the clouds.” — Span-Master of the High Crag',
       illustrations: [
+        {
+          src: '/assets/images/races/groven_ithran_portrait_bust.jpg',
+          caption: 'Amordjin Bridge-Watcher — Alpine stone-troll rigged with climbing hook, coiled cable, and toll coin-pouch above the viaduct spans.'
+        },
+        {
+          src: '/assets/images/races/groven_ithran_figure_warden.jpg',
+          caption: 'Amordjin Span-Warden — Tall striding bridge sentinel carrying a curved iron mountaineering pick along the high viaducts.'
+        },
         {
           src: '/assets/images/races/groven_ithran_city_cragspan.jpg',
           caption: '“Spanning the chasm where the mountain winds scream, Bridge-Peak anchors our clans above the clouds.” — Span-Master of the High Crag'

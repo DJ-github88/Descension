@@ -6,6 +6,7 @@
 const actors = require('./actorConsequences');
 const spellPayments = require('./spellPayments');
 const effect = require('../shared/services/authoredEffect');
+const ordinaryEvasion = require('./ordinaryEvasionAdapter');
 /** M3A: the direct part ('damage' | 'healing') of an authored attempt, whether a plain A4/A5 spell or an authored-effect bundle. */
 const directKind = attempt => effect.directKindOf(attempt);
 
@@ -23,7 +24,7 @@ const SLOTS = Object.freeze(['head', 'neck', 'shoulders', 'back', 'chest', 'shir
   'trinket1', 'trinket2', 'ring1', 'ring2', 'feet', 'legs', 'waist', 'gloves']);
 const DAMAGE_TYPES = Object.freeze(['smashing', 'slicing', 'stabbing', 'ember', 'rime', 'storm', 'blight', 'sacred', 'wyrd', 'arcane', 'primal']);
 const PHYSICAL = Object.freeze(['smashing', 'slicing', 'stabbing']);
-/** GM ruling categories; the first two are required by the recorded facts (D-C, D-D open). */
+/** GM ruling categories; equipment protects physical damage by default (non-physical requires 'non-physical'), while eligible shields apply usual DR and wear against criticals. */
 const MANUAL = Object.freeze(['non-physical', 'critical-shield', 'evasion', 'flat-dr', 'resistance', 'conversion', 'other']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CLOSED_LIMIT = 4096;
@@ -121,8 +122,9 @@ function applyDeclaration(room, token, ref, entry) {
 
 // ── GM attack offer and owner block approval ───────────────────────────────
 function validateAttack(attack, code = 'invalid_block_offer') {
-  exact(attack, ['capability', 'source', 'target', 'sourceRevision', 'ability', 'roll', 'outcome', 'damageType', 'proposedDamage', 'apCost', ...(own(attack || {}, 'authored') ? ['authored'] : [])], code);
+  exact(attack, ['capability', 'source', 'target', 'sourceRevision', 'ability', 'roll', 'outcome', 'damageType', 'proposedDamage', 'apCost', ...(own(attack || {}, 'rangeFeet') ? ['rangeFeet'] : []), ...(own(attack || {}, 'authored') ? ['authored'] : [])], code);
   if (attack.capability !== ATTACK_CAPABILITY || !int(attack.sourceRevision)) {fail(code);}
+  if (own(attack, 'rangeFeet') && !int(attack.rangeFeet, 1, 300)) {fail(code);}
   refOk(attack.source, 'creature', code); refOk(attack.target, 'character', code);
   if (attack.source.roomId !== attack.target.roomId || attack.source.mapId !== attack.target.mapId) {fail(code);}
   exact(attack.ability, ['id', 'name'], code);
@@ -197,9 +199,22 @@ function offerRegistry(room) {
   return entries;
 }
 /** Offers only make sense when a block roll can apply (critical vs armor: no roll, approved rule). */
-function checkOfferTarget(room, attack) {
+function checkAttackRangeServer(room, attack) {
+  const rangeFeet = attack?.authored?.targeting?.rangeFeet ?? attack?.rangeFeet;
+  if (!Number.isFinite(Number(rangeFeet)) || Number(rangeFeet) <= 0) return;
+  const rangeCheck = require('./installedAuthoredAbilities').checkSingleTargetRange(room, attack.source, attack.target, Number(rangeFeet));
+  if (!rangeCheck.ok) {
+    fail('target_out_of_range', Number.isFinite(rangeCheck.distanceFeet)
+      ? `Target is ${Math.round(rangeCheck.distanceFeet * 10) / 10} ft away, beyond the ability's ${rangeCheck.rangeFeet} ft range.`
+      : `Target range cannot be verified on this map (requires within ${rangeCheck.rangeFeet} ft).`);
+  }
+}
+function checkOfferTarget(room, attack, commandId = null) {
   checkAuthored(room, attack);
+  checkAttackRangeServer(room, attack);
   const target = actors.locate(room, attack.target);
+  const evasionCheck = ordinaryEvasion.checkBlockOffer(room, commandId, attack, { recordMiss: !!commandId });
+  if (evasionCheck.confirmedMissDeferred) return null;
   if (attack.authored) return null; // Owner may explicitly accept without blocking; no automatic choice.
   const { piece } = firstAvailable(target.token);
   if (attack.outcome === 'critical' && piece.kind === 'armor') {fail('critical_bypasses_armor');}
@@ -287,6 +302,7 @@ function checkAgainstRoom(room, approval) {
   if (!offer || offer.attackHash !== approval.attack.attackHash) {fail('offer_not_found');}
   if (hash(offer.attack.source) !== hash(approval.source) || hash(offer.attack.target) !== hash(approval.target)) {fail('approval_mismatch');}
   checkAuthored(room, offer.attack);
+  checkAttackRangeServer(room, offer.attack);
   if (offer.attack.authored) {
     bundleGate(offer.attack.authored, { blocking: approval.blocking, block: null, amounts: [] });
     if (!approval.blocking) return { source, target, offer };
@@ -371,7 +387,7 @@ function validateChosen(chosenText, approval, target) {
   exact(block, ['slot', 'name', 'kind', 'die', 'face', 'defending', 'reduction'], bad);
   if (block.slot !== piece.slot || block.name !== piece.name || block.kind !== piece.kind || block.die !== piece.currentDie || block.face !== face ||
     block.defending !== defending || block.reduction !== require('../shared/services/sharedConditionProfile').blockingReduction(face, defending)) {fail('approval_mismatch');}
-  // Approved: criticals go around armor (no roll, no wear). Shields on a critical are D-D: GM ruling.
+  // Approved: criticals go around armor (no roll, no wear); eligible shields apply usual DR and wear against criticals.
   if (chosen.attack.outcome === 'critical' && piece.kind === 'armor') {fail('critical_bypasses_armor');}
   if (!Array.isArray(chosen.manual) || chosen.manual.length > MANUAL.length) {fail(bad);}
   const seen = new Set();
@@ -380,7 +396,7 @@ function validateChosen(chosenText, approval, target) {
     if (!MANUAL.includes(entry.category) || seen.has(entry.category) || !text(entry.note, 300, 0)) {fail(bad);}
     seen.add(entry.category);
   }
-  if ((!PHYSICAL.includes(chosen.attack.damageType) && !seen.has('non-physical')) || (chosen.attack.outcome === 'critical' && !seen.has('critical-shield'))) {fail('block_ruling_required');}
+  if (!PHYSICAL.includes(chosen.attack.damageType) && !seen.has('non-physical')) {fail('block_ruling_required');}
   const afterBlock = Math.max(0, chosen.attack.proposedDamage - block.reduction);
   if (chosen.afterBlock !== afterBlock) {fail('approval_mismatch');}
   return { chosen, piece, face, defending, afterBlock };
@@ -538,6 +554,20 @@ function applyWear(token, ref, entry, approved) {
   expected.piece.currentDie = entry.afterDie;
   expected.piece.broken = entry.broken;
   expected.declaration.revision += 1;
+  const eqItem = token?.character?.equipment?.[entry.slot];
+  if (eqItem && typeof eqItem === 'object' && eqItem.id === entry.itemId) {
+    if (entry.broken === true) {
+      eqItem.durability = 'broken';
+      eqItem.broken = true;
+    } else if (entry.afterDie !== entry.beforeDie && (
+      Object.prototype.hasOwnProperty.call(eqItem, 'durability') ||
+      Object.prototype.hasOwnProperty.call(eqItem, 'maxDurability') ||
+      Object.prototype.hasOwnProperty.call(eqItem, 'broken')
+    )) {
+      eqItem.durability = entry.afterDie;
+      eqItem.broken = false;
+    }
+  }
   return { slot: entry.slot, itemId: entry.itemId, blockingRevision: entry.blockingRevision, beforeDie: entry.beforeDie, afterDie: entry.afterDie, broken: entry.broken,
     name: expected.piece.name, kind: expected.piece.kind, naturalFace: expected.face, defending: expected.defending };
 }

@@ -1,7 +1,9 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import CombatTab from '../CombatTab';
 import useChatStore from '../../../store/chatStore';
+import useGameStore from '../../../store/gameStore';
+import { useManualRulingStore } from '../../../services/manualRulingService';
 
 const SEARING_CONE_NOTICE =
   'Ilse uses Searing Cone — manual: resolved at the table; nothing applied by the VTT (area shape (circle required; bounded damage line also supported): unsupported or conflicting mechanics; keep this ability manual.)';
@@ -259,5 +261,59 @@ describe('CombatTab', () => {
     expect(rows[10].textContent).toContain('CRITICAL HIT on Goblin Alpha for 20 damage!');
     expect(screen.getByText('Has been slain')).toBeInTheDocument();
     expect(screen.getByText('Ilse expended 5 mana and 1 AP')).toBeInTheDocument();
+  });
+
+  it('shows inline draft and Record ruling only to GM, then shows Ruling recorded after commit', () => {
+    useGameStore.setState({
+      isGMMode: true,
+      isInMultiplayer: true,
+      multiplayerRoom: { id: 'room-ct-1' }
+    });
+    useManualRulingStore.getState().resetManualRulings();
+    useChatStore.setState({
+      notifications: {
+        social: [],
+        combat: [
+          {
+            id: 'n-chain4',
+            type: 'combat',
+            sender: 'Ilse',
+            timestamp: '2026-12-01T12:00:00.000Z',
+            content: 'Ilse uses Four-Jump Storm Chain — manual: resolved at the table; nothing applied by the VTT',
+            manualNotice: {
+              version: 1,
+              noticeId: 'n-chain4',
+              roomId: 'room-ct-1',
+              actionName: 'Four-Jump Storm Chain',
+              spellDraft: {
+                summaryText: 'Range: 40 ft · Chain: 4 jumps (nearest, 25 ft hop) · Decay: 20% per jump · Dice: 2d6+4 storm damage · Listed cost: 2 AP, 8 Mana'
+              }
+            }
+          }
+        ],
+        loot: []
+      }
+    });
+
+    const view = render(<CombatTab />);
+    expect(screen.getByText(/Draft: Range: 40 ft · Chain: 4 jumps/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Record ruling' })).toBeInTheDocument();
+
+    act(() => {
+      useManualRulingStore.getState().markManualRulingRecorded('n-chain4', {
+        commandId: 'cmd-1',
+        adjudication: { chosenResult: JSON.stringify({ actionName: 'Four-Jump Storm Chain' }) }
+      });
+    });
+    expect(screen.queryByRole('button', { name: 'Record ruling' })).not.toBeInTheDocument();
+    expect(screen.getByText('Ruling recorded')).toBeInTheDocument();
+
+    // Non-GM player in same room never sees Record ruling
+    act(() => {
+      useManualRulingStore.getState().resetManualRulings();
+      useGameStore.setState({ isGMMode: false });
+    });
+    view.rerender(<CombatTab />);
+    expect(screen.queryByRole('button', { name: 'Record ruling' })).not.toBeInTheDocument();
   });
 });

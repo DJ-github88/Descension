@@ -73,7 +73,7 @@
       ],
       "evidenceLevel": "real-handler",
       "evidenceProvenance": "docs/MYTHRILL_M6A_ACTIVATION_BRIEF.md (creator-approval-20261110-m6a-shared-roll); server/tests/p14m6aAreaExecution.production.test.js; qualified 2026-11-03 App witness (pre-approval)",
-      "exactUnsupportedBoundary": "cone, line, square, cube, sphere, cylinder, wall, trail, targetingType: multi, movable/follows_caster, PC area targets, area effect/rider bundles, component-watch triggers on area, creature-source area, and independent per-target rolls.",
+      "exactUnsupportedBoundary": "non-90° cone, line, square, cube, sphere, cylinder, wall, trail, targetingType: multi, movable/follows_caster, PC area targets, area effect/rider bundles, component-watch triggers on area, creature-source area, and independent per-target rolls.",
       "nextStepOwner": "M6A / Area lane (handoff/m6a-activation/)",
       "fixtureChecks": [
         "supported-area-circle",
@@ -431,7 +431,7 @@
       "kind": "compiler-and-plan",
       "fixtureSource": "boundary:area-cone",
       "expectCompiled": false,
-      "expectReasonIncludes": "circle required"
+      "expectReasonIncludes": "cone aoeType invalid"
     },
     {
       "id": "refused-area-component-watch",

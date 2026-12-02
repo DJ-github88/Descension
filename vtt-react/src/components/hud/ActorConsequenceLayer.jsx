@@ -15,12 +15,24 @@ export default function ActorConsequenceLayer({ children }) {
   const toggleRef = useRef(null);
   const toggle = () => setCollapsed(value => { writeCollapsed(!value); return !value; });
   useEffect(() => {
-    const onOpenTriggerSetup = () => { writeCollapsed(false); setCollapsed(false); };
-    window.addEventListener('mythrill:open-trigger-registration', onOpenTriggerSetup);
-    return () => window.removeEventListener('mythrill:open-trigger-registration', onOpenTriggerSetup);
+    const onOpenPanel = () => { writeCollapsed(false); setCollapsed(false); };
+    window.addEventListener('mythrill:open-trigger-registration', onOpenPanel);
+    window.addEventListener('mythrill:open-pending-decision', onOpenPanel);
+    return () => {
+      window.removeEventListener('mythrill:open-trigger-registration', onOpenPanel);
+      window.removeEventListener('mythrill:open-pending-decision', onOpenPanel);
+    };
   }, []);
   return <div className={`actor-consequence-layer${collapsed ? ' acl-collapsed' : ''}`}
-    onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); writeCollapsed(true); setCollapsed(true); toggleRef.current?.focus(); } }}>
+    onKeyDown={e => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.target?.closest?.('input, textarea, select, [role="dialog"]')) {
+        e.preventDefault();
+        e.stopPropagation();
+        writeCollapsed(true);
+        setCollapsed(true);
+        toggleRef.current?.focus();
+      }
+    }}>
     <button ref={toggleRef} type="button" className="acl-toggle" aria-expanded={!collapsed} onClick={toggle}
       aria-label={collapsed ? 'Show combat adjudication' : 'Hide combat adjudication'}>
       {collapsed ? 'Combat adjudication ▸' : 'Hide ▾'}

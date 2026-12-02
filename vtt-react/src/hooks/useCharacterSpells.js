@@ -16,6 +16,7 @@ import { getRacialSpells, getDisciplineSpells, isPassiveStatModifier } from '../
 import { getFullRaceData } from '../data/raceData';
 import { getSkillAbilitiesForSpellbook } from '../utils/skillAbilitiesIntegration';
 import { GENERAL_CATEGORIES } from '../data/generalSpellsData';
+import { getGrantSpec } from '../services/grantAbilityRuntime';
 
 // Sanitize discipline resource costs
 const sanitizeDisciplineResourceCost = (cost) => {
@@ -44,17 +45,27 @@ export function useCharacterSpells(characterId = null) {
   const inventoryItems = useInventoryStore(state => state.items);
 
   const activeCharId = characterId || currentCharacterId;
-  const activeChar = (characters && characters.find(c => c.id === activeCharId)) || charStore;
+  const matchedChar = (characters && characters.find(c => c.id === activeCharId)) || null;
+  const isLiveActiveChar = !characterId || activeCharId === currentCharacterId;
+  const activeChar = isLiveActiveChar ? charStore : (matchedChar || charStore);
+  const fallbackChar = isLiveActiveChar ? (matchedChar || charStore) : charStore;
+  const pickProp = (key, defaultValue) => (
+    Object.prototype.hasOwnProperty.call(activeChar || {}, key) && activeChar[key] !== undefined
+      ? activeChar[key]
+      : (Object.prototype.hasOwnProperty.call(fallbackChar || {}, key) && fallbackChar[key] !== undefined
+        ? fallbackChar[key]
+        : defaultValue)
+  );
 
-  const characterClass = activeChar?.class || charStore.class;
-  const characterLevel = Number(activeChar?.level || charStore.level || 1);
-  const race = activeChar?.race || charStore.race;
-  const subrace = activeChar?.subrace || charStore.subrace;
-  const ancestry = activeChar?.ancestry || charStore.ancestry || null;
-  const path = activeChar?.path || charStore.path;
-  const talents = activeChar?.talents || charStore.talents || {};
-  const knownSpells = activeChar?.class_spells?.known_spells || charStore.class_spells?.known_spells || [];
-  const skillRanks = activeChar?.skill_ranks || activeChar?.skills || charStore.skill_ranks || charStore.skills || {};
+  const characterClass = activeChar?.class || fallbackChar?.class;
+  const characterLevel = Number(activeChar?.level || fallbackChar?.level || 1);
+  const race = activeChar?.race || fallbackChar?.race;
+  const subrace = activeChar?.subrace || fallbackChar?.subrace;
+  const ancestry = pickProp('ancestry', null);
+  const path = activeChar?.path || fallbackChar?.path;
+  const talents = pickProp('talents', {});
+  const knownSpells = activeChar?.class_spells?.known_spells || fallbackChar?.class_spells?.known_spells || [];
+  const skillRanks = activeChar?.skill_ranks || activeChar?.skills || fallbackChar?.skill_ranks || fallbackChar?.skills || {};
 
   return useMemo(() => {
     const spellList = [];
@@ -68,6 +79,16 @@ export function useCharacterSpells(characterId = null) {
 
       const mana = Number(spell.manaCost || spell.resourceCost?.mana || spell.resourceCost?.resourceValues?.mana || 0);
       const ap = Number(spell.apCost || spell.resourceCost?.actionPoints || spell.resourceCost?.resourceValues?.actionPoints || (spell.spellType === 'PASSIVE' ? 0 : (spell.spellType === 'FREE_ACTION' ? 0 : 1)));
+      const grantSpec = getGrantSpec(spellId);
+      const grantSource = spell.grantSource || (grantSpec ? {
+        grantId: grantSpec.grantId,
+        grantKind: grantSpec.grantKind,
+        signed: true,
+        approvalRef: grantSpec.approvalRef,
+        ...(grantSpec.grantKind === 'talent'
+          ? { talentId: grantSpec.talentId, rank: Number(spell.talentRank || talents?.[grantSpec.talentId] || 1) }
+          : { heritageId: grantSpec.heritageId, rowId: grantSpec.rowId })
+      } : undefined);
 
       spellList.push({
         ...spell,
@@ -81,7 +102,8 @@ export function useCharacterSpells(characterId = null) {
         apCost: ap,
         damageFormula: spell.damageFormula || spell.damageConfig?.formula || spell.primaryDamage?.dice || null,
         healingFormula: spell.healingFormula || spell.healingConfig?.formula || spell.healing?.dice || null,
-        description: spell.description || spell.mechanicsText || ''
+        description: spell.description || spell.mechanicsText || '',
+        ...(grantSource ? { grantSource } : {})
       });
     };
 
@@ -128,7 +150,12 @@ export function useCharacterSpells(characterId = null) {
           const tree = classTreeData[treeKey];
           if (Array.isArray(tree)) {
             const node = tree.find(t => t.id === talentId);
-            if (node && node.spell) {
+            const rawReq = node?.requires ?? node?.requiresAll;
+            const reqs = Array.isArray(rawReq)
+              ? rawReq
+              : (typeof rawReq === 'string' && rawReq.trim() ? [rawReq.trim()] : []);
+            const prereqsMet = reqs.every(reqId => Number(talents?.[reqId] || 0) >= 1);
+            if (node && node.spell && prereqsMet) {
               const talentSpell = convertTalentSpellToLibrarySpell(node, rank);
               if (talentSpell) {
                 addSpell(talentSpell, 'talent', 'Talent');

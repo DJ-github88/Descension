@@ -8,8 +8,148 @@ import '../styles/ToxicologistResourceBar.css';
 import { useResourceBarTooltip } from '../../../../components/hud/useResourceBarTooltip';
 import '../../../../styles/unified-context-menu.css';
 import ClassTip from '../../../../components/hud/ClassTip';
+import useCommittedRoomResource from '../../../../components/hud/useCommittedRoomResource';
+import useAdmittedClassSpells from '../../../../components/hud/useAdmittedClassSpells';
+import { routeSpellCast } from '../../../../services/spellConsequenceService';
 
-import { INK, PAGE, PAPER, RULE, ETCH, inked, washed } from '../../../../components/hud/calmBarPalette';
+import { INK, MUTED, PAGE, PAPER, RULE, ETCH, inked, washed } from '../../../../components/hud/calmBarPalette';
+
+const POTENCY_DIE_ORDER = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20'];
+
+const POTENCY_SHAPES = {
+    d4: {
+        points: '18,4 32,29 4,29',
+        facet: 'M 18 4 L 18 29',
+        textY: 25
+    },
+    d6: {
+        points: '6,6 30,6 30,30 6,30',
+        facet: 'M 6 11 L 18 6 L 30 11',
+        textY: 22
+    },
+    d8: {
+        points: '18,3 31,18 18,33 5,18',
+        facet: 'M 5 18 L 31 18',
+        textY: 21
+    },
+    d10: {
+        points: '18,3 31,14 18,33 5,14',
+        facet: 'M 5 14 L 18 21 L 31 14',
+        textY: 20
+    },
+    d12: {
+        points: '18,3 32,13 27,31 9,31 4,13',
+        facet: 'M 18 8 L 26 14 L 23 25 L 13 25 L 10 14 Z',
+        textY: 21
+    },
+    d20: {
+        points: '18,3 31,10.5 31,25.5 18,33 5,25.5 5,10.5',
+        facet: 'M 18 3 L 26 24 L 10 24 Z',
+        textY: 21
+    },
+    concealed: {
+        points: '18,4 30,11 30,25 18,32 6,25 6,11',
+        facet: '',
+        textY: 22
+    }
+};
+
+function normalizePotencyDie(raw) {
+    if (raw === undefined || raw === null) return 'd4';
+    const token = String(raw).trim().toLowerCase();
+    const withPrefix = /^\d+$/.test(token) ? `d${token}` : token;
+    return POTENCY_DIE_ORDER.includes(withPrefix) ? withPrefix : 'd4';
+}
+
+/**
+ * Calm polygon emblem for the Toxicologist Potency Die, rendered only inside portals.
+ */
+const PotencyDieEmblem = ({ potencyDie = 'd4', isHidden = false, compact = false }) => {
+    const key = isHidden ? 'concealed' : normalizePotencyDie(potencyDie);
+    const shape = POTENCY_SHAPES[key] || POTENCY_SHAPES.d4;
+    const sizePx = compact ? 32 : 38;
+    const fill = isHidden ? PAPER : washed('#5e7a2e', 0.14);
+    const stroke = isHidden ? RULE : inked('#5e7a2e', 0.55);
+    const facetStroke = isHidden ? RULE : inked('#8a6a3a', 0.3);
+
+    return (
+        <div
+            className="toxi-potency-emblem"
+            style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: compact ? 8 : 10,
+                padding: compact ? '6px 8px' : '7px 10px',
+                marginTop: compact ? 4 : 8,
+                borderRadius: 6,
+                background: PAPER,
+                border: `1px solid ${RULE}`
+            }}
+        >
+            <svg
+                className="toxi-potency-die-svg"
+                width={sizePx}
+                height={sizePx}
+                viewBox="0 0 36 36"
+                data-die={key}
+                aria-hidden="true"
+                style={{ flexShrink: 0 }}
+            >
+                <polygon
+                    points={shape.points}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth="1.4"
+                    strokeLinejoin="round"
+                />
+                {shape.facet && (
+                    <path
+                        d={shape.facet}
+                        fill="none"
+                        stroke={facetStroke}
+                        strokeWidth="0.9"
+                        strokeLinejoin="round"
+                    />
+                )}
+                <text
+                    x="18"
+                    y={shape.textY}
+                    textAnchor="middle"
+                    fill={isHidden ? MUTED : INK}
+                    fontSize={isHidden ? '12' : '9.5'}
+                    fontWeight="700"
+                    fontFamily="Cinzel, Georgia, serif"
+                >
+                    {isHidden ? '?' : key}
+                </text>
+            </svg>
+            <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: compact ? 11 : 12, fontWeight: 700, color: INK, lineHeight: 1.25 }}>
+                    {isHidden ? 'Potency Die: Concealed' : `Potency Die: ${key}`}
+                </div>
+                {!isHidden && (
+                    <div style={{ fontSize: 10, color: MUTED, lineHeight: 1.3, marginTop: 2 }}>
+                        {'d4 -> d6 -> d8 -> d10 -> d12 -> d20'}
+                    </div>
+                )}
+                <div style={{ fontSize: 10, color: MUTED, lineHeight: 1.3, marginTop: 2 }}>
+                    {isHidden
+                        ? 'Potency progression and craft state are hidden from unrelated observers.'
+                        : 'Refine (max face upgrades) vs Apply (non-depleting) · Awaiting TOX-Q1..TOX-Q4'}
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const ToxicologistPopoverSyncEffect = ({ active, syncIfStale }) => {
+    useEffect(() => {
+        if (active && typeof syncIfStale === 'function') {
+            syncIfStale();
+        }
+    }, [active, syncIfStale]);
+    return null;
+};
 /**
  * Toxicologist Resource Bar: "The Canopy Syringe-Alembic & Needle-Clockwork Rig"
  *
@@ -26,8 +166,43 @@ const ToxicologistResourceBar = ({
     config = {},
     context = 'hud',
     isOwner = true,
+    ownerUid,
+    characterId,
+    tokenId,
+    instanceId,
+    showcase = false,
     onClassResourceUpdate = null
 }) => {
+    const room = useCommittedRoomResource({
+        className: 'Toxicologist',
+        resourceTypes: ['toxinVialsContraptions', 'alchemical-arsenal', 'toxicologist-potency'],
+        isOwner,
+        ownerUid,
+        characterId,
+        tokenId,
+        instanceId,
+        showcase
+    });
+    const inMultiplayerRoom = Boolean(room.isInMultiplayer && !showcase);
+    const isHidden = Boolean(inMultiplayerRoom && room.isHidden);
+    const canEditOffline = Boolean(isOwner && !isHidden && !inMultiplayerRoom);
+    const offlineGateReason = isHidden
+        ? 'Concealed'
+        : inMultiplayerRoom
+            ? 'Offline tracker only — awaiting TOX-Q1..TOX-Q4'
+            : !isOwner
+                ? 'Owner only'
+                : null;
+
+    const {
+        syncIfStale,
+        spells: admittedSpells
+    } = useAdmittedClassSpells({
+        classId: 'toxicologist',
+        isOwner,
+        room
+    });
+
     const propToxins = classResource?.toxinVials ?? classResource?.current ?? 6;
     const propParts = classResource?.contraptionParts ?? 3;
 
@@ -37,20 +212,70 @@ const ToxicologistResourceBar = ({
     const [showTooltip, setShowTooltip] = useState(false);
     const [showControls, setShowControls] = useState(false);
 
-    const maxToxinVials = classResource?.toxinVialsMax || 6;
-    const maxContraptionParts = classResource?.contraptionPartsMax || 5;
-
     useEffect(() => {
-        if (classResource?.toxinVials !== undefined) setLocalToxinVials(classResource.toxinVials);
-    }, [classResource?.toxinVials]);
+        const nextToxins = classResource?.toxinVials ?? classResource?.current;
+        if (nextToxins !== undefined) setLocalToxinVials(nextToxins);
+    }, [classResource?.toxinVials, classResource?.current]);
 
     useEffect(() => {
         if (classResource?.contraptionParts !== undefined) setLocalContraptionParts(classResource.contraptionParts);
     }, [classResource?.contraptionParts]);
 
+    const committed = (!isHidden && inMultiplayerRoom && room.committedResource)
+        ? room.committedResource
+        : null;
+
+    const maxToxinVials = isHidden
+        ? 6
+        : Number(
+            committed?.toxinVialsMax ??
+            committed?.maxVials ??
+            committed?.max ??
+            classResource?.toxinVialsMax ??
+            classResource?.maxVials ??
+            classResource?.max ??
+            6
+        ) || 6;
+
+    const maxContraptionParts = isHidden
+        ? 5
+        : Number(
+            committed?.contraptionPartsMax ??
+            classResource?.contraptionPartsMax ??
+            5
+        ) || 5;
+
+    const rawToxinVials = isHidden
+        ? 0
+        : committed
+            ? Number(committed.toxinVials ?? committed.current ?? 0)
+            : localToxinVials;
+
+    const rawContraptionParts = isHidden
+        ? 0
+        : committed
+            ? Number(committed.contraptionParts ?? classResource?.contraptionParts ?? 0)
+            : localContraptionParts;
+
+    const displayToxinVials = isHidden
+        ? 0
+        : Math.max(0, Math.min(maxToxinVials, Number.isFinite(rawToxinVials) ? rawToxinVials : 0));
+
+    const displayContraptionParts = isHidden
+        ? 0
+        : Math.max(0, Math.min(maxContraptionParts, Number.isFinite(rawContraptionParts) ? rawContraptionParts : 0));
+
+    const potencyDie = isHidden
+        ? 'concealed'
+        : normalizePotencyDie(committed?.potencyDie ?? classResource?.potencyDie ?? 'd4');
+
     const barRef = useRef(null);
     const controlsMenuRef = useRef(null);
-    const tooltipRef = useResourceBarTooltip(barRef, showTooltip, [localToxinVials, localContraptionParts]);
+    const tooltipRef = useResourceBarTooltip(
+        barRef,
+        showTooltip,
+        [displayToxinVials, displayContraptionParts, potencyDie, isHidden, inMultiplayerRoom]
+    );
 
     // Close controls menu when clicking outside
     useEffect(() => {
@@ -94,6 +319,7 @@ const ToxicologistResourceBar = ({
     };
 
     const handleToxinsChange = (delta) => {
+        if (!canEditOffline) return;
         const newValue = Math.max(0, Math.min(maxToxinVials, localToxinVials + delta));
         const diff = Math.abs(newValue - localToxinVials);
         if (diff > 0) {
@@ -104,6 +330,7 @@ const ToxicologistResourceBar = ({
     };
 
     const handlePartsChange = (delta) => {
+        if (!canEditOffline) return;
         const newValue = Math.max(0, Math.min(maxContraptionParts, localContraptionParts + delta));
         const diff = Math.abs(newValue - localContraptionParts);
         if (diff > 0) {
@@ -114,6 +341,7 @@ const ToxicologistResourceBar = ({
     };
 
     const setToxinsDirect = (targetValue) => {
+        if (!canEditOffline) return;
         const clamped = Math.max(0, Math.min(maxToxinVials, targetValue));
         const diff = Math.abs(clamped - localToxinVials);
         if (diff > 0) {
@@ -125,6 +353,7 @@ const ToxicologistResourceBar = ({
     };
 
     const setPartsDirect = (targetValue) => {
+        if (!canEditOffline) return;
         const clamped = Math.max(0, Math.min(maxContraptionParts, targetValue));
         const diff = Math.abs(clamped - localContraptionParts);
         if (diff > 0) {
@@ -138,7 +367,7 @@ const ToxicologistResourceBar = ({
     const handlePhialClick = (e, index) => {
         e.stopPropagation();
         if (e.nativeEvent?.stopImmediatePropagation) e.nativeEvent.stopImmediatePropagation();
-        if (!isOwner) return;
+        if (!canEditOffline) return;
         const target = localToxinVials === index ? index - 1 : index;
         setToxinsDirect(target);
     };
@@ -146,7 +375,7 @@ const ToxicologistResourceBar = ({
     const handleCogClick = (e, index) => {
         e.stopPropagation();
         if (e.nativeEvent?.stopImmediatePropagation) e.nativeEvent.stopImmediatePropagation();
-        if (!isOwner) return;
+        if (!canEditOffline) return;
         const target = localContraptionParts === index ? index - 1 : index;
         setPartsDirect(target);
     };
@@ -154,7 +383,7 @@ const ToxicologistResourceBar = ({
     const handleLeftFlankClick = (e) => {
         e.stopPropagation();
         if (e.nativeEvent?.stopImmediatePropagation) e.nativeEvent.stopImmediatePropagation();
-        if (!isOwner) return;
+        if (!canEditOffline) return;
         if (e.shiftKey) {
             setToxinsDirect(maxToxinVials);
         } else if (e.altKey || e.ctrlKey) {
@@ -167,7 +396,7 @@ const ToxicologistResourceBar = ({
     const handleRightFlankClick = (e) => {
         e.stopPropagation();
         if (e.nativeEvent?.stopImmediatePropagation) e.nativeEvent.stopImmediatePropagation();
-        if (!isOwner) return;
+        if (!canEditOffline) return;
         if (e.shiftKey) {
             setPartsDirect(maxContraptionParts);
         } else if (e.altKey || e.ctrlKey) {
@@ -197,7 +426,7 @@ const ToxicologistResourceBar = ({
     ];
 
     // Dynamic Manometer needle calculation
-    const totalResources = localToxinVials + localContraptionParts;
+    const totalResources = isHidden ? 0 : (displayToxinVials + displayContraptionParts);
     const maxTotal = maxToxinVials + maxContraptionParts;
     const resourceRatio = maxTotal > 0 ? totalResources / maxTotal : 0;
     const needleAngleDeg = -65 + resourceRatio * 130;
@@ -214,10 +443,8 @@ const ToxicologistResourceBar = ({
                     onMouseEnter={() => { if (!showControls) setShowTooltip(true); }}
                     onMouseLeave={() => setShowTooltip(false)}
                     onClick={() => {
-                        if (isOwner) {
-                            setShowControls(!showControls);
-                            if (showControls) setShowTooltip(false);
-                        }
+                        setShowControls(!showControls);
+                        if (!showControls) setShowTooltip(false);
                     }}
                 >
                     <svg
@@ -338,7 +565,7 @@ const ToxicologistResourceBar = ({
                         <g
                             className="toxi-flank-trigger toxi-flank-left"
                             onClick={handleLeftFlankClick}
-                            style={{ cursor: isOwner ? 'pointer' : 'default' }}
+                            style={{ cursor: canEditOffline ? 'pointer' : 'default' }}
                         >
                             {/* Dropper Squeeze Bulb */}
                             <path
@@ -365,27 +592,27 @@ const ToxicologistResourceBar = ({
                             {/* Venom Droplet Teardrop */}
                             <path
                                 d="M 17 42 C 14.5 45, 14 47.5, 17 49.5 C 20 47.5, 19.5 45, 17 42 Z"
-                                fill={localToxinVials > 0 ? washed('#84cc16', 0.2) : PAPER}
-                                stroke={localToxinVials > 0 ? inked('#bef264', 0.6) : RULE}
+                                fill={!isHidden && displayToxinVials > 0 ? washed('#84cc16', 0.2) : PAPER}
+                                stroke={!isHidden && displayToxinVials > 0 ? inked('#bef264', 0.6) : RULE}
                                 strokeWidth="0.8"
                             />
 
                             {/* Dedicated Full-Height Transparent Click Area */}
                             <rect x="2" y="3" width="28" height="50" fill="transparent" pointerEvents="all">
-                                <title>{isOwner ? 'Distill Toxin Vial (+1, Shift: Max, Alt: -1)' : 'Toxin Distiller'}</title>
+                                <title>{isHidden ? 'Concealed' : canEditOffline ? 'Distill Toxin Vial (+1, Shift: Max, Alt: -1)' : inMultiplayerRoom ? 'Offline tracker only — awaiting TOX-Q1..TOX-Q4' : 'Toxin Distiller'}</title>
                             </rect>
                         </g>
 
                         {/* 3. LEFT WING: 6 HAND-BLOWN VENOM AMPOULES */}
                         {phialPositions.map((phial) => {
-                            const isFilled = localToxinVials >= phial.id;
+                            const isFilled = !isHidden && displayToxinVials >= phial.id;
 
                             return (
                                 <g
                                     key={phial.id}
                                     className={`toxi-phial ${isFilled ? 'filled' : 'empty'}`}
                                     onClick={(e) => handlePhialClick(e, phial.id)}
-                                    style={{ cursor: isOwner ? 'pointer' : 'default' }}
+                                    style={{ cursor: canEditOffline ? 'pointer' : 'default' }}
                                 >
                                     {/* Glass Ampoule Body */}
                                     <rect
@@ -466,7 +693,7 @@ const ToxicologistResourceBar = ({
                                         fill="transparent"
                                         pointerEvents="all"
                                     >
-                                        <title>{isOwner ? `Toxin Vial ${phial.id} (Click to calibrate)` : `Toxin Vial ${phial.id}`}</title>
+                                        <title>{isHidden ? 'Concealed' : canEditOffline ? `Toxin Vial ${phial.id} (Click to calibrate)` : inMultiplayerRoom ? `Toxin Vial ${phial.id} — Offline tracker only — awaiting TOX-Q1..TOX-Q4` : `Toxin Vial ${phial.id}`}</title>
                                     </rect>
                                 </g>
                             );
@@ -566,14 +793,14 @@ const ToxicologistResourceBar = ({
 
                         {/* 5. RIGHT WING: 5 SPRING-LOADED CONTRAPTION COGS */}
                         {cogPositions.map((cog) => {
-                            const isStocked = localContraptionParts >= cog.id;
+                            const isStocked = !isHidden && displayContraptionParts >= cog.id;
 
                             return (
                                 <g
                                     key={cog.id}
                                     className={`toxi-cog ${isStocked ? 'stocked' : 'empty'}`}
                                     onClick={(e) => handleCogClick(e, cog.id)}
-                                    style={{ cursor: isOwner ? 'pointer' : 'default' }}
+                                    style={{ cursor: canEditOffline ? 'pointer' : 'default' }}
                                 >
                                     {/* Cog Outer Wheel Base */}
                                     <circle
@@ -635,7 +862,7 @@ const ToxicologistResourceBar = ({
                                         fill="transparent"
                                         pointerEvents="all"
                                     >
-                                        <title>{isOwner ? `Contraption Part ${cog.id} (Click to calibrate)` : `Contraption Part ${cog.id}`}</title>
+                                        <title>{isHidden ? 'Concealed' : canEditOffline ? `Contraption Part ${cog.id} (Click to calibrate)` : inMultiplayerRoom ? `Contraption Part ${cog.id} — Offline tracker only — awaiting TOX-Q1..TOX-Q4` : `Contraption Part ${cog.id}`}</title>
                                     </rect>
                                 </g>
                             );
@@ -645,7 +872,7 @@ const ToxicologistResourceBar = ({
                         <g
                             className="toxi-flank-trigger toxi-flank-right"
                             onClick={handleRightFlankClick}
-                            style={{ cursor: isOwner ? 'pointer' : 'default' }}
+                            style={{ cursor: canEditOffline ? 'pointer' : 'default' }}
                         >
                             {/* Butterfly Thumb-Turn Wings */}
                             <path
@@ -677,14 +904,14 @@ const ToxicologistResourceBar = ({
                             <path
                                 d="M 338 38 A 4.5 4.5 0 0 1 348 38 A 3.5 3.5 0 0 1 340 41"
                                 fill="none"
-                                stroke={localContraptionParts > 0 ? inked('#fde047', 0.6) : RULE}
+                                stroke={!isHidden && displayContraptionParts > 0 ? inked('#fde047', 0.6) : RULE}
                                 strokeWidth="1.3"
                                 strokeLinecap="round"
                             />
 
                             {/* Dedicated Full-Height Transparent Click Area */}
                             <rect x="330" y="3" width="28" height="50" fill="transparent" pointerEvents="all">
-                                <title>{isOwner ? 'Assemble Contraption Part (+1, Shift: Max, Alt: -1)' : 'Clockwork Winder'}</title>
+                                <title>{isHidden ? 'Concealed' : canEditOffline ? 'Assemble Contraption Part (+1, Shift: Max, Alt: -1)' : inMultiplayerRoom ? 'Offline tracker only — awaiting TOX-Q1..TOX-Q4' : 'Clockwork Winder'}</title>
                             </rect>
                         </g>
                     </svg>
@@ -699,16 +926,29 @@ const ToxicologistResourceBar = ({
                         tint="#84cc16"
                         title="Vials & Contraption Parts"
                         subtitle="Toxicologist Field Apothecary"
-                        state={`${localToxinVials}/${maxToxinVials} Vials · ${localContraptionParts}/${maxContraptionParts} Parts`}
-                        stateTone={localToxinVials > 0 ? 'good' : 'warn'}
+                        state={isHidden ? 'Concealed' : `${displayToxinVials}/${maxToxinVials} Vials · ${displayContraptionParts}/${maxContraptionParts} Parts`}
+                        stateTone={isHidden ? 'warn' : (displayToxinVials > 0 ? 'good' : 'warn')}
                         mechanic="Vials (INT mod +3, min 4) refill 1d4 per short rest, all on a long rest; spend them on poisons. Contraption Parts (max 5) return after combat (or 1 per short rest if destroyed); deploy as traps."
                         status={[
-                            localToxinVials > 0
-                                ? `${localToxinVials} Vials and ${localContraptionParts} Parts ready for field synthesis.`
-                                : 'Dry — take a rest or reclaim deployed contraptions.',
+                            isHidden
+                                ? 'Toxicologist reagent levels and Potency Die are concealed.'
+                                : displayToxinVials > 0
+                                    ? `${displayToxinVials} Vials and ${displayContraptionParts} Parts ready for field synthesis.`
+                                    : 'Dry — take a rest or reclaim deployed contraptions.',
+                            ...(inMultiplayerRoom && !isHidden ? ['Offline tracker only — awaiting TOX-Q1..TOX-Q4.'] : []),
                         ]}
-                        usage={isOwner ? 'Click center to open the Alchemical Bench · Click flank triggers or icons to calibrate.' : null}
-                    />
+                        usage={
+                            isHidden
+                                ? 'Click bar to view concealed status.'
+                                : inMultiplayerRoom
+                                    ? 'Click center to open the Alchemical Bench & admitted poisons.'
+                                    : isOwner
+                                        ? 'Click center to open the Alchemical Bench · Click flank triggers or icons to calibrate.'
+                                        : null
+                        }
+                    >
+                        <PotencyDieEmblem potencyDie={potencyDie} isHidden={isHidden} compact />
+                    </ClassTip>
                 </div>,
                 document.body
             )}
@@ -748,50 +988,117 @@ const ToxicologistResourceBar = ({
                         zIndex: 100000
                     }}
                 >
+                    <ToxicologistPopoverSyncEffect active={inMultiplayerRoom} syncIfStale={syncIfStale} />
                     <div className="cm" style={{ '--cm-accent': '#5e7a2e', '--cm-accent-deep': '#2f4214', '--cm-wash': '#e6ebd2' }}>
                         <header className="cm-head">
                             <span className="cm-seal"><i className="fas fa-flask" aria-hidden="true"></i></span>
                             <div className="cm-titles">
                                 <div className="cm-eyebrow">The workshop</div>
                                 <div className="cm-title">Alchemical Bench</div>
-                                <div className="cm-sub">{localToxinVials === 0 && localContraptionParts === 0 ? 'The shelves are bare.' : 'Brewed, bottled and ready to throw.'}</div>
+                                <div className="cm-sub">
+                                    {isHidden
+                                        ? 'Stock and potency are concealed.'
+                                        : displayToxinVials === 0 && displayContraptionParts === 0
+                                            ? 'The shelves are bare.'
+                                            : 'Brewed, bottled and ready to throw.'}
+                                </div>
                             </div>
                             <button type="button" className="cm-x" aria-label="Close menu" onClick={() => setShowControls(false)}>
                                 <i className="fas fa-times" aria-hidden="true"></i>
                             </button>
                         </header>
+                        {(isHidden || inMultiplayerRoom) && (
+                            <div className="crm-status-banner" style={{ marginBottom: 8 }}>
+                                {isHidden
+                                    ? 'Concealed — hidden Toxicologist actor'
+                                    : 'Offline tracker only — awaiting TOX-Q1..TOX-Q4'}
+                            </div>
+                        )}
                         <div className="cm-duo">
                             <section className="cm-pane" style={{ '--pane-accent': '#5e7a2e', '--pane-wash': '#e6ebd2' }}>
-                                <div className="cm-pane-title">Toxin Vials ({localToxinVials}/{maxToxinVials})</div>
+                                <div className="cm-pane-title">
+                                    Toxin Vials ({isHidden ? 'Concealed' : `${displayToxinVials}/${maxToxinVials}`})
+                                </div>
                                 <p className="cm-pane-text">Coat blades, brew poisons.</p>
                                 <div className="cm-track cm-track-static" style={{ '--cm-cols': Math.max(1, maxToxinVials) }} aria-hidden="true">
-                                    {Array.from({ length: maxToxinVials }).map((_, i) => <span key={i} className={`cm-pip ${i < localToxinVials ? 'active' : ''}`}></span>)}
+                                    {Array.from({ length: maxToxinVials }).map((_, i) => (
+                                        <span key={i} className={`cm-pip ${!isHidden && i < displayToxinVials ? 'active' : ''}`}></span>
+                                    ))}
                                 </div>
                                 <div className="cm-row" style={{ '--cm-cols': 3 }}>
-                                    <button type="button" className="context-menu-button spend" onClick={() => handleToxinsChange(-1)}>-1</button>
-                                    <button type="button" className="context-menu-button gain" onClick={() => handleToxinsChange(1)}>+1</button>
-                                    <button type="button" className="context-menu-button" onClick={() => handleToxinsChange(maxToxinVials)}>Max</button>
+                                    <button type="button" className="context-menu-button spend" disabled={!canEditOffline} title={offlineGateReason || undefined} onClick={() => handleToxinsChange(-1)}>-1</button>
+                                    <button type="button" className="context-menu-button gain" disabled={!canEditOffline} title={offlineGateReason || undefined} onClick={() => handleToxinsChange(1)}>+1</button>
+                                    <button type="button" className="context-menu-button" disabled={!canEditOffline} title={offlineGateReason || undefined} onClick={() => handleToxinsChange(maxToxinVials)}>Max</button>
                                 </div>
                             </section>
                             <section className="cm-pane" style={{ '--pane-accent': '#8a6a3a', '--pane-wash': '#efe3cc' }}>
-                                <div className="cm-pane-title">Contraption Parts ({localContraptionParts}/{maxContraptionParts})</div>
+                                <div className="cm-pane-title">
+                                    Contraption Parts ({isHidden ? 'Concealed' : `${displayContraptionParts}/${maxContraptionParts}`})
+                                </div>
                                 <p className="cm-pane-text">Springs, gears, traps.</p>
                                 <div className="cm-track cm-track-static" style={{ '--cm-cols': Math.max(1, maxContraptionParts) }} aria-hidden="true">
-                                    {Array.from({ length: maxContraptionParts }).map((_, i) => <span key={i} className={`cm-pip ${i < localContraptionParts ? 'active' : ''}`}></span>)}
+                                    {Array.from({ length: maxContraptionParts }).map((_, i) => (
+                                        <span key={i} className={`cm-pip ${!isHidden && i < displayContraptionParts ? 'active' : ''}`}></span>
+                                    ))}
                                 </div>
                                 <div className="cm-row" style={{ '--cm-cols': 3 }}>
-                                    <button type="button" className="context-menu-button spend" onClick={() => handlePartsChange(-1)}>-1</button>
-                                    <button type="button" className="context-menu-button gain" onClick={() => handlePartsChange(1)}>+1</button>
-                                    <button type="button" className="context-menu-button" onClick={() => handlePartsChange(maxContraptionParts)}>Max</button>
+                                    <button type="button" className="context-menu-button spend" disabled={!canEditOffline} title={offlineGateReason || undefined} onClick={() => handlePartsChange(-1)}>-1</button>
+                                    <button type="button" className="context-menu-button gain" disabled={!canEditOffline} title={offlineGateReason || undefined} onClick={() => handlePartsChange(1)}>+1</button>
+                                    <button type="button" className="context-menu-button" disabled={!canEditOffline} title={offlineGateReason || undefined} onClick={() => handlePartsChange(maxContraptionParts)}>Max</button>
                                 </div>
                             </section>
                         </div>
-                        <ClassMenuSpells className="Toxicologist" resourceTypes={['vials', 'contraption_parts']} resourceLabel="vials and parts" currentByType={{ vials: localToxinVials, contraption_parts: localContraptionParts }} />
+                        <PotencyDieEmblem potencyDie={potencyDie} isHidden={isHidden} />
+                        {!isHidden && (
+                            <ClassMenuSpells className="Toxicologist" resourceTypes={['vials', 'contraption_parts']} resourceLabel="vials and parts" currentByType={{ vials: displayToxinVials, contraption_parts: displayContraptionParts }} />
+                        )}
+                        <div className="cm-section" style={{ marginTop: 10 }}>
+                            Admitted Toxicologist Poisons & Spells
+                            <span className="cm-section-aside">{inMultiplayerRoom ? 'Room authority' : 'Offline preview'}</span>
+                        </div>
+                        {isHidden ? (
+                            <div className="crm-action-reason" style={{ marginBottom: 8 }}>Concealed</div>
+                        ) : admittedSpells.length === 0 ? (
+                            <div className="crm-action-reason" style={{ marginBottom: 8 }}>
+                                {inMultiplayerRoom
+                                    ? 'No Toxicologist poisons admitted in this room yet.'
+                                    : 'Multiplayer combat only — cast admitted poisons in a shared room.'}
+                            </div>
+                        ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+                                {admittedSpells.map((spell) => (
+                                    <div key={spell.id} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                                        <button
+                                            type="button"
+                                            className="crm-action-btn"
+                                            disabled={!spell.eligible}
+                                            title={spell.blocker || undefined}
+                                            onClick={() => {
+                                                routeSpellCast({ id: spell.id }, { producer: 'toxicologist-hud' });
+                                                setShowControls(false);
+                                            }}
+                                        >
+                                            <span>{`Cast ${spell.name}`}</span>
+                                            <span>{`${spell.price?.ap || 0} AP · ${spell.price?.mana || 0} Mana`}</span>
+                                        </button>
+                                        {spell.summary && (
+                                            <div className="crm-action-reason">{spell.summary}</div>
+                                        )}
+                                        {spell.blocker && (
+                                            <div className="crm-action-reason">{spell.blocker}</div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
                         <div className="cm-foot">
                             <button
                                 type="button"
                                 className="context-menu-button quiet"
+                                disabled={!canEditOffline}
+                                title={offlineGateReason || undefined}
                                 onClick={() => {
+                                    if (!canEditOffline) return;
                                     setLocalToxinVials(0);
                                     setLocalContraptionParts(0);
                                     if (onClassResourceUpdate) {
@@ -806,7 +1113,10 @@ const ToxicologistResourceBar = ({
                             <button
                                 type="button"
                                 className="context-menu-button"
+                                disabled={!canEditOffline}
+                                title={offlineGateReason || undefined}
                                 onClick={() => {
+                                    if (!canEditOffline) return;
                                     setLocalToxinVials(maxToxinVials);
                                     setLocalContraptionParts(maxContraptionParts);
                                     if (onClassResourceUpdate) {

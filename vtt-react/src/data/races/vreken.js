@@ -270,6 +270,7 @@ Death rites are simple and grueling. The dying Mycellan is carried to the neares
   id: 'clean_vreken',
   name: 'Bedel',
         crest: '/assets/images/crests/vreken_clean_crest.png',
+  portrait: '/assets/images/races/vreken_clean_portrait_bust.jpg',
   illustration: '/assets/images/races/vreken_clean_portrait_bust.jpg',
   illustrationCaption: '“Beneath the peat and root-canopy, the Bedel keep vigil where sunlight cannot burn.” — Veil-Speaker Tradition',
   illustrations: [
@@ -432,6 +433,7 @@ The Bedel rarely leave the Bryngloom Forest. When they do, they travel in monast
   id: 'marked_vreken',
   name: 'Cromyx',
         crest: '/assets/images/crests/vreken_marked_crest.png',
+  portrait: '/assets/images/races/vreken_marked_portrait_bust.jpg',
   illustration: '/assets/images/races/vreken_marked_portrait_bust.jpg',
   illustrationCaption: '“The root-paths twist through black mud; the sickle reaps only what the swamp allows.” — Cromyx Stalker Maxim',
   illustrations: [

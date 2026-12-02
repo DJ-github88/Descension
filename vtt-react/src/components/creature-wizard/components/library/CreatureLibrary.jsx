@@ -4,6 +4,9 @@ import { v4 as generateUniqueId } from 'uuid';
 import { useCreatureLibrary, useCreatureLibraryDispatch, libraryActionCreators } from '../../context/CreatureLibraryContext';
 import useCreatureStore from '../../../../store/creatureStore';
 import useSettingsStore from '../../../../store/settingsStore';
+import useGameStore from '../../../../store/gameStore';
+import useMapStore from '../../../../store/mapStore';
+import { getGridSystem } from '../../../../utils/InfiniteGridSystem';
 import { getCreatureTokenIconUrl } from '../../../../utils/assetManager';
 import CreatureContextMenu from './CreatureContextMenu';
 import CreatureFilters from './CreatureFilters';
@@ -82,7 +85,69 @@ const sortCreatures = (creatures, sortOrder) => {
   });
 };
 
-const CreatureLibrary = ({ onEdit, onCreateNew }) => {
+/**
+ * Place a creature token on the active map near the camera center, offsetting
+ * additional tokens onto adjacent unoccupied grid tiles so copies never stack.
+ */
+export const placeCreatureOnActiveMap = (creatureId, creatureFallback = null) => {
+  if (!creatureId && !creatureFallback) return null;
+
+  const creatureState = useCreatureStore.getState();
+  const gameState = useGameStore.getState();
+  const mapState = useMapStore.getState();
+  const mapId = mapState.currentMapId || 'default';
+  const gridSize = Number(gameState.gridSize) || 50;
+  const gridOffsetX = Number(gameState.gridOffsetX) || 0;
+  const gridOffsetY = Number(gameState.gridOffsetY) || 0;
+  const cameraX = Number(gameState.cameraX) || 0;
+  const cameraY = Number(gameState.cameraY) || 0;
+
+  let baseGridX = Math.floor((cameraX - gridOffsetX) / gridSize);
+  let baseGridY = Math.floor((cameraY - gridOffsetY) / gridSize);
+  let gridToWorld = (gx, gy) => ({
+    x: (gx * gridSize) + gridOffsetX + (gridSize / 2),
+    y: (gy * gridSize) + gridOffsetY + (gridSize / 2)
+  });
+
+  try {
+    const gridSystem = getGridSystem();
+    const gridCoords = gridSystem.worldToGrid(cameraX, cameraY);
+    baseGridX = gridCoords.x;
+    baseGridY = gridCoords.y;
+    gridToWorld = (gx, gy) => gridSystem.gridToWorld(gx, gy);
+  } catch (_) {
+    // Grid system may not be initialized in headless/unit-test environments.
+  }
+
+  const existingMapTokens = (creatureState.creatureTokens || []).filter(
+    (t) => (t.mapId || 'default') === mapId
+  );
+  const isOccupied = (pos) => existingMapTokens.some(
+    (t) => t.position &&
+      Math.abs((t.position.x ?? 0) - pos.x) < gridSize * 0.4 &&
+      Math.abs((t.position.y ?? 0) - pos.y) < gridSize * 0.4
+  );
+
+  let position = gridToWorld(baseGridX, baseGridY);
+  if (isOccupied(position)) {
+    for (let step = 1; step <= 64; step++) {
+      const dx = step % 5;
+      const dy = Math.floor(step / 5);
+      const candidate = gridToWorld(baseGridX + dx, baseGridY + dy);
+      if (!isOccupied(candidate)) {
+        position = candidate;
+        break;
+      }
+    }
+  }
+
+  const hasInStore = creatureId && (creatureState.creatures || []).some((c) => c.id === creatureId);
+  const creatureArg = hasInStore ? creatureId : (creatureFallback || creatureId);
+  creatureState.addCreatureToken(creatureArg, position, true, null, false, mapId);
+  return position;
+};
+
+const CreatureLibrary = ({ onEdit, onCreateNew, onPlaceOnMap }) => {
   const library = useCreatureLibrary();
   const dispatch = useCreatureLibraryDispatch();
   const creatureStore = useCreatureStore();
@@ -195,6 +260,17 @@ const CreatureLibrary = ({ onEdit, onCreateNew }) => {
       }
     };
   }, [hoveredCreature]);
+
+  // Handle placing a creature onto the active map
+  const handlePlaceCreature = (creatureId) => {
+    if (!creatureId) return;
+    const creatureObj = library.creatures.find(c => c.id === creatureId) || null;
+    if (onPlaceOnMap) {
+      onPlaceOnMap(creatureId, creatureObj);
+      return;
+    }
+    placeCreatureOnActiveMap(creatureId, creatureObj);
+  };
 
   // Handle creature selection
   const handleSelectCreature = (creatureId, editMode = false) => {
@@ -452,7 +528,7 @@ const CreatureLibrary = ({ onEdit, onCreateNew }) => {
         onMouseDownCapture={handleCardMouseDown}
         onClick={(e) => {
           if (Date.now() < suppressCardClickUntilRef.current) return;
-          if (e.target.closest('.drag-handle-overlay')) return;
+          if (e.target.closest('.drag-handle-overlay, .creature-card-place-btn')) return;
           handleSelectCreature(creature.id);
           handleCreatureClick(creature, e);
         }}
@@ -476,6 +552,27 @@ const CreatureLibrary = ({ onEdit, onCreateNew }) => {
           <i className="fas fa-grip-lines"></i>
           <span>Drag to Grid</span>
         </div>
+        <button
+          type="button"
+          className="create-creature-btn creature-card-place-btn"
+          title={`Place ${creature.name} on Map`}
+          aria-label={`Place ${creature.name} on Map`}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            handlePlaceCreature(creature.id);
+          }}
+          style={{
+            position: 'absolute',
+            top: '40px',
+            right: '8px',
+            height: '22px',
+            zIndex: 20
+          }}
+        >
+          <i className="fas fa-map-marker-alt"></i>
+          <span>Place on Map</span>
+        </button>
       </div>
     );
   };
@@ -537,6 +634,18 @@ const CreatureLibrary = ({ onEdit, onCreateNew }) => {
             </button>
           </div>
 
+          <button
+            type="button"
+            className="create-creature-btn place-on-map-btn"
+            disabled={!library.selectedCreature}
+            onClick={() => library.selectedCreature && handlePlaceCreature(library.selectedCreature)}
+            title={library.selectedCreature ? 'Place selected creature on active map' : 'Select a creature to place on map'}
+            style={!library.selectedCreature ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+          >
+            <i className="fas fa-map-marker-alt"></i>
+            <span>Place on Map</span>
+          </button>
+
           {onCreateNew && (
             <button
               className="create-creature-btn"
@@ -587,6 +696,7 @@ const CreatureLibrary = ({ onEdit, onCreateNew }) => {
                 setInspectingCreature(creatureToInspect);
               }
             }}
+            onPlaceOnMap={handlePlaceCreature}
             onEdit={(creatureId) => {
               // Find the creature object by ID
               const creatureToEdit = library.creatures.find(c => c.id === creatureId);

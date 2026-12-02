@@ -5,6 +5,7 @@ import { isDemoMode } from '../config/firebase';
 import { captureConsumerContext } from '../persistence/scopedConsumer';
 import { stageCharacterDraft } from '../persistence/characterSaveOutcome';
 import { deriveScopeFromAuthUser } from '../persistence/scopeModel';
+import { buildCharacterResourceSnapshot } from '../utils/characterResourceSnapshot';
 
 export const getEncumbranceState = () => {
     try {
@@ -190,7 +191,12 @@ export const readInventoryWorkingData = () => {
  */
 export const assembleCharacterWorkingData = (state, inventoryData = null) => {
   const projection = require('../services/actorConsequenceService').roomResourceProjection();
-  return ({
+  const workingInventory = inventoryData || {
+      items: [],
+      currency: { platinum: 0, gold: 0, silver: 0, copper: 0 },
+      encumbranceState: 'normal'
+  };
+  const workingCharacter = {
     ...state.characters?.find(character => character.id === state.currentCharacterId),
     name: state.name,
     baseName: state.baseName,
@@ -210,26 +216,31 @@ export const assembleCharacterWorkingData = (state, inventoryData = null) => {
     resources: { health: state.health, mana: state.mana, actionPoints: state.actionPoints, ...projection },
     equipment: state.equipment,
     resistances: state.resistances,
+    immunities: state.immunities,
     spellPower: state.spellPower,
     lore: state.lore,
     tokenSettings: state.tokenSettings,
     skillRanks: state.skillRanks,
     class_spells: state.class_spells,
     ancestry: state.ancestry || null,
+    ...(state.traitConditions && Object.keys(state.traitConditions).length > 0 ? { traitConditions: state.traitConditions } : {}),
     levelUpHistory: state.levelUpHistory,
     talents: state.talents,
     primarySpecialization: state.primarySpecialization,
-    inventory: inventoryData || {
-        items: [],
-        currency: { platinum: 0, gold: 0, silver: 0, copper: 0 },
-        encumbranceState: 'normal'
-    },
+    inventory: workingInventory,
     classResource: state.classResource,
     // P12B private custody lineage; saved in the same draft as equipment and inventory.
     roomEquipmentCustody: state.roomEquipmentCustody ?? null,
     updatedAt: new Date().toISOString(),
     ...projection
-});
+  };
+  const resourceSnapshot = buildCharacterResourceSnapshot(workingCharacter);
+  return {
+    ...workingCharacter,
+    movementSpeed: Math.round(resourceSnapshot.derivedStats?.moveSpeed ?? state.derivedStats?.moveSpeed ?? 30),
+    durability: Math.round(resourceSnapshot.derivedStats?.durability ?? state.durability ?? 0),
+    damageReduction: Math.round(resourceSnapshot.derivedStats?.damageReduction ?? state.damageReduction ?? 0)
+  };
 };
 
 /**

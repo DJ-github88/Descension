@@ -1,7 +1,12 @@
 import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
+import useItemStore from '../../../../store/itemStore';
+import useInventoryStore from '../../../../store/inventoryStore';
+import useCharacterStore from '../../../../store/characterStore';
 import { getCustomIconUrl } from '../../../../utils/assetManager';
-import { formatComponentName } from './spellFormatterUtils';
+import { getSpellDisplayName } from '../../../../utils/spellDisplayNames';
+import { formatComponentName, formatMaterialComponentDisplay } from './spellFormatterUtils';
 
+const EMPTY_ITEMS = [];
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 /**
@@ -15,6 +20,7 @@ const SpellComponentPill = ({
   icon,
   fullText,
   hasAuthoredText = false,
+  bodyContent = null,
   isOpen,
   onMouseEnter,
   onMouseLeave,
@@ -104,7 +110,7 @@ const SpellComponentPill = ({
         {label}
       </span>
 
-      {isOpen && fullText && (
+      {isOpen && (bodyContent || fullText) && (
         <div
           ref={popoverRef}
           className={`pf-component-popover pf-component-popover--${compKey}`}
@@ -116,7 +122,7 @@ const SpellComponentPill = ({
             <span>{name}</span>
           </div>
           <div className="pf-component-popover-body">
-            {hasAuthoredText ? `“${cleanText}”` : cleanText}
+            {bodyContent || (hasAuthoredText ? `“${cleanText}”` : cleanText)}
           </div>
           <div className="pf-component-popover-meta" style={{ marginTop: '6px', fontSize: '11px', color: '#8c7d6b', fontStyle: 'italic', borderTop: '1px solid rgba(0,0,0,0.1)', paddingTop: '4px' }}>
             {compKey === 'material' ? 'Tabletop requirement · not automatically consumed; GM/tabletop-managed' : 'Tabletop / GM-managed check · not automatically enforced'}
@@ -144,6 +150,13 @@ const SpellCardHeader = ({
   getDamageTypes,
 }) => {
   const [activeComponentTooltip, setActiveComponentTooltip] = useState(null);
+  const itemStoreSlice = useItemStore(state => state?.items);
+  const catalogItems = Array.isArray(itemStoreSlice)
+    ? itemStoreSlice
+    : (Array.isArray(itemStoreSlice?.items) ? itemStoreSlice.items : EMPTY_ITEMS);
+  const rawInventoryItems = useInventoryStore(state => state?.items);
+  const inventoryItems = Array.isArray(rawInventoryItems) ? rawInventoryItems : EMPTY_ITEMS;
+  const equipment = useCharacterStore(state => state?.equipment || state?.currentCharacter?.equipment || null);
 
   React.useEffect(() => {
     if (!activeComponentTooltip) return;
@@ -317,7 +330,7 @@ const SpellCardHeader = ({
           <div className="pf-spell-icon-container">
             <img
               src={getSpellIcon()}
-              alt={spell?.name || 'Spell'}
+              alt={getSpellDisplayName(spell) || 'Spell'}
               className="pf-spell-icon"
               onError={(e) => {
                 e.target.onerror = null;
@@ -336,7 +349,7 @@ const SpellCardHeader = ({
           <div className="unified-spell-info">
             {/* Row 1: Title + Damage Type badges */}
             <div className="spell-header-top">
-              <h3 className="pf-spell-name">{spell?.name || 'Unnamed Spell'}</h3>
+              <h3 className="pf-spell-name">{getSpellDisplayName(spell) || 'Unnamed Spell'}</h3>
               {(() => {
                 const damageTypes = getDamageTypes();
                 const shouldShow = (variant === 'wizard' || variant === 'library' || variant === 'collection' || variant === 'spellbook' || variant === 'rules') && damageTypes.length > 0;
@@ -417,8 +430,19 @@ const SpellCardHeader = ({
                     componentsList.push('somatic');
                   }
                   const materialCompVal = spell?.resourceCost?.materialComponents ?? spell?.materialComponents;
+                  const materialRefsVal = spell?.resourceCost?.materialComponentRefs ?? spell?.materialComponentRefs;
+                  const materialListVal = spell?.resourceCost?.materials ?? spell?.materials;
                   const materialTextVal = spell?.resourceCost?.materialText ?? spell?.materialText;
-                  if ((materialCompVal || materialTextVal) && !componentsList.includes('material')) {
+                  const materialDisplay = formatMaterialComponentDisplay({
+                    materialComponents: materialCompVal,
+                    materialComponentRefs: materialRefsVal,
+                    materials: materialListVal,
+                    materialText: materialTextVal,
+                    items: catalogItems,
+                    inventoryItems,
+                    equipment
+                  });
+                  if (materialDisplay.hasAny && !componentsList.includes('material')) {
                     componentsList.push('material');
                   }
                   const hasConcentration = componentsList.includes('concentration') ||
@@ -444,8 +468,60 @@ const SpellCardHeader = ({
                             defaultText: `Requires ${formatComponentName(c)}.`
                           };
                       let authoredVal = (spell?.resourceCost && spell.resourceCost[key]) || spell?.[key];
+                      let bodyContent = null;
                       if (c === 'material') {
-                        authoredVal = materialTextVal || (typeof materialCompVal === 'string' && materialCompVal ? materialCompVal : null) || authoredVal;
+                        const ownershipList = materialDisplay.entries.length > 0 ? (
+                          <div className="pf-component-popover-section pf-component-popover-ownership" data-material-ownership-list="true" style={{ marginTop: '4px', fontSize: '11px' }}>
+                            {materialDisplay.entries.map((entry) => (
+                              <div
+                                key={entry.id}
+                                data-material-id={entry.id}
+                                data-material-owned={entry.owned ? 'true' : 'false'}
+                                data-material-owned-qty={String(entry.ownedQuantity || 0)}
+                                data-material-decoy={entry.hasSameNameDecoy ? 'true' : 'false'}
+                                data-material-mode={entry.mode}
+                                data-material-consume-on-cast={entry.consumeOnCast ? 'true' : 'false'}
+                                data-material-quantity={String(entry.quantityPerCast)}
+                                data-material-mode-explicit={entry.consumeOnCastExplicit ? 'true' : 'false'}
+                              >
+                                {entry.consumeOnCastExplicit ? entry.cardLabel : entry.gmManagedLabel}
+                              </div>
+                            ))}
+                          </div>
+                        ) : null;
+
+                        if (materialDisplay.hasItems && materialDisplay.hasNotes) {
+                          const cleanNotes = materialDisplay.notesText.replace(/^["'“](.*)["'”]$/, '$1').trim();
+                          authoredVal = materialDisplay.itemsSummary;
+                          bodyContent = (
+                            <>
+                              <div className="pf-component-popover-section pf-component-popover-items" data-material-refs="true">
+                                <span className="pf-component-popover-label" style={{ fontWeight: 600 }}>Items: </span>
+                                <span>{materialDisplay.itemsSummary}</span>
+                              </div>
+                              {ownershipList}
+                              <div className="pf-component-popover-section pf-component-popover-notes" data-material-notes="true" style={{ marginTop: '4px' }}>
+                                <span className="pf-component-popover-label" style={{ fontWeight: 600 }}>Notes: </span>
+                                <span>{`“${cleanNotes}”`}</span>
+                              </div>
+                            </>
+                          );
+                        } else if (materialDisplay.hasItems) {
+                          authoredVal = materialDisplay.itemsSummary;
+                          bodyContent = (
+                            <>
+                              <div className="pf-component-popover-section pf-component-popover-items" data-material-refs="true">
+                                <span className="pf-component-popover-label" style={{ fontWeight: 600 }}>Items: </span>
+                                <span>{materialDisplay.itemsSummary}</span>
+                              </div>
+                              {ownershipList}
+                            </>
+                          );
+                        } else if (materialDisplay.hasNotes) {
+                          authoredVal = materialDisplay.notesText;
+                        } else {
+                          authoredVal = null;
+                        }
                       } else if (c === 'verbal') {
                         authoredVal = verbalVal || authoredVal;
                       } else if (c === 'somatic') {
@@ -453,8 +529,10 @@ const SpellCardHeader = ({
                       } else if (!isKnown) {
                         authoredVal = spell?.resourceCost?.[c] || spell?.[c] || authoredVal;
                       }
-                      const hasAuthoredText = Boolean(authoredVal && String(authoredVal).trim());
-                      const fullText = hasAuthoredText ? authoredVal : defaultText;
+                      const hasAuthoredText = c === 'material'
+                        ? Boolean(materialDisplay.hasNotes && !materialDisplay.hasItems)
+                        : Boolean(authoredVal && String(authoredVal).trim());
+                      const fullText = (authoredVal && String(authoredVal).trim()) ? authoredVal : defaultText;
                       const isOpen = activeComponentTooltip === c;
 
                       return (
@@ -466,6 +544,7 @@ const SpellCardHeader = ({
                           icon={icon}
                           fullText={fullText}
                           hasAuthoredText={hasAuthoredText}
+                          bodyContent={bodyContent}
                           isOpen={isOpen}
                           onMouseEnter={() => {
                             if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(hover: hover)').matches) {

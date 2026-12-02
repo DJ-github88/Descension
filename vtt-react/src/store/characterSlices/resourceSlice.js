@@ -1,4 +1,5 @@
 import { calculateEquipmentBonuses, calculateDerivedStats } from '../../utils/characterUtils';
+import { resolveAmbientTraitContext } from '../../utils/racialDerivedStats';
 import { initializeClassResource, updateClassResourceMax } from '../../data/classResources';
 import { getEffectiveAttributes } from '../../utils/attributeProfile';
 import { buildCharacterResourceSnapshot } from '../../utils/characterResourceSnapshot';
@@ -12,6 +13,8 @@ import { advancePyroDebtCall } from '../../data/pyrofiendResourceContract';
 import { recordSpellguardIntake } from '../../data/spellguardResourceContract';
 import { getInquisitorAssistanceDecision } from '../../data/inquisitorResourceContract';
 import { getAugurLongRestDebt } from '../../data/augurResourceContract';
+import { FATE_WEAVER_RESOURCE_RULES } from '../../data/classes/fateWeaverData';
+import { GAMBLER_RESOURCE_RULES, validateGamblerState } from '../../data/classes/gamblerData';
 
 const refreshInquisitorAssistanceStats = get => {
     const state = get();
@@ -99,7 +102,7 @@ export const createResourceSlice = (set, get) => ({
                 });
 
                 const encumbranceState = getEncumbranceState();
-                newDerivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, newResource, state.race, state.subrace, undefined, state.ancestry);
+                newDerivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, newResource, state.race, state.subrace, undefined, state.ancestry, resolveAmbientTraitContext(state, { health: newResource }));
                 updates.derivedStats = newDerivedStats;
             }
 
@@ -220,26 +223,62 @@ export const createResourceSlice = (set, get) => ({
         if (!fresh) return;
 
         const resourceId = getManagedResourceId(state.classResource, state.class);
+        if (resourceId === 'fate-links' && !FATE_WEAVER_RESOURCE_RULES.refreshOnLongRest) {
+            return;
+        }
         let resetResource = fresh;
-        if (resourceId === 'infernoVeil') resetResource = updateManagedClassResource(state.classResource, state.class, 'current', 0);
-        if (resourceId === 'arcaneEnergyPoints') resetResource = { ...updateManagedClassResource(state.classResource, state.class, 'current', 0), activeEffects: [] };
-        if (resourceId === 'authority') resetResource = { ...updateManagedClassResource(state.classResource, state.class, 'current', 0), activeEffects: [] };
-        if (resourceId === 'kineticFluxBodyToll') {
+        if (resourceId === 'gambler-hand') {
+            const existingGamblerState = state.classResource?.state;
+            if (!existingGamblerState || !validateGamblerState(existingGamblerState).ok) {
+                return;
+            }
+            if (GAMBLER_RESOURCE_RULES.completedLongRest.requiresSettledWagers && existingGamblerState.pending != null) {
+                return;
+            }
+            const restRule = GAMBLER_RESOURCE_RULES.completedLongRest;
+            const pooledCards = [
+                ...existingGamblerState.cards.hand,
+                ...existingGamblerState.cards.deck,
+                ...existingGamblerState.cards.discard
+            ];
+            const nextGamblerState = {
+                ...existingGamblerState,
+                fortune: restRule.fortune,
+                escrow: 0,
+                pending: null,
+                cards: {
+                    hand: pooledCards.slice(0, restRule.hand),
+                    deck: pooledCards.slice(restRule.hand, restRule.hand + restRule.deck),
+                    discard: [],
+                    'pending-wager': []
+                }
+            };
+            if (!validateGamblerState(nextGamblerState).ok) {
+                return;
+            }
+            resetResource = normalizeManagedClassResource({
+                ...state.classResource,
+                state: nextGamblerState
+            }, state.class);
+        } else if (resourceId === 'infernoVeil') {
+            resetResource = updateManagedClassResource(state.classResource, state.class, 'current', 0);
+        } else if (resourceId === 'arcaneEnergyPoints') {
+            resetResource = { ...updateManagedClassResource(state.classResource, state.class, 'current', 0), activeEffects: [] };
+        } else if (resourceId === 'authority') {
+            resetResource = { ...updateManagedClassResource(state.classResource, state.class, 'current', 0), activeEffects: [] };
+        } else if (resourceId === 'kineticFluxBodyToll') {
             resetResource = updateManagedClassResource(state.classResource, state.class, 'current', 0);
             resetResource = updateManagedClassResource(resetResource, state.class, 'bodyToll', 0);
             resetResource = updateManagedClassResource(resetResource, state.class, 'stance', 'Ataxic Flow');
             resetResource = { ...resetResource, activeEffects: [] };
-        }
-        if (resourceId === 'toxinVialsContraptions') {
+        } else if (resourceId === 'toxinVialsContraptions') {
             const maxVials = state.classResource?.toxinVialsMax ?? state.classResource?.maxVials ?? 4;
             const maxParts = state.classResource?.contraptionPartsMax ?? 5;
             resetResource = normalizeManagedClassResource({ ...state.classResource, toxinVials: maxVials, contraptionParts: maxParts }, state.class);
-        }
-        if (resourceId === 'benediction-malediction') {
+        } else if (resourceId === 'benediction-malediction') {
             const debt = getAugurLongRestDebt(state.classResource);
             resetResource = normalizeManagedClassResource({ ...state.classResource, benediction: 0, malediction: 0, omenDebt: debt }, state.class);
-        }
-        if (resetResource === fresh && getManagedResourceId(fresh, state.class)) {
+        } else if (resetResource === fresh && getManagedResourceId(fresh, state.class)) {
             resetResource = normalizeManagedClassResource(fresh, state.class);
         }
         set({ classResource: resetResource });

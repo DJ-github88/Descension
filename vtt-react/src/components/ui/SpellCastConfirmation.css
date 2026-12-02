@@ -419,3 +419,102 @@
 .spell-cast-confirmation-dialog::-webkit-scrollbar-thumb:hover {
     background: #8b7355;
 }
+
+.p9-manual-diagnostic {
+    background: rgba(180, 128, 42, 0.14);
+    border: 1px solid #9d7738;
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    color: #34251a;
+    font-family: Georgia, serif;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.p9-manual-draft-summary {
+    background: rgba(255, 255, 255, 0.65);
+    border: 1px solid #b6a080;
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin-bottom: 12px;
+    color: #34251a;
+    font-family: Georgia, serif;
+    font-size: 12px;
+}
+
+.p9-manual-draft-title {
+    font-family: 'Cinzel', Georgia, serif;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #5b3b1e;
+    margin-bottom: 6px;
+}
+
+.p9-manual-draft-grid {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 10px;
+    margin: 0;
+}
+
+.p9-manual-draft-grid dt {
+    font-weight: 700;
+    color: #5e4730;
+}
+
+.p9-manual-draft-grid dd {
+    margin: 0;
+    color: #2c1e14;
+}
+
+/* B42 cast requirement feedback: exact policy reason + owner's next step */
+.cast-component-feedback {
+    border: 1px solid rgba(181, 71, 55, 0.4);
+    background: rgba(181, 71, 55, 0.06);
+    border-radius: 6px;
+    padding: 10px 12px;
+}
+
+.cast-component-feedback .section-label {
+    color: #8b2b1d;
+    border-bottom-color: rgba(181, 71, 55, 0.28);
+}
+
+.component-requirement-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.component-requirement-entry {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 8px 10px;
+    background: rgba(255, 255, 255, 0.72);
+    border-left: 3px solid #b54737;
+    border-radius: 4px;
+    font-family: Georgia, serif;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.component-requirement-reason {
+    color: #6f2218;
+    font-weight: 700;
+}
+
+.component-requirement-next {
+    color: #34251a;
+}
+
+.component-requirement-next strong {
+    color: #7a6244;
+    font-family: 'Cinzel', Georgia, serif;
+    font-size: 10px;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}

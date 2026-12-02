@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import { TokenCombatFloats } from '../combat/FloatingCombatText';
 import { createPortal } from 'react-dom';
 import './CreatureToken.css';
@@ -29,6 +29,7 @@ import CreatureWindow from '../windows/CreatureWindow';
 import EnhancedCreatureInspectView from '../creature-wizard/components/common/EnhancedCreatureInspectView';
 import ConditionsWindow from '../conditions/ConditionsWindow';
 import { refOf as conditionActorRef } from '../../services/actorConsequenceService';
+import { openCreatureAbility } from '../../services/spellConsequenceService';
 import BuffDebuffCreatorModal from '../modals/BuffDebuffCreatorModal';
 import '../../styles/creature-token.css';
 import ShopWindow from '../shop/ShopWindow';
@@ -303,12 +304,26 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
   const activeBuffs = useConditionStore(state => state.activeBuffs);
   const activeDebuffs = useConditionStore(state => state.activeDebuffs);
 
-  // Abilities available for the GM hover fan-out
+  // Abilities available for the GM hover fan-out (token copy preferred, includes P14-A4 authored ability)
   const creatureAbilities = useMemo(() => {
     if (!creature) return [];
-    return (Array.isArray(creature.abilities) ? creature.abilities : [])
+    const base = (Array.isArray(token?.abilities) ? token.abilities : Array.isArray(creature.abilities) ? creature.abilities : [])
       .filter(a => a && (a.name || a.title));
-  }, [creature]);
+    const rawAuthored = token?.authoredAbility?.record ?? token?.authoredAbility ?? creature?.authoredAbility?.record ?? creature?.authoredAbility;
+    const authored = rawAuthored && (rawAuthored.name || rawAuthored.title || rawAuthored.authoredDraft?.name)
+      ? {
+          ...(rawAuthored.authoredDraft || {}),
+          ...rawAuthored,
+          id: rawAuthored.authoredDefinitionId || rawAuthored.id || `authored-${rawAuthored.name || 'ability'}`,
+          name: rawAuthored.name || rawAuthored.authoredDraft?.name || rawAuthored.title,
+          __isAuthoredAbility: true
+        }
+      : null;
+    if (!authored || base.some(a => (a.id && authored.id && a.id === authored.id) || (a.name && a.name === authored.name))) {
+      return base;
+    }
+    return [...base, authored];
+  }, [creature, token?.abilities, token?.authoredAbility]);
 
   const conditionEffects = useMemo(() => {
     const pushCondition = (key, label) => {
@@ -429,10 +444,7 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
   const gridOffsetX = useGameStore(state => state.gridOffsetX);
   const gridOffsetY = useGameStore(state => state.gridOffsetY);
   const gridSize = useGameStore(state => state.gridSize);
-    const isViewingFrom = viewingFromToken && (
-    (viewingFromToken.type === 'creature' && (viewingFromToken.creatureId === token.creatureId || viewingFromToken.id === token.id)) ||
-    (viewingFromToken.id === token.id)
-  );
+  const isViewingFrom = viewingFromToken && (viewingFromToken.id === token.id);
 
   // Convert visibleArea array back to Set for efficient lookup (if it's an array)
   const visibleAreaSet = React.useMemo(() => {
@@ -807,6 +819,11 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
               });
               if (combatPath?.blocked) {
                 setLocalPosition(dragStartPosition);
+                updateTokenPosition(tokenId, dragStartPosition);
+                if (typeof clearMovementVisualization === 'function') clearMovementVisualization();
+                if (typeof updateTempMovementDistance === 'function') updateTempMovementDistance(tokenId, 0);
+                setMouseDownPosition(null);
+                setDragStartPosition(null);
                 setShowTooltip(false);
                 return;
               }
@@ -907,6 +924,10 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
         document.removeEventListener('pointerup', handlePointerUp);
         document.removeEventListener('pointercancel', handlePointerUp);
         if (window.multiplayerDragState) window.multiplayerDragState.delete(`token_${tokenId}`);
+        window.tokenInteractionActive = false;
+        window.tokenInteractionTimestamp = null;
+        if (typeof clearMovementVisualization === 'function') clearMovementVisualization();
+        if (typeof updateTempMovementDistance === 'function') updateTempMovementDistance(tokenId, 0);
       }
     };
 
@@ -931,6 +952,9 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
         setIsMouseDown(false);
         if (window.multiplayerDragState) window.multiplayerDragState.delete(`token_${tokenId}`);
         window.tokenInteractionActive = false;
+        window.tokenInteractionTimestamp = null;
+        if (typeof clearMovementVisualization === 'function') clearMovementVisualization();
+        if (typeof updateTempMovementDistance === 'function') updateTempMovementDistance(tokenId, 0);
       }, 30000);
     }
 
@@ -1374,8 +1398,8 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
       e.preventDefault();
       e.stopPropagation();
 
-      // Get token ID for this creature token
-      const tokenIdToUse = token ? (token.creatureId || token.id) : tokenId;
+      // Get token ID for this creature token (per-token so duplicate copies stay isolated)
+      const tokenIdToUse = token ? token.id : tokenId;
 
       // Get current facing direction (default to 0 if not set)
       const currentFacing = getTokenFacingDirection(tokenIdToUse) || 0;
@@ -1406,6 +1430,13 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
     clearAbilityFanOpenTimer();
     cancelAbilityFanClose();
     setShowAbilityFan(false);
+    if (raw?.__isAuthoredAbility || ability?.__isAuthoredAbility || (raw?.authoredDefinitionId && raw?.authoredDraft)) {
+      const targetRef = conditionActorRef(token);
+      if (targetRef) {
+        openCreatureAbility(targetRef).catch(() => {});
+      }
+      return;
+    }
     quickUse.open(ability, rollText, raw);
   }, [creature, token, quickUse]);
 
@@ -2035,19 +2066,73 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
     setShowContextMenu(false);
   };
 
-  // Handle click outside to close context menu
+  const [clampedMenuPos, setClampedMenuPos] = useState(null);
+  const [flipSubmenuLeft, setFlipSubmenuLeft] = useState(false);
+  const submenuRef = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!showContextMenu) {
+      setClampedMenuPos(null);
+      setFlipSubmenuLeft(false);
+      return;
+    }
+    const el = contextMenuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = rect.width || 180;
+    const height = rect.height || 240;
+    const left = Math.max(8, Math.min(contextMenuPosition.x, Math.max(8, vw - width - 8)));
+    const top = Math.max(8, Math.min(contextMenuPosition.y, Math.max(8, vh - height - 8)));
+    const shouldFlip = (left + width + 160 > vw - 8) && (left - 160 >= 8);
+    setClampedMenuPos({ left, top });
+    setFlipSubmenuLeft(shouldFlip);
+  }, [showContextMenu, contextMenuPosition]);
+
+  useLayoutEffect(() => {
+    const sub = submenuRef.current;
+    if (!sub) return;
+    sub.style.top = '0px';
+    if (!showContextMenu || hoveredMenuItem === null) return;
+    const rect = sub.getBoundingClientRect();
+    const maxBottom = window.innerHeight - 8;
+    if (rect.bottom > maxBottom) {
+      const maxShiftUp = Math.max(0, rect.top - 8);
+      const shiftUp = Math.min(rect.bottom - maxBottom, maxShiftUp);
+      sub.style.top = `${-shiftUp}px`;
+    }
+  }, [showContextMenu, hoveredMenuItem, clampedMenuPos]);
+
+  // Handle click outside and Escape to close context menu
   useEffect(() => {
+    if (!showContextMenu) return undefined;
+
     const handleClickOutside = (event) => {
-      if (showContextMenu && contextMenuRef.current && !contextMenuRef.current.contains(event.target)) {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(event.target)) {
         setShowContextMenu(false);
         setHoveredMenuItem(null);
       }
     };
 
-    if (showContextMenu) {
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
-    }
+    const handleEscapeKey = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        setShowContextMenu(false);
+        setHoveredMenuItem(null);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside, true);
+    document.addEventListener('contextmenu', handleClickOutside, true);
+    document.addEventListener('keydown', handleEscapeKey, true);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside, true);
+      document.removeEventListener('contextmenu', handleClickOutside, true);
+      document.removeEventListener('keydown', handleEscapeKey, true);
+    };
   }, [showContextMenu]);
 
   // If token not found, don't render anything
@@ -2127,6 +2212,8 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
 
           if (tokenPlayerId && tokenPlayerId !== currentPlayer?.id && tokenPlayerId !== 'current-player') {
             setShowTooltip(false);
+            window.tokenInteractionActive = false;
+            window.tokenInteractionTimestamp = null;
             return;
           }
 
@@ -2134,6 +2221,8 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
             const { currentCharacterId } = useCharacterStore.getState();
             if (token.creatureId !== currentCharacterId && tokenPlayerId && tokenPlayerId !== currentPlayer?.id) {
               setShowTooltip(false);
+              window.tokenInteractionActive = false;
+              window.tokenInteractionTimestamp = null;
               return;
             }
           }
@@ -2144,6 +2233,8 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
         const isOwnedSummon = creature?._summonMeta?.sourceType === 'summon' && isOwnToken;
         if (!isOwnedSummon) {
           setShowTooltip(false);
+          window.tokenInteractionActive = false;
+          window.tokenInteractionTimestamp = null;
           return;
         }
       }
@@ -2153,12 +2244,16 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
     if (isSelectionMode) {
       toggleTokenSelection(tokenId);
       setShowTooltip(false);
+      window.tokenInteractionActive = false;
+      window.tokenInteractionTimestamp = null;
       return;
     }
 
     // If in combat and not this token's turn, prevent movement
     if (isInCombat && !isMyTurn) {
       setShowTooltip(false);
+      window.tokenInteractionActive = false;
+      window.tokenInteractionTimestamp = null;
       return;
     }
 
@@ -3025,15 +3120,23 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
           });
         }
 
+        const menuLeft = clampedMenuPos
+          ? clampedMenuPos.left
+          : Math.max(8, Math.min(contextMenuPosition.x, Math.max(8, window.innerWidth - 280)));
+        const menuTop = clampedMenuPos
+          ? clampedMenuPos.top
+          : Math.max(8, Math.min(contextMenuPosition.y, Math.max(8, window.innerHeight - 260)));
+
         return createPortal(
           <div
             ref={contextMenuRef}
-            className="context-menu-container"
+            className={`context-menu-container${flipSubmenuLeft ? ' submenu-flip-left' : ''}`}
             style={{
               position: 'fixed',
-              left: contextMenuPosition.x,
-              top: contextMenuPosition.y,
-              zIndex: 10000,
+              left: menuLeft,
+              top: menuTop,
+              zIndex: 100000,
+              overflow: 'visible',
               backgroundColor: '#f0e6d2',
               border: '2px solid #a08c70',
               borderRadius: '8px',
@@ -3043,12 +3146,13 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
               padding: '8px',
               display: 'flex',
               gap: '0',
-              minWidth: hoveredMenuItem !== null && menuItems[hoveredMenuItem]?.submenu ? '280px' : '160px'
+              minWidth: '160px'
             }}
             onMouseLeave={() => {
               // Close menu when mouse leaves entire container
               setHoveredMenuItem(null);
             }}
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Main menu items */}
@@ -3111,16 +3215,23 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
             {/* Submenu - always rendered but only visible when hovering */}
             {menuItems[hoveredMenuItem]?.submenu && (
               <div
+                ref={submenuRef}
                 style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: flipSubmenuLeft ? 'auto' : '100%',
+                  right: flipSubmenuLeft ? '100%' : 'auto',
+                  zIndex: 100001,
+                  pointerEvents: 'auto',
                   display: 'flex',
                   flexDirection: 'column',
                   backgroundColor: '#f0e6d2',
                   border: '1px solid #a08c70',
-                  borderLeft: 'none',
-                  borderRadius: '0 4px 4px 0',
+                  borderLeft: flipSubmenuLeft ? '1px solid #a08c70' : 'none',
+                  borderRight: flipSubmenuLeft ? 'none' : '1px solid #a08c70',
+                  borderRadius: flipSubmenuLeft ? '4px 0 0 4px' : '0 4px 4px 0',
                   padding: '8px 4px',
-                  minWidth: '130px',
-                  marginLeft: '4px',
+                  minWidth: '140px',
                   opacity: hoveredMenuItem !== null ? 1 : 0,
                   visibility: hoveredMenuItem !== null ? 'visible' : 'hidden',
                   transition: 'opacity 0.1s ease, visibility 0.1s ease'
@@ -3239,6 +3350,13 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
         token={token}
         isOpen={showDetailsWindow}
         onClose={handleCloseDetailsWindow}
+        onUseAbility={handleQuickUseAbility}
+        onOpenAuthoredAbility={() => {
+          const targetRef = conditionActorRef(token);
+          if (targetRef) {
+            openCreatureAbility(targetRef).catch(() => {});
+          }
+        }}
       />
 
       {/* Creature Editor Window */}

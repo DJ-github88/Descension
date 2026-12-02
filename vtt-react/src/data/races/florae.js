@@ -168,9 +168,14 @@ Whether a Florae appears 'Wild' (unkempt with leafy crowns and mossy shoulders i
       id: 'viridian_florae',
       name: 'Briaren',
         crest: '/assets/images/crests/florae_viridian_crest.png',
+      portrait: '/assets/images/races/florae_viridian_portrait_bust.jpg',
       illustration: '/assets/images/races/florae_viridian_city_thornhollow.jpg',
       illustrationCaption: 'The Thistle-Spire & Botanical Briar Citadel — The sovereign botanical citadel of the Briaren Florae in Thornhollow with manicured briar arches and blooming roses.',
       illustrations: [
+        {
+          src: '/assets/images/races/florae_viridian_portrait_bust.jpg',
+          caption: 'Briaren Florae — Thorn-woven archer of Thornhollow clad in living leaf-plate.'
+        },
         {
           src: '/assets/images/races/florae_viridian_city_thornhollow.jpg',
           caption: 'The Thistle-Spire & Botanical Briar Citadel — The sovereign botanical citadel of the Briaren Florae in Thornhollow with manicured briar arches and blooming roses.'
@@ -305,9 +310,14 @@ Their oral tradition is fierce and short-spoken. They keep the names of every ho
       id: 'florae_unified',
       name: 'Oaken',
         crest: '/assets/images/crests/florae_oken_crest.png',
+      portrait: '/assets/images/races/florae_oken_portrait_bust.jpg',
       illustration: '/assets/images/races/florae_oken_city_ironroot.jpg',
       illustrationCaption: 'Great-Grove & Primeval Ironwood Root-Sanctuary — Primeval ground-level sanctuary in Ironroot built directly upon the rich earth between titanic buttress roots.',
       illustrations: [
+        {
+          src: '/assets/images/races/florae_oken_portrait_bust.jpg',
+          caption: 'Oaken Florae — Ancient oak-bark guardian of Ironroot cradling a young sapling beneath a wren-nested crown.'
+        },
         {
           src: '/assets/images/races/florae_oken_city_ironroot.jpg',
           caption: 'Great-Grove & Primeval Ironwood Root-Sanctuary — Primeval ground-level sanctuary in Ironroot built directly upon the rich earth between titanic buttress roots.'

@@ -12,7 +12,7 @@ import { currentActorDelivery } from '../../services/actorProjectionOrder';
 import { subscribeBootstrapGate, isPrivateProjectionIsolated } from '../../persistence/bootstrapPrivacyGate';
 import { radiantPreviewProfile } from '../../services/areaPreview';
 import { sameRef, planarFeet, formatFeet, refOfToken, pickKey } from '../../services/targetPick';
-import { createCirclePolygon, createLinePolygon } from '../../utils/AoETemplates';
+import { createCirclePolygon, createLinePolygon, createConePolygon } from '../../utils/AoETemplates';
 import './ActionAreaPreview.css';
 
 /** B2 is a mode of the existing AoE mount/store. It never invokes the legacy affected/chat path. */
@@ -27,7 +27,9 @@ export default function ActionAreaPreview({ gridSystem, gridSize, feetPerTile, g
   const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight });
   const source = ownerSource();
   const profile = radiantPreviewProfile(session?.action, session?.profile.effect);
+  const isCone = profile?.aoeShape === 'cone';
   const isLine = profile?.aoeShape === 'line';
+  const isDirectional = isLine || isCone;
   const gridType = gridSystem?.getGridState().gridType;
   const visible = (ref, token) => (!profile.isAreaCast && game.isGMMode === true) ||
     (!token?.state?.hiddenFromPlayers && !token?.hiddenFromPlayers && !token?.state?.isHidden && !token?.isHidden && (useCombatFeedStore.getState().rendered[actorKey(ref)] || 0) > 0);
@@ -42,14 +44,14 @@ export default function ActionAreaPreview({ gridSystem, gridSize, feetPerTile, g
   const initialGrid = useRef(gridKey);
   useEffect(() => { if (!valid || initialGrid.current !== gridKey) end(); }, [valid, gridKey, end]);
   useEffect(() => {
-    if (!valid || !isLine) return;
+    if (!valid || !isDirectional) return;
     const patch = {};
-    // Creator rule (2026-11-19): a Line starts at the caster; only the direction is chosen.
+    // X04 / D-LINE-1: directional areas start at the caster; only the direction is chosen.
     if (!session.origin || session.origin.x !== source.token.position.x || session.origin.y !== source.token.position.y) patch.origin = source.token.position;
     if (!session.target && session.initialTarget) patch.target = session.initialTarget;
     if (Object.keys(patch).length) update(patch);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [valid, isLine, session?.action?.id, session?.profile?.fingerprint]);
+  }, [valid, isDirectional, session?.action?.id, session?.profile?.fingerprint]);
   useEffect(() => subscribeBootstrapGate(() => end()), [end]);
   useEffect(() => {
     const socket = session?.context.socket;
@@ -82,7 +84,26 @@ export default function ActionAreaPreview({ gridSystem, gridSize, feetPerTile, g
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
-  useEffect(() => { if (session?.placing) catcher.current?.focus(); }, [session?.placing]);
+  const returnFocusRef = useRef(null);
+  useEffect(() => {
+    if (!valid) return undefined;
+    if (!returnFocusRef.current || !returnFocusRef.current.isConnected) {
+      returnFocusRef.current = document.activeElement;
+    }
+    return () => {
+      const entry = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (entry?.isConnected) entry.focus?.();
+    };
+  }, [valid, session?.action?.id, session?.profile?.fingerprint]);
+  useEffect(() => {
+    if (valid && session?.placing) {
+      if (!returnFocusRef.current || !returnFocusRef.current.isConnected) {
+        returnFocusRef.current = document.activeElement;
+      }
+      catcher.current?.focus();
+    }
+  }, [valid, session?.placing]);
   useEffect(() => {
     const key = event => {
       if (event.key !== 'Escape') return;
@@ -93,34 +114,40 @@ export default function ActionAreaPreview({ gridSystem, gridSize, feetPerTile, g
   }, [end]);
   if (!valid || initialGrid.current !== gridKey) return null;
   const toScreen = p => gridSystem.worldToScreen(p.x, p.y, viewport.width, viewport.height);
-  const origin = isLine ? source.token.position : session.origin;
+  const origin = isDirectional ? source.token.position : session.origin;
   const target = session.target;
-  const distance = scale && origin ? planarFeet(source.token.position, origin, gridSize, feetPerTile) : null;
-  const inRange = distance !== null && distance <= profile.rangeFeet + 1e-8;
-  const dx = isLine && origin && target ? target.x - origin.x : 0;
-  const dy = isLine && origin && target ? target.y - origin.y : 0;
+  const distance = isDirectional ? 0 : (scale && origin ? planarFeet(source.token.position, origin, gridSize, feetPerTile) : null);
+  const inRange = isDirectional ? true : (distance !== null && distance <= profile.rangeFeet + 1e-8);
+  const dx = isDirectional && origin && target ? target.x - origin.x : 0;
+  const dy = isDirectional && origin && target ? target.y - origin.y : 0;
   const aimDist = Math.hypot(dx, dy);
-  const hasDirection = !isLine || (scale && !!origin && !!target && aimDist > gridSize * 1e-8);
+  const hasDirection = !isDirectional || (scale && !!origin && !!target && aimDist > gridSize * 1e-8);
   const canConfirm = scale && inRange && !!origin && hasDirection;
   const polygon = (centre, feet) => createCirclePolygon(centre.x, centre.y, feet / feetPerTile * gridSize, 96)
     .map(p => { const s = toScreen(p); return `${s.x},${s.y}`; }).join(' ');
-  const linePolygonPoints = () => {
+  const directionalPolygonPoints = () => {
     if (!scale || !origin || !hasDirection) return '';
+    const direction = Math.atan2(dy, dx);
+    if (isCone) {
+      const rangeWorld = profile.rangeFeet / feetPerTile * gridSize;
+      return createConePolygon(origin.x, origin.y, rangeWorld, direction, profile.angleDegrees || 90)
+        .map(p => { const s = toScreen(p); return `${s.x},${s.y}`; }).join(' ');
+    }
     const lengthWorld = profile.lengthFeet / feetPerTile * gridSize;
     const widthWorld = profile.widthFeet / feetPerTile * gridSize;
-    return createLinePolygon(origin.x, origin.y, lengthWorld, widthWorld, Math.atan2(dy, dx))
+    return createLinePolygon(origin.x, origin.y, lengthWorld, widthWorld, direction)
       .map(p => { const s = toScreen(p); return `${s.x},${s.y}`; }).join(' ');
   };
   const move = event => {
     if (!session.placing) return;
     const world = gridSystem.screenToWorld(event.clientX, event.clientY, viewport.width, viewport.height);
-    if (!isLine) {
+    if (!isDirectional) {
       update({ origin: world });
       return;
     }
     update({ origin: source.token.position, target: world });
   };
-  const confirmPayload = () => (isLine ? { origin, target, distance } : { origin, distance });
+  const confirmPayload = () => (isDirectional ? { origin, target, distance: 0 } : { origin, distance });
   const keep = () => {
     if (!canConfirm) return;
     update({ placing: false, confirmed: true });
@@ -136,12 +163,15 @@ export default function ActionAreaPreview({ gridSystem, gridSize, feetPerTile, g
     session.onReturn?.();
   };
   const keyboard = event => {
+    if (!session.placing) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
     const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const d = directions[event.key];
     if (!d) return;
     event.preventDefault(); event.stopPropagation();
     const step = gridSize / (event.shiftKey ? 100 : 10);
-    if (isLine) {
+    if (isDirectional) {
       const base = target || source.token.position;
       update({ target: { x: base.x + d[0] * step, y: base.y + d[1] * step } });
       return;
@@ -149,22 +179,22 @@ export default function ActionAreaPreview({ gridSystem, gridSize, feetPerTile, g
     const p = origin || source.token.position;
     update({ origin: { x: p.x + d[0] * step, y: p.y + d[1] * step } });
   };
-  return createPortal(<div className="b2-preview">
+  return createPortal(<div className="b2-preview" onKeyDown={keyboard}>
     {session.placing && <div ref={catcher} className="b2-catcher" role="application" tabIndex={0}
-      aria-label={isLine ? 'Aim the line direction. The line starts at the caster; arrow keys nudge the aim point.' : 'Place Radiant Burst origin. Arrow keys move by half a foot at standard scale; Shift moves more finely. Tab to Keep preview or Cancel.'}
-      onKeyDown={keyboard} onPointerMove={e => e.pointerType !== 'touch' && move(e)} onPointerDown={move}
+      aria-label={isDirectional ? `Aim the ${isCone ? 'cone' : 'line'} direction. It starts at the caster; arrow keys nudge the aim point.` : 'Place Radiant Burst origin. Arrow keys move by half a foot at standard scale; Shift moves more finely. Tab to Keep preview or Cancel.'}
+      onPointerMove={e => e.pointerType !== 'touch' && move(e)} onPointerDown={move}
       onContextMenu={e => { e.preventDefault(); end(); }} />}
     {scale && <svg className="b2-svg" width={viewport.width} height={viewport.height} aria-hidden="true">
-      {!isLine && <polygon className="b2-range" points={polygon(source.token.position, profile.rangeFeet)} />}
+      {!isDirectional && <polygon className="b2-range" points={polygon(source.token.position, profile.rangeFeet)} />}
       <circle className="b2-source" cx={toScreen(source.token.position).x} cy={toScreen(source.token.position).y} r="16" />
       {origin && <>
         <line className="b2-origin" x1={toScreen(source.token.position).x} y1={toScreen(source.token.position).y}
           x2={toScreen(origin).x} y2={toScreen(origin).y} />
-        {isLine
+        {isDirectional
           ? (hasDirection && <>
               <line className="b2-origin" strokeDasharray="4 4" x1={toScreen(origin).x} y1={toScreen(origin).y}
                 x2={toScreen(target).x} y2={toScreen(target).y} />
-              <polygon className={`b2-area ${inRange ? '' : 'b2-outside'}`} points={linePolygonPoints()} />
+              <polygon className={`b2-area ${inRange ? '' : 'b2-outside'}`} points={directionalPolygonPoints()} />
             </>)
           : <polygon className={`b2-area ${inRange ? '' : 'b2-outside'}`} points={polygon(origin, profile.radiusFeet)} />}
         <path className="b2-origin" d={`M${toScreen(origin).x - 10},${toScreen(origin).y}h20 M${toScreen(origin).x},${toScreen(origin).y - 10}v20`} />
@@ -172,16 +202,18 @@ export default function ActionAreaPreview({ gridSystem, gridSize, feetPerTile, g
     </svg>}
     <section className="b2-panel" aria-label={profile.isAreaCast ? `${profile.name} area placement` : 'Radiant Burst area preview'}>
       <strong>{profile.isAreaCast ? `${profile.name} · ${profile.effect} · area placement` : `Radiant Burst · ${profile.effect} channel · geometry only`}</strong>
-      <span>{isLine
-        ? `${profile.lengthFeet}-ft × ${profile.widthFeet}-ft line · starts at the caster${profile.isAreaCast ? ` · technical cap ${profile.maxTargets} creature targets (9 actors max)` : ''}`
-        : `${profile.radiusFeet}-ft radius · ${profile.rangeFeet}-ft origin range · free point${profile.isAreaCast ? ` · technical cap ${profile.maxTargets} creature targets (9 actors max)` : ''}`}</span>
+      <span>{isCone
+        ? `90° cone · ${profile.rangeFeet}-ft reach from the caster’s centre${profile.isAreaCast ? ` · technical cap ${profile.maxTargets} creature targets (9 actors max)` : ''}`
+        : isLine
+          ? `${profile.lengthFeet}-ft × ${profile.widthFeet}-ft line · starts at the caster${profile.isAreaCast ? ` · technical cap ${profile.maxTargets} creature targets (9 actors max)` : ''}`
+          : `${profile.radiusFeet}-ft radius · ${profile.rangeFeet}-ft origin range · free point${profile.isAreaCast ? ` · technical cap ${profile.maxTargets} creature targets (9 actors max)` : ''}`}</span>
       <p role="status">{!scale ? 'Manual geometry — square grid and a known positive map scale required.' :
         !origin ? 'Choose an origin on the map, or use the arrow keys.' :
-        isLine && !hasDirection ? 'The line starts at the caster — move the pointer or press an arrow key to aim its direction.' :
-        isLine ? `Starts at the caster · aim ${(Math.atan2(dy, dx) * 180 / Math.PI).toFixed(0)}°.` :
+        isDirectional && !hasDirection ? `The ${isCone ? 'cone' : 'line'} starts at the caster — move the pointer or press an arrow key to aim its direction.` :
+        isDirectional ? `Starts at the caster · aim ${(Math.atan2(dy, dx) * 180 / Math.PI).toFixed(0)}°.` :
         `${formatFeet(distance)} ft to origin — ${inRange ? 'within' : 'outside'} ${profile.rangeFeet}-ft placement range.`}
         {!session.placing && (session.confirmed ? ' Preview kept locally.' : ' Changed since confirmation — review and keep again.')}</p>
-      <p>Overlap is not recipient eligibility or an applied effect. Walls, line of effect and elevation: GM decides.</p>
+      <p>{isCone ? 'Target centres inside or exactly on the 90° boundary are geometrically included. ' : 'Overlap is not recipient eligibility or an applied effect. '}Walls, line of effect and elevation: GM decides.</p>
       {!profile.isAreaCast && <details><summary>Recipient conflict — GM decides</summary>
         <p>Card prose: damages undead and heals the living. Authored {profile.effect} channel: {profile.effect === 'damage' ? 'enemies' : 'allies'}. No eligibility is inferred.</p>
       </details>}

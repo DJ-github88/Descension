@@ -8,6 +8,7 @@ import { getIconUrl, getItemFallbackIcon } from '../../utils/assetManager';
 import { CONDITIONS } from '../../data/conditionsData';
 import { autoLinkTerminology } from '../../utils/loreAutoLinker';
 import LoreLink from '../common/LoreLink';
+import { isItemBroken } from '../../services/itemAbilityEligibility';
 
 const renderLoreText = (text) => {
   if (!text || typeof text !== 'string') return text;
@@ -2374,36 +2375,52 @@ function ItemTooltip({ item }) {
                     ))}
 
                     {/* Durability - Dynamic color text with dice icons */}
-                    {['weapon', 'armor', 'accessory'].includes(item.type) && item.maxDurability != null && (
+                    {['weapon', 'armor', 'shield', 'accessory'].includes(item.type) && (item.maxDurability != null || typeof item.durability === 'string' || item.broken === true) && (
                         (() => {
-                            const isDiceBased = typeof item.maxDurability === 'string' && item.maxDurability.toLowerCase().startsWith('d');
-                            const currentDur = item.durability ?? item.maxDurability;
-                            const maxDur = item.maxDurability;
-                            const durColor = getDurabilityColor(currentDur, maxDur);
+                            const broken = isItemBroken(item);
+                            const rawCurrent = broken
+                                ? 'broken'
+                                : (typeof item.durability === 'string'
+                                    ? item.durability
+                                    : (item.durability?.current ?? item.maxDurability));
+                            const maxDur = item.maxDurability ?? item.durability?.max ?? (typeof item.durability === 'string' && item.durability !== 'broken' ? item.durability : null);
+                            const isDiceBased = (typeof maxDur === 'string' && maxDur.toLowerCase().startsWith('d')) ||
+                                (typeof rawCurrent === 'string' && (/^d\d+$/i.test(rawCurrent) || rawCurrent.toLowerCase() === 'broken'));
+                            const durColor = getDurabilityColor(rawCurrent, maxDur);
 
                             if (isDiceBased) {
-                                const curDurStr = String(currentDur).toLowerCase();
-                                const maxDurStr = String(maxDur).toLowerCase();
+                                const curDurStr = String(rawCurrent).toLowerCase();
+                                const maxDurStr = maxDur ? String(maxDur).toLowerCase() : null;
 
                                 return (
-                                    <div style={{
-                                        color: '#5d4037',
-                                        margin: '6px 0',
-                                        fontSize: '0.95em',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '6px'
-                                    }}>
-                                        <strong>Durability:</strong>
-                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 'bold', color: durColor }}>
-                                            <DieIcon die={curDurStr} size="1em" />
-                                            <span>{curDurStr.toUpperCase()}</span>
-                                        </span>
-                                        <span style={{ opacity: 0.35 }}>/</span>
-                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', opacity: 0.6 }}>
-                                            <DieIcon die={maxDurStr} size="1em" />
-                                            <span>{maxDurStr.toUpperCase()}</span>
-                                        </span>
+                                    <div style={{ margin: '6px 0' }}>
+                                        <div style={{
+                                            color: '#5d4037',
+                                            fontSize: '0.95em',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '6px'
+                                        }}>
+                                            <strong>Durability:</strong>
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 'bold', color: durColor }}>
+                                                {curDurStr !== 'broken' && <DieIcon die={curDurStr} size="1em" />}
+                                                <span>{curDurStr.toUpperCase()}</span>
+                                            </span>
+                                            {maxDurStr && (
+                                                <>
+                                                    <span style={{ opacity: 0.35 }}>/</span>
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', opacity: 0.6 }}>
+                                                        <DieIcon die={maxDurStr} size="1em" />
+                                                        <span>{maxDurStr.toUpperCase()}</span>
+                                                    </span>
+                                                </>
+                                            )}
+                                        </div>
+                                        {broken && (
+                                            <div style={{ color: '#b71c1c', fontWeight: 600, fontSize: '0.88em', marginTop: '2px' }}>
+                                                Broken — equipment bonuses &amp; abilities are disabled until repaired.
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             } else {
@@ -2413,7 +2430,12 @@ function ItemTooltip({ item }) {
                                         margin: '4px 0',
                                         fontSize: '0.95em'
                                     }}>
-                                        Durability: {currentDur} / {maxDur}
+                                        Durability: {broken ? 'BROKEN' : rawCurrent}{maxDur != null ? ` / ${maxDur}` : ''}
+                                        {broken && (
+                                            <div style={{ color: '#b71c1c', fontWeight: 600, fontSize: '0.88em', marginTop: '2px' }}>
+                                                Broken — equipment bonuses &amp; abilities are disabled until repaired.
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             }
@@ -2644,6 +2666,24 @@ function ItemTooltip({ item }) {
                         <span className="currency-token currency-copper">
                             <span className="currency-number">0</span>
                             <span className="currency-label currency-label-copper" style={{ color: '#8c4418' }}>c</span>
+                        </span>
+                    )}
+                </div>
+            )}
+
+            {/* Authored Item Ability */}
+            {item.authoredAbility && (
+                <div className="item-tooltip-authored-ability" style={{
+                    marginTop: '8px',
+                    paddingTop: '6px',
+                    borderTop: '1px solid rgba(139, 69, 19, 0.25)',
+                    color: '#5d4037',
+                    fontSize: '0.95em'
+                }}>
+                    <strong>Item Ability:</strong> {item.authoredAbility.record?.name || item.authoredAbility.label || 'Bound Ability'}
+                    {isItemBroken(item) && (
+                        <span style={{ color: '#b71c1c', marginLeft: '6px', fontWeight: 600 }}>
+                            (Disabled while broken)
                         </span>
                     )}
                 </div>

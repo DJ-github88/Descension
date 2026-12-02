@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
-import { useCreatureWizard, useCreatureWizardDispatch, wizardActionCreators } from '../../context/CreatureWizardContext';
+import {
+  useCreatureWizard,
+  useCreatureWizardDispatch,
+  wizardActionCreators,
+  syncCreatureResourceStat
+} from '../../context/CreatureWizardContext';
 import { DAMAGE_TYPES } from '../../../spellcrafting-wizard/core/data/damageTypes';
 import { SKILL_DEFINITIONS, SKILL_CATEGORIES, SKILL_RANKS } from '../../../../constants/skillDefinitions';
 import { calculateStatModifier } from '../../../../utils/characterUtils';
@@ -53,14 +58,14 @@ const Step2Statistics = () => {
     return primaryMod + Math.floor(secondaryMod / 2) + rankBonus;
   };
 
-  // Handle stat change
+  // Handle stat change (keeps current HP/Mana/AP synced & clamped to max)
   const handleStatChange = (statName, value) => {
-    // Convert value to number
     const numValue = parseInt(value, 10) || 0;
+    const updates = syncCreatureResourceStat(wizardState.stats, statName, numValue, {
+      syncCurrent: !wizardState.editMode
+    });
 
-    dispatch(wizardActionCreators.setStats({
-      [statName]: numValue
-    }));
+    dispatch(wizardActionCreators.setStats(updates));
   };
 
   const [collapsedCategories, setCollapsedCategories] = useState({});
@@ -728,7 +733,7 @@ const Step2Statistics = () => {
                 type="number"
                 min="0"
                 max={wizardState.stats.maxHp}
-                value={wizardState.stats.currentHp || wizardState.stats.maxHp}
+                value={wizardState.stats.currentHp ?? wizardState.stats.maxHp}
                 onChange={(e) => handleStatChange('currentHp', e.target.value)}
                 className="combat-input"
               />
@@ -748,7 +753,7 @@ const Step2Statistics = () => {
                 type="number"
                 min="0"
                 max={wizardState.stats.maxMana}
-                value={wizardState.stats.currentMana || wizardState.stats.maxMana}
+                value={wizardState.stats.currentMana ?? wizardState.stats.maxMana}
                 onChange={(e) => handleStatChange('currentMana', e.target.value)}
                 className="combat-input"
               />
@@ -768,7 +773,7 @@ const Step2Statistics = () => {
                 type="number"
                 min="0"
                 max={wizardState.stats.maxActionPoints}
-                value={wizardState.stats.currentActionPoints || wizardState.stats.maxActionPoints}
+                value={wizardState.stats.currentActionPoints ?? wizardState.stats.maxActionPoints}
                 onChange={(e) => handleStatChange('currentActionPoints', e.target.value)}
                 className="combat-input"
               />

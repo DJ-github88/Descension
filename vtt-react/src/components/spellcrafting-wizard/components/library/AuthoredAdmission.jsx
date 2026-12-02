@@ -1,15 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import useGameStore from '../../../../store/gameStore';
+import useCharacterStore from '../../../../store/characterStore';
 import { CLASS_IDS, definitionFromWizard, definitionSummary, creatureSourceRefusal } from '../../../../services/authoredAbility';
 import { changeAuthoredAdmission, checkAuthoredAdmission, authoredRegistryWork, refreshAuthoredAbilities, useSpellConsequenceStore } from '../../../../services/spellConsequenceService';
 import { useTriggerOfferStore, openTriggerRegistrationSetup, refreshTriggerLedger } from '../../../../services/triggerOfferService';
+import { postManualNotice, extractManualSpellDraft } from '../../../../services/manualActionGate';
 import { canonical } from '../../../../services/featherSlash';
 import ExecutionCompatibility from '../common/ExecutionCompatibility';
 import { hasStoredTriggers, triggerPlanForRecord, MANUAL_TRIGGER_TEXT } from '../common/spellTriggerPresentation';
 import { isCreatureRef, reviewClassId } from '../../utils/executionCompatibility';
 
 /** Normal saved-library action. Saving alone never installs executable mechanics. */
-export default function AuthoredAdmission({ spell, sourceRef }) {
+export default function AuthoredAdmission({ spell, sourceRef, itemGranted = false }) {
   const shared = useGameStore(s => s.isInMultiplayer), gm = useGameStore(s => s.isGMMode);
   const roomId = useGameStore(s => s.multiplayerRoom?.id);
   const socket = useGameStore(s => s.multiplayerSocket);
@@ -20,6 +22,7 @@ export default function AuthoredAdmission({ spell, sourceRef }) {
   const triggerError = useTriggerOfferStore(s => s.error);
   const catalogue = spell.catalogueSource;
   const [classId, setClassId] = useState(catalogue?.classId || reviewClassId(spell, {})), [busy, setBusy] = useState(false), [message, setMessage] = useState('');
+  const [handoffMessage, setHandoffMessage] = useState('');
   const activeProjection = projection && (!projection.roomId || projection.roomId === roomId) ? projection : null;
   const hasGmAuthority = Boolean(shared && gm && activeProjection?.viewerRole === 'gm');
   const isCreature = isCreatureRef(sourceRef);
@@ -89,7 +92,7 @@ export default function AuthoredAdmission({ spell, sourceRef }) {
     if (!check && refusal) return;
     setBusy(true); setMessage('Awaiting admission confirmation…');
     try {
-       const result = await (check ? checkAuthoredAdmission() : changeAuthoredAdmission('admit', spell, classId, sourceRef));
+       const result = await (check ? checkAuthoredAdmission() : changeAuthoredAdmission('admit', spell, classId, sourceRef, itemGranted && !isCreature ? { itemGranted: true } : {}));
       setMessage(result?.success ? `Admission accepted · ${result.status || 'accepted live'}. Editing this library copy needs explicit new admission.` : `Admission ${authoredRegistryWork()?.phase || 'failed'}: ${result?.error || result?.code || 'unavailable'}. Check the original request if its outcome is unknown.`);
     } catch (error) { setMessage(error.message); } finally { setBusy(false); }
   };
@@ -98,9 +101,11 @@ export default function AuthoredAdmission({ spell, sourceRef }) {
     {(support.ok || (!installed && message)) && <p role="status">{admissionLabel}</p>}
     {installed && message && <p role="status">{message}</p>}
     {sourceRef && isCreature && <p>Exact creature-source admission · {sourceRef.mapId} / {sourceRef.tokenId} · incarnation {sourceRef.instanceId}. No PC owner approval.</p>}
+    {itemGranted && !isCreature && <p className="p9-note">Item-granted admission: equipping this exact item copy grants access to its action; unequipping removes access and blocks pending confirmation.</p>}
     {support.definition?.effects && !['authored-passive-entry:v1', 'authored-passive-turn:v1'].includes(support.definition?.capability) && !refusal && <p>{definitionSummary(support.definition)}. {!isCreature ? 'Explicit PC admission: one primary owner PC → one distinct creature; the owner approves the exact price, target, effects and duration; the GM confirms success and any final amount.' : 'Exact creature source → one distinct creature; the GM confirms success and any final amount.'} Structured expiry needs active authenticated turn tracking.</p>}
     {support.definition?.effect?.kind === 'condition' && !isCreature && <p>Explicit PC admission for this existing binding: one primary owner PC → distinct creature, owner-approved price/duration, GM-confirmed success, manual removal. Creature Inspect admission alone does not authorize PC use.</p>}
     {support.definition?.capability === 'authored-area:v1' && !isCreature && <p>{definitionSummary(support.definition)}. Explicit PC admission: one primary owner PC → 1..{support.definition.targeting.maxTargets} creature targets in {support.definition.targeting.aoeShape === 'line' ? `placed line (${support.definition.targeting.lengthFeet}×${support.definition.targeting.widthFeet} ft)` : 'placed circle'} (technical limit: 8 creature targets / 9 actors); proposed shared roll per area; GM adjudicates per-target final amounts.</p>}
+    {support.definition?.capability === 'authored-chain:v1' && !isCreature && <p>{definitionSummary(support.definition)}. Explicit PC admission: one primary owner PC → up to {1 + support.definition.propagation.maxJumps} distinct visible creature targets (technical limit: 8 targets total), one upfront AP/mana payment, shared cast roll with per-hop decay, and fresh owner approval if target order changes before confirmation.</p>}
     {support.definition?.capability === 'authored-outcome:v1' && !isCreature && <p>{definitionSummary(support.definition)}. Explicit PC admission: one primary owner PC → one distinct creature; owner resolves the outcome once via the existing {support.definition.outcomeTable.mechanic === 'coin' ? 'fair coin flip' : 'die roll'} source and approves the selected branch, AP/mana price, and roll; the GM confirms once.</p>}
     {support.definition?.capability === 'authored-passive-entry:v1' && !isCreature && <p>{definitionSummary(support.definition)}. Admitting saves this passive definition in the room; the GM explicitly activates it on a primary PC in Passive ability activation. Teleport, forced movement, and re-entry remain unsettled/open.</p>}
     {support.definition?.capability === 'authored-passive-turn:v1' && !isCreature && <p>{definitionSummary(support.definition)}. Admitting saves this passive definition in the room; the GM explicitly activates it on a primary PC in Passive ability activation.</p>}
@@ -131,6 +136,36 @@ export default function AuthoredAdmission({ spell, sourceRef }) {
     )}
     {isCreature && shared && gm && installed && !installed.revoked && <button type="button" disabled={busy} onClick={async () => { setBusy(true); try { await changeAuthoredAdmission('revoke', installed.definitionRef); } finally { setBusy(false); } }}>Revoke this version</button>}
     {shared && <button type="button" disabled={busy} onClick={async () => { setBusy(true); try { const r = await refreshAuthoredAbilities(); if (!r.success) setMessage(`Admission unavailable (${r.code}).`); } finally { setBusy(false); } }}>Refresh room admission</button>}
-    {!gm && <p>The GM admits supported versions. Open Admitted abilities to refresh this room's actions.</p>}
+    {!gm && (support.ok || isCreature) && <p>The GM admits supported versions. Open Admitted abilities to refresh this room's actions.</p>}
+    {!gm && !support.ok && !isCreature && (() => {
+      const manualDraft = extractManualSpellDraft(spell);
+      return (
+        <div className="p9-manual-handoff-box" data-testid="authored-manual-handoff">
+          <p>
+            GM-managed — this saved draft stays manual and unchanged (nothing is truncated or applied automatically). Bring it to the GM from your Action Bar or send the draft directly so they can apply or cancel a manual ruling.
+          </p>
+          {manualDraft?.summaryText && <p className="p9-note">{manualDraft.summaryText}</p>}
+          {shared && (
+            <button
+              type="button"
+              disabled={busy}
+              data-manual-handoff-action="true"
+              onClick={() => {
+                const playerName = useCharacterStore.getState()?.name || 'Player';
+                const sent = postManualNotice(spell, playerName);
+                setHandoffMessage(
+                  sent
+                    ? 'Draft sent to the GM for a manual ruling (nothing was spent or applied).'
+                    : 'Manual notice is unavailable outside an active room cast.'
+                );
+              }}
+            >
+              Send draft to GM
+            </button>
+          )}
+          {handoffMessage && <p role="status">{handoffMessage}</p>}
+        </div>
+      );
+    })()}
   </section>;
 }

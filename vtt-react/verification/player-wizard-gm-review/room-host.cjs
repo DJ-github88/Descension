@@ -165,7 +165,7 @@ function makePcCharacter(id, name, { manaCurrent = 10, tempMana = 3, apCurrent =
   };
 }
 
-async function start() {
+async function start(options = {}) {
   const firebaseBatchWriter = new FirebaseBatchWriter(60000, 50, {
     shouldPersist: () => true,
     persist: async () => ({ outcome: 'confirmed' })
@@ -239,10 +239,11 @@ async function start() {
     };
   }
 
-  const creatureSpecs = [
+  const defaultCreatureSpecs = [
     { id: 'A1', customName: 'Target Alpha', x: 400, y: 300, hp: 30, maxHp: 40, temp: 4 },
     { id: 'B1', customName: 'Target Beta', x: 500, y: 300, hp: 30, maxHp: 40, temp: 4 }
   ];
+  const creatureSpecs = Array.isArray(options.creatureSpecs) && options.creatureSpecs.length ? options.creatureSpecs : defaultCreatureSpecs;
   for (const spec of creatureSpecs) {
     hall.tokens[spec.id] = {
       id: spec.id,

@@ -16,10 +16,10 @@ const trees = [BERSERKER_SAVAGE, BERSERKER_JUGGERNAUT, BERSERKER_WARLORD];
 
 describe('Berserker RI-7 legacy-roster integration lock', () => {
   test('preserves the authored spell library and ten non-empty level pools', () => {
-    expect(BERSERKER_DATA.spells).toHaveLength(47);
-    expect(new Set(BERSERKER_DATA.spells.map(spell => spell.id)).size).toBe(47);
-    expect(BERSERKER_MANIFEST.authoredSpells).toBe(47);
-    expect(BERSERKER_DATA.spellPools[1]).toHaveLength(9);
+    expect(BERSERKER_DATA.spells).toHaveLength(48);
+    expect(new Set(BERSERKER_DATA.spells.map(spell => spell.id)).size).toBe(48);
+    expect(BERSERKER_MANIFEST.authoredSpells).toBe(48);
+    expect(BERSERKER_DATA.spellPools[1]).toHaveLength(10);
     for (let level = 2; level <= 10; level += 1) {
       expect(BERSERKER_DATA.spellPools[level]).toHaveLength(4);
       const pool = BERSERKER_DATA.spellPools[level];

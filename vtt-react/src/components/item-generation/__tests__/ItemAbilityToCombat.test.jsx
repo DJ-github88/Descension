@@ -13,6 +13,7 @@ import '@testing-library/jest-dom';
 import ItemWizard from '../ItemWizard';
 import ItemAbilityAccess from '../ItemAbilityAccess';
 import { newItemAbility, itemAbilitySupport, editItemAbility, clone, ownedAbilityItems } from '../../../services/itemAuthoredAbility';
+import { buildItemGrantForEquipped } from '../../../services/itemAbilityEligibility';
 import { definitionFromWizard, actionId } from '../../../services/authoredAbility';
 import useInventoryStore from '../../../store/inventoryStore';
 import useGameStore from '../../../store/gameStore';
@@ -48,7 +49,7 @@ test('owned item with exact admitted version: Use routes the admitted id once, l
   fireEvent.change(screen.getByLabelText('Saved ability version'), { target: { value: actionId(entry.definitionRef) } });
   fireEvent.click(useButton());
   expect(service.routeSpellCast).toHaveBeenCalledTimes(1);
-  expect(service.routeSpellCast).toHaveBeenCalledWith({ id: actionId(entry.definitionRef) }, { producer: 'item: Wand' });
+  expect(service.routeSpellCast).toHaveBeenCalledWith({ id: actionId(entry.definitionRef) }, { producer: 'item: Wand', itemId: 'inv-1' });
 });
 
 test('DEFECT 1: an unowned library template must not offer the Use control (association alone grants no casting)', () => {
@@ -149,7 +150,7 @@ test('two same-named items each list only admitted versions of their own definit
   fireEvent.change(selects[1], { target: { value: actionId(eb.definitionRef) } });
   fireEvent.click(screen.getAllByRole('button', { name: 'Use item ability' })[1]);
   expect(service.routeSpellCast).toHaveBeenCalledTimes(1);
-  expect(service.routeSpellCast).toHaveBeenCalledWith({ id: actionId(eb.definitionRef) }, { producer: 'item: Wand' });
+  expect(service.routeSpellCast).toHaveBeenCalledWith({ id: actionId(eb.definitionRef) }, { producer: 'item: Wand', itemId: 'inv-b' });
 });
 
 test('a definition never admitted in this room (or admitted only in another room) offers no Use: admission matching, NOT foreign-item security', () => {
@@ -220,5 +221,36 @@ test('existing equip/unequip keeps the instance and its association intact (no g
     expect(ownedAbilityItems([], useCharacterStore.getState().equipment).map(i => i.id)).toEqual([owned.id]);
     const back = useCharacterStore.getState().unequipItem('ring1');
     expect(back.id).toBe(owned.id); expect(back.authoredAbility).toEqual(association);
+  } finally { registerStore('conditionStore', previous); }
+});
+
+test('A38 equippable item: unavailable while unequipped, grants copy-bound itemGrant when equipped, removed on unequip', () => {
+  const association = editItemAbility(newItemAbility(ID), dmgValues), entry = admitted(association);
+  seed([entry]);
+  const signet = { id: 'signet-copy-1', name: 'Emberbrand Signet', type: 'accessory', subtype: 'RING', slots: ['ring'], durability: 'd8', authoredAbility: association };
+  const previous = getStore('conditionStore');
+  registerStore('conditionStore', { getState: () => ({ getActiveEffects: () => [] }) });
+  try {
+    useCharacterStore.setState({ equipment: { ...useCharacterStore.getState().equipment, ring1: null, ring2: null } });
+    const { rerender } = render(<ItemAbilityAccess item={signet} />);
+    expect(screen.getByText(/Equip this item to grant access to its ability/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Saved ability version')).toBeNull();
+    expect(useButton()).toBeNull();
+
+    React.act(() => { useCharacterStore.getState().equipItem(signet, 'ring1'); });
+    const worn = useCharacterStore.getState().equipment.ring1;
+    rerender(<ItemAbilityAccess item={worn} />);
+    fireEvent.change(screen.getByLabelText('Saved ability version'), { target: { value: actionId(entry.definitionRef) } });
+    fireEvent.click(useButton());
+    expect(service.routeSpellCast).toHaveBeenCalledTimes(1);
+    expect(service.routeSpellCast).toHaveBeenCalledWith(
+      { id: actionId(entry.definitionRef) },
+      { producer: 'item: Emberbrand Signet', itemId: 'signet-copy-1', itemGrant: buildItemGrantForEquipped(worn, 'ring1') }
+    );
+
+    React.act(() => { useCharacterStore.getState().unequipItem('ring1'); });
+    rerender(<ItemAbilityAccess item={signet} />);
+    expect(screen.getByText(/Equip this item to grant access to its ability/)).toBeInTheDocument();
+    expect(useButton()).toBeNull();
   } finally { registerStore('conditionStore', previous); }
 });

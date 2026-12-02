@@ -19,6 +19,12 @@
  * @returns {Object} - Fully normalized spell object
  */
 
+import {
+  normalizePropagationConfig,
+  normalizeEffectTargetingPropagation
+} from '../../utils/canonicalSpellContract';
+import { normalizeResourceCostMaterialLinks } from '../../utils/spellMaterialLinks';
+
 // Map ONLY truly deprecated/obsolete damage type names to spec-valid equivalents.
 // Do NOT rewrite IDs that are already valid per SPELL_DATA_REFERENCE.md Section 3.
 const LEGACY_DAMAGE_TYPE_MAP = {
@@ -56,8 +62,23 @@ export const normalizeSpell = (spell) => {
   // 4. Normalize typeConfig
   normalized.typeConfig = normalizeTypeConfig(normalized);
 
-  // 5. Normalize targetingConfig
+  // 5. Normalize targetingConfig & propagation
   normalized.targetingConfig = normalizeTargetingConfig(normalized);
+  const rawPropagation =
+    normalized.propagation ??
+    normalized.authoredDraft?.propagation ??
+    normalized.targetingConfig?.propagation ??
+    spell.targetingConfig?.propagation ??
+    null;
+  if (rawPropagation !== null && rawPropagation !== undefined) {
+    normalized.propagation = normalizePropagationConfig(rawPropagation);
+  }
+  if (normalized.targetingConfig && typeof normalized.targetingConfig === 'object') {
+    delete normalized.targetingConfig.propagation;
+  }
+  if (normalized.effectTargeting && typeof normalized.effectTargeting === 'object') {
+    normalized.effectTargeting = normalizeEffectTargetingPropagation(normalized.effectTargeting);
+  }
 
   // 6. Normalize effect configurations - THIS IS THE KEY PART
   normalized.damageConfig = normalizeDamageConfig(normalized);
@@ -822,6 +843,9 @@ function normalizeResourceCost(spell) {
   if (cost.materialComponents === undefined && spell.materialComponents !== undefined) {
     cost.materialComponents = spell.materialComponents;
   }
+  if (cost.materialComponentRefs === undefined && Array.isArray(spell.materialComponentRefs)) {
+    cost.materialComponentRefs = spell.materialComponentRefs;
+  }
   if (cost.materialText === undefined && spell.materialText !== undefined) {
     cost.materialText = spell.materialText;
   }
@@ -837,7 +861,7 @@ function normalizeResourceCost(spell) {
     if (devotion.gain !== undefined) cost.resourceValues.devotion_gain = devotion.gain;
   }
 
-  return cost;
+  return normalizeResourceCostMaterialLinks(cost);
 }
 
 /**

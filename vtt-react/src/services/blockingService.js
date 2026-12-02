@@ -11,13 +11,14 @@ import { ownerSource, useSpellConsequenceStore } from './spellConsequenceService
 import { findActor, refreshActorSnapshot, prepareActorCommand, submitPreparedActorCommand, requestActorEvent } from './actorConsequenceService';
 import { captureActorDelivery, currentActorDelivery } from './actorProjectionOrder';
 import { createInventoryItem } from '../utils/equipmentUtils';
+import { calculateEquipmentBonuses } from '../utils/characterUtils';
 import { CAPABILITY, eligiblePieces, declarationEntry, firstAvailable, buildAttack, planBlockCommand, blockReceipt, acceptedBlockText, recordBlockFace } from './equipmentBlocking';
 import { normalizeCustody, findEntry, sameRef, canDeclare, recordDeclaration, applyWearReceipt, reconcileHome, resolveConflict, completeUnequip, pendingUnequips, pruneForCapacity, hasCapacityFor } from './blockingCustody';
 import { chatLineFor } from './acceptedResultFeed';
 import { directKindOf } from './authoredEffect';
 import { onRoomRejoined } from './roomRejoinBus';
 
-export const useBlockingStore = create(() => ({ ownView: null, offers: {}, ownerStatus: null, ownerOpen: false, gmOffers: {}, gmPending: {}, gmStatus: {}, gmViews: {}, notice: null, closedOffers: [] }));
+export const useBlockingStore = create(() => ({ ownView: null, offers: {}, ownPending: {}, blockListRoomId: null, ownerStatus: null, ownerOpen: false, gmOffers: {}, gmPending: {}, gmStatus: {}, gmViews: {}, notice: null, closedOffers: [] }));
 const storage = createScopedNativeFamily({ familyId: 'room.blockingLatest' });
 const game = () => getStore('gameStore')?.getState() || {};
 const characterStore = () => getStore('characterStore');
@@ -61,10 +62,17 @@ function installPrivate(before, next, candidate) {
     patch.roomActorRecoveryCandidates = [...prior, { ownerUid: candidate.ref.ownerUid, characterId: candidate.ref.characterId, ref: candidate.ref, reason: candidate.reason,
       data: { source: candidate.source, prior: candidate.prior } }];
   }
-  if (next.equipment !== before.equipment) patch.equipment = next.equipment;
+  const equipmentChanged = next.equipment !== before.equipment;
+  if (equipmentChanged) {
+    patch.equipment = next.equipment;
+    if (sheet.equipmentBonuses !== undefined) patch.equipmentBonuses = calculateEquipmentBonuses(next.equipment);
+  }
   patch.roomEquipmentCustody = next.custody;
   if (next.items !== before.items) inventoryStore()?.setState({ items: next.items });
   store.setState(patch);
+  if (equipmentChanged) {
+    store.getState().syncWithMultiplayer?.();
+  }
   try { require('../store/characterHelpers').triggerCharacterAutoSave(() => store.getState().saveCurrentCharacter()); } catch (_) { /* P6 status remains visible */ }
   return 'installed';
 }
@@ -99,7 +107,12 @@ export function settleUnequip() {
     return result?.success === true ? (inventoryStore().getState().items || []) : false;
   };
   const result = completeUnequip(before, addToPack, createInventoryItem);
-  installPrivate(before, result.state, null);
+  const installed = installPrivate(before, result.state, null);
+  const alreadySynced = installed === 'installed' && result.state.equipment !== before.equipment;
+  if (!alreadySynced && result.state.equipment !== before.equipment &&
+      result.outcomes.some(o => ['unequipped', 'deduplicated'].includes(o.outcome))) {
+    characterStore()?.getState()?.syncWithMultiplayer?.();
+  }
   return result.outcomes;
 }
 function noticeFromCustody() {
@@ -263,12 +276,27 @@ export async function withdrawBlock() {
   const result = await requestActorEvent('actor_block_withdraw', { roomId: context.roomId, approvalId: latest.approval.approvalId });
   if (result.receipt) return recoverBlockReceipt(context, result);
   retain(context, { owner: { ...latest, phase: result.success ? 'closed' : 'unknown', code: result.code } });
-  set({ ownerStatus: { phase: result.success ? 'closed' : 'unknown', message: result.success ? 'Block roll withdrawn; nothing was applied. This attack is now closed: the GM resolves it by hand, and it cannot be rolled again.' : `Withdraw unresolved (${result.code}).` } });
+  set(s => {
+    const ownPending = { ...(s.ownPending || {}) };
+    if (result.success && latest.approval?.attack?.commandId) delete ownPending[latest.approval.attack.commandId];
+    return {
+      ownPending,
+      ownerStatus: { phase: result.success ? 'closed' : 'unknown', message: result.success ? 'Block roll withdrawn; nothing was applied. This attack is now closed: the GM resolves it by hand, and it cannot be rolled again.' : `Withdraw unresolved (${result.code}).` }
+    };
+  });
   return result;
 }
 
 // ── GM: attack offer and approval-bound command ────────────────────────────
 const GATE_CODES = ['bundle_block_manual_adjudication', 'bundle_zero_damage_unsupported'];
+const MISS_CODES = ['attack_missed_natural_1', 'attack_missed_evasion'];
+function formatMissMessage(result) {
+  const ev = result?.details?.evasionEvaluation;
+  if (ev?.evasion?.reason && ev?.parry?.reason) return `${ev.evasion.reason} ${ev.parry.reason}`;
+  return result?.code === 'attack_missed_natural_1'
+    ? 'Natural 1 missed before Parry (0 Parry AP spent; no block roll or wear).'
+    : 'Attack missed via Evasion before Parry (0 Parry AP spent; no block roll or wear).';
+}
 export async function gmOfferBlock(form) {
   const context = blockingContext(), delivery = captureActorDelivery();
   if (!game().isGMMode || !context.current()) throw Error('Current GM required.');
@@ -306,6 +334,11 @@ export async function gmCheckOffer(commandId) {
     // M3A temporary gates refuse atomically and the server stores no offer: drop the empty 'offering' placeholder so the GM keeps the exact attempt and faces and can adjudicate manually or change the proposal.
     const gm = { ...(loadBlockingCustody(context)?.gm || {}) }; delete gm[commandId]; retain(context, { gm });
     const error = Error(`Offer refused (${result.code}). ${result.error}`); error.code = result.code; throw error;
+  }
+  if (!result.success && MISS_CODES.includes(result.code)) {
+    const message = formatMissMessage(result);
+    keepGm(context, commandId, { phase: 'missed', attack, code: result.code, details: result.details || null, message });
+    return { missed: true, commandId, code: result.code, details: result.details || null, message };
   }
   if (!result.success) {
     keepGm(context, commandId, { phase: ['outcome_unknown', 'room_connection_unavailable'].includes(result.code) ? 'unknown' : 'refused', attack, code: result.code, message: `Original offer unresolved/refused (${result.code})${result.error && result.error !== result.code ? `: ${result.error}` : ''}; retain its identity.` });
@@ -380,6 +413,11 @@ const RULINGS = {
 function settleGm(context, commandId, result, historical = false) {
   if (!context.current()) return null;
   if (result?.receipt) return consumeBlockReceipt(result, { historical });
+  if (result?.code === 'reaction_window_hold_active') {
+    keepGm(context, commandId, { phase: 'held', code: result.code, details: result.details || null,
+      message: 'Original action held while an 8-second reaction window is open. Wait for the cutoff or interrupt the window, then confirm again.' });
+    return result;
+  }
   if (RULINGS[result?.code]) {
     keepGm(context, commandId, { ...RULINGS[result.code], code: result.code, details: result.details || null });
     return result;
@@ -394,6 +432,24 @@ export async function gmCheckBlockCommand(commandId) {
   if (!saved?.command) return null;
   return settleGm(context, commandId, await submitPreparedActorCommand(saved.command), true);
 }
+function reconcileCreaturePcOffer(context, commandId) {
+  if (!commandId || !context?.current?.()) return;
+  const custody = require('./spellConsequenceCustody');
+  const latest = custody.loadLatestSpell(context);
+  const attemptId = latest?.creature?.attemptId ?? latest?.approval?.approvalId;
+  if (
+    latest?.route === 'creature' &&
+    latest.pcOffer &&
+    attemptId === commandId &&
+    !['accepted', 'reconciled'].includes(latest.phase)
+  ) {
+    custody.retainLatestSpell(context, { ...latest, phase: 'reconciled', draft: null });
+    useSpellConsequenceStore.setState(s => ({
+      draftVersion: (s.draftVersion || 0) + 1,
+      activeCreatureApprovalId: s.activeCreatureApprovalId === commandId ? null : s.activeCreatureApprovalId
+    }));
+  }
+}
 export async function gmDeclineBlock(approvalId) {
   const context = blockingContext();
   const entry = useBlockingStore.getState().gmPending[approvalId];
@@ -401,7 +457,10 @@ export async function gmDeclineBlock(approvalId) {
   if (result.receipt) return recoverBlockReceipt(context, result);
   if (result.success) {
     // §3.9 R4: a void closes this attack for good; its recorded rolls stay in the closed-attack history.
+    const custodyEntry = Object.entries(loadBlockingCustody(context)?.gm || {}).find(([, gmEntry]) => gmEntry?.approvalId === approvalId);
+    const commandId = entry?.approval?.attack?.commandId || result.commandId || custodyEntry?.[0];
     if (entry) keepGm(context, entry.approval.attack.commandId, { phase: 'voided', message: `Attack voided; nothing applied. Recorded block face ${entry.approval.roll?.faces[0] ?? 'none'} kept. Resolve HP by hand if the hit stands.` });
+    reconcileCreaturePcOffer(context, commandId);
     set(s => { const gmPending = { ...s.gmPending }, gmOffers = { ...s.gmOffers }; delete gmPending[approvalId]; if (entry) delete gmOffers[entry.approval.attack.commandId]; return { gmPending, gmOffers }; });
     refreshBlockLists();
   }
@@ -417,17 +476,22 @@ export async function gmCancelOffer(commandId) {
   if (result.receipt) return recoverBlockReceipt(context, result);
   if (result.success) {
     keepGm(context, commandId, { phase: 'closed', message: 'Offer withdrawn; nothing applied. This attack is closed.' });
+    reconcileCreaturePcOffer(context, commandId);
     set(s => { const gmOffers = { ...s.gmOffers }; delete gmOffers[commandId]; return { gmOffers }; });
   }
   return result;
 }
 export async function refreshBlockLists() {
   const context = blockingContext();
-  if (!context.current()) return;
+  const principalOk = () => (typeof context.principalCurrent === 'function' ? context.principalCurrent() : context.current());
+  if (!principalOk()) return;
   const result = await requestActorEvent('actor_block_list', { roomId: context.roomId });
-  if (!context.current() || !result?.success) return;
-  const saved = loadBlockingCustody(context);
+  if (!principalOk() || !result?.success) return;
+  const saved = context.current() ? loadBlockingCustody(context) : null;
+  const ownPending = Object.fromEntries((result.pending || []).filter(e => e.own && e.approval?.attack?.commandId).map(e => [e.approval.attack.commandId, e]));
   set({ closedOffers: Array.isArray(result.closedOffers) ? result.closedOffers : [],
+    ownPending,
+    blockListRoomId: context.roomId,
     offers: game().isGMMode ? useBlockingStore.getState().offers : Object.fromEntries((result.offered || []).map(o => [o.commandId, o])),
     ...(game().isGMMode ? { gmOffers: Object.fromEntries((result.offered || []).map(o => [o.commandId, o])), gmPending: Object.fromEntries((result.pending || []).filter(e => !e.own).map(e => [e.approval.approvalId, e])),
       gmStatus: Object.fromEntries(Object.entries(saved?.gm || {}).map(([id, v]) => [id, { ...v, phase: v.phase === 'submitting' ? 'unknown' : v.phase }])) } : {}) });
@@ -472,13 +536,14 @@ export function consumeBlockReceipt(result, { historical = false } = {}) {
   const commandId = view.receipt.commandId, kept = loadBlockingCustody(context)?.gm?.[commandId];
   if (kept && game().isGMMode) keepGm(context, commandId, { phase: 'accepted', message: acceptedBlockText(result) });
   if (game().isGMMode) {
+    if (view.wear) Promise.resolve(gmReadDeclaration(view.target)).catch(() => {});
     const creature = loadLatestSpell(context);
     if (creature?.route === 'creature' && creature.pcOffer && creature.approval?.approvalId === commandId) {
       retainLatestSpell(context, { ...creature, phase: 'accepted', draft: null, result });
       useSpellConsequenceStore.setState(s => ({ draftVersion: (s.draftVersion || 0) + 1 }));
     }
   }
-  set(s => { const gmPending = { ...s.gmPending }, gmOffers = { ...s.gmOffers }, offers = { ...s.offers }; delete gmPending[view.approvalId]; delete gmOffers[commandId]; delete offers[commandId]; return { gmPending, gmOffers, offers }; });
+  set(s => { const gmPending = { ...s.gmPending }, gmOffers = { ...s.gmOffers }, offers = { ...s.offers }, ownPending = { ...(s.ownPending || {}) }; delete gmPending[view.approvalId]; delete gmOffers[commandId]; delete offers[commandId]; delete ownPending[commandId]; return { gmPending, gmOffers, offers, ownPending }; });
   const chat = getStore('chatStore'), notificationId = `p12b:${view.receipt.roomId}:${commandId}`;
   let line = acceptedBlockText(result); try {line = chatLineFor(result, line);} catch (_) { line = null; } // P13A §4: never name actors this viewer cannot see
   if (!historical && line && chat && !chat.getState().notifications.combat.some(n => n.id === notificationId)) chat.getState().addNotification('combat', { id: notificationId, type: 'combat', timestamp: new Date(view.receipt.acceptedAt).toISOString(), content: line });
@@ -497,6 +562,9 @@ export function registerBlockingHandlers({ socket }) {
   const offered = value => { if (live(value?.roomId)) { set(s => ({ offers: { ...s.offers, [value.commandId]: value }, ownerOpen: true })); } };
   const offerClosed = value => {
     if (!live(value?.roomId)) return;
+    if (value?.code !== 'consumed') {
+      reconcileCreaturePcOffer(blockingContext(), value.commandId);
+    }
     // §3.9 R4: a closed attack is never offered again; its recorded outcome is shown to the owner and GM.
     set(s => { const offers = { ...s.offers }, gmOffers = { ...s.gmOffers }; delete offers[value.commandId]; delete gmOffers[value.commandId];
       const closedOffers = value.closed ? [...(s.closedOffers || []).filter(c => c.commandId !== value.commandId), value.closed].slice(-32) : (s.closedOffers || []);
@@ -505,8 +573,15 @@ export function registerBlockingHandlers({ socket }) {
   const pending = value => { if (live(value?.roomId) && game().isGMMode) set(s => ({ gmPending: { ...s.gmPending, [value.approval.approvalId]: value } })); };
   const closed = value => {
     if (!live(value?.roomId)) return;
+    const context = blockingContext();
+    const pendingEntry = useBlockingStore.getState().gmPending?.[value.approvalId];
+    const custodyEntry = Object.entries(loadBlockingCustody(context)?.gm || {}).find(([, gmEntry]) => gmEntry?.approvalId === value.approvalId);
+    const commandId = value.commandId || pendingEntry?.approval?.attack?.commandId || custodyEntry?.[0];
+    if (value?.code !== 'consumed') {
+      reconcileCreaturePcOffer(context, commandId);
+    }
     set(s => { const gmPending = { ...s.gmPending }; delete gmPending[value.approvalId]; return { gmPending }; });
-    const context = blockingContext(), latest = loadBlockingCustody(context)?.owner;
+    const latest = loadBlockingCustody(context)?.owner;
     if (latest?.approval?.approvalId === value.approvalId && latest.phase !== 'accepted') {
       retain(context, { owner: { ...latest, phase: 'closed', code: value.code } });
       const words = { declined: 'voided by the GM', withdrawn: 'withdrawn', invalidated: 'closed (the attack can no longer apply)' };

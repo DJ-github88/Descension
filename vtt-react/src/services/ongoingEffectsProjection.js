@@ -2,8 +2,9 @@ import { refOf } from './actorConsequenceService';
 import { actionId } from './authoredAbility';
 import { installedEntries } from './authoredAbilityRegistry';
 import { key as cooldownKey } from './authoredCooldown';
-import { isPeriodicTick, isChanneledTick, isCasterAnchored, sameRef, structuredBoundary } from './sharedConditionProfile';
-import { clock as readClock, dueTicks as readDueTicks, remaining as countRemaining, scheduleFor } from './sharedEffectTiming';
+import { isPeriodicTick, isChanneledTick, isCasterAnchored, sameRef, structuredBoundary, tickFormulaAt } from './sharedConditionProfile';
+import { clock as readClock, dueTicks as readDueTicks, remaining as countRemaining, scheduleFor, progress as readProgress } from './sharedEffectTiming';
+import { conditionDetail } from '../utils/conditionDetail';
 
 const isHiddenToken = token => Boolean(
   token?.state?.hiddenFromPlayers ||
@@ -76,6 +77,7 @@ export function projectOngoingEffects({
   const definitions = Array.isArray(installedDefinitions)
     ? installedDefinitions
     : (roomId ? installedEntries(roomId) : []);
+  const rawTicks = authoritativeCombat ? readDueTicks(authoritativeCombat) : [];
 
   const effects = [];
   const cooldowns = [];
@@ -99,6 +101,9 @@ export function projectOngoingEffects({
       const effectName = record.name || record.originalName || record.conditionKey || 'Effect';
       const id = record.recordId || record.id || `${actorName}-${effectName}-${i}`;
       const schedule = liveClock && effectiveCombat ? scheduleFor(record, effectiveCombat) : null;
+      // Display detail is derived from this viewer's projected token + the authenticated clock.
+      // Only committed display fields are read, so concealed source identity never enters the text.
+      const detail = conditionDetail(record, { token, combat: effectiveCombat });
 
       if (schedule) {
         const total = schedule.occurrences || 1;
@@ -112,11 +117,24 @@ export function projectOngoingEffects({
         const anchorWords = isCasterAnchored(record) ? 'caster-turn' : 'target-turn';
         const anchorBoundaryWords = isCasterAnchored(record) ? 'caster turn' : 'target turn';
         const unit = ticking ? (left === 1 ? 'tick' : 'ticks') : (boundary === 'start' ? (left === 1 ? 'start' : 'starts') : (left === 1 ? 'end' : 'ends'));
+        // B44: an open due tick is the roll the table owes right now. It must win over the schedule's
+        // already-advanced nextTickIndex, especially after a checkpoint reload.
+        const channelProgress = channeled && effectiveCombat ? readProgress(record, effectiveCombat) : null;
+        const pending = channeled && liveClock
+          ? rawTicks.find(tick => tick.live && tick.combatId === liveClock.id && tick.recordId === record.recordId) || null
+          : null;
+        const pendingFormula = pending ? (pending.tick?.formula || tickFormulaAt(record, pending.occurrence)) : null;
+        const nextTickIndex = pending ? pending.occurrence : (channelProgress?.nextTickIndex ?? null);
+        const nextTickFormula = pending ? pendingFormula : (channelProgress?.nextFormula ?? null);
+        const nextTickPending = Boolean(pending);
+        const nextTickFinal = pending ? Boolean(pending.final) : (channelProgress?.nextTickIndex === (channelProgress?.total ?? total));
 
         effects.push({
           id,
           effectName,
           actorName,
+          changes: (detail?.changes || []).map(change => change.text),
+          expiryText: detail?.timing?.text || null,
           timingStatus: 'scheduled',
           kind: channeled ? 'channeled' : periodic ? 'periodic' : (total > 1 ? 'counted' : 'next-turn'),
           boundary,
@@ -124,6 +142,26 @@ export function projectOngoingEffects({
           remainingOccurrences: left,
           nextSequence,
           finalSequence,
+          ...(channeled ? {
+            channeled: true,
+            pendingTick: pending ? {
+              tickId: pending.tickId,
+              occurrence: pending.occurrence,
+              of: pending.of ?? total,
+              sequence: pending.sequence,
+              final: Boolean(pending.final),
+              formula: pendingFormula,
+              kind: pending.tick?.kind || null,
+              damageType: pending.tick?.damageType || null
+            } : null,
+            nextTickIndex,
+            nextTickFormula,
+            nextFormula: nextTickFormula,
+            nextTickPending,
+            nextTickFinal: Boolean(nextTickFinal),
+            scheduledTickIndex: channelProgress?.nextTickIndex ?? null,
+            scheduledTickFormula: channelProgress?.nextFormula ?? null
+          } : {}),
           remainingText: `${left} of ${total} ${anchorWords} ${unit} remaining`,
           nextOccurrenceText: nextSequence !== null
             ? `Next ${ticking ? 'tick' : 'occurrence'}: ${anchorBoundaryWords} ${boundary} (boundary ${nextSequence})`
@@ -140,6 +178,8 @@ export function projectOngoingEffects({
           id,
           effectName,
           actorName,
+          changes: (detail?.changes || []).map(change => change.text),
+          expiryText: detail?.timing?.text || null,
           timingStatus: 'manual',
           timingLabel: 'Manual duration',
           detailText: safeDuration
@@ -149,6 +189,8 @@ export function projectOngoingEffects({
           id,
           effectName,
           actorName,
+          changes: (detail?.changes || []).map(change => change.text),
+          expiryText: detail?.timing?.text || null,
           timingStatus: 'unavailable',
           timingLabel: 'Timing unavailable',
           detailText: 'Not tracked by the current turn clock.'
@@ -207,7 +249,6 @@ export function projectOngoingEffects({
     }
   }
 
-  const rawTicks = authoritativeCombat ? readDueTicks(authoritativeCombat) : [];
   const dueTicks = [];
   for (const tick of rawTicks) {
     const token = tick?.ref ? findCombatantToken({ actorRef: tick.ref, tokenId: tick.ref.tokenId }, allTokens) : null;
@@ -217,6 +258,7 @@ export function projectOngoingEffects({
       : null;
     const actorName = matchedActor?.name || token?.name || token?.character?.name || 'Combatant';
     const isLive = Boolean(tick.live && liveClock && tick.combatId === liveClock.id);
+    const formula = tick.tick?.formula || null;
     dueTicks.push({
       tickId: tick.tickId,
       label: tick.label || 'Periodic tick',
@@ -226,6 +268,11 @@ export function projectOngoingEffects({
       sequence: tick.sequence,
       final: Boolean(tick.final),
       live: isLive,
+      channeled: Boolean(tick.channeled),
+      formula,
+      formulaText: formula ? `Roll ${formula}` : null,
+      kind: tick.tick?.kind || null,
+      damageType: tick.tick?.damageType || null,
       occurrenceText: `Tick ${tick.occurrence} of ${tick.of}${tick.final ? ' (last tick; effect ended)' : ''}`,
       boundaryText: `Boundary ${tick.sequence}`,
       statusText: isLive ? 'Awaiting GM resolution' : 'Timing unavailable — retired clock (GM resolves by hand)'

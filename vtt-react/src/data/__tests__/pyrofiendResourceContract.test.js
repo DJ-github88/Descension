@@ -1,4 +1,5 @@
 import { getPyroRing, normalizePyroResource, updatePyroResource, advancePyroDebtCall } from '../pyrofiendResourceContract';
+import { resolveClassResourceEngineId } from '../classResourceAliases';
 import { getManagedSpellResourcePlan } from '../classResourceContracts';
 import { initializeClassResource, updateClassResourceMax } from '../classResources';
 import { createResourceSlice } from '../../store/characterSlices/resourceSlice';
@@ -133,4 +134,11 @@ test('expired calls block casting, malformed transitions fail and foreign owners
   expect(getManagedSpellResourcePlan({ infernoAscend: 'bad' }, { current: 1 }, 'Pyrofiend').affordable).toBe(false);
   expect(getManagedSpellResourcePlan({ infernoDescend: 0.5 }, { current: 1 }, 'Pyrofiend').affordable).toBe(false);
   expect(getManagedSpellResourcePlan({ infernoAscend: 1 }, { type: 'fortunePoints', current: 7 }, 'Gambit').affordable).toBe(false);
+});
+
+test('Pyrofiend spell-level resource keys including inferno_descend resolve to infernoVeil', () => {
+  expect(resolveClassResourceEngineId('inferno_veil')).toBe('infernoVeil');
+  expect(resolveClassResourceEngineId('inferno_ascend')).toBe('infernoVeil');
+  expect(resolveClassResourceEngineId('inferno_descend')).toBe('infernoVeil');
+  expect(resolveClassResourceEngineId('inferno_required')).toBe('infernoVeil');
 });

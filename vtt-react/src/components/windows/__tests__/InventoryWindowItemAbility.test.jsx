@@ -1,24 +1,22 @@
 /**
- * Item-ability wiring in the REAL InventoryWindow (handoff/item-ability-combat).
- * Real: InventoryWindow, ItemAbilityAccess, itemAuthoredAbility adapter, inventoryStore, characterStore equipItem/unequipItem,
- *       the InventoryWindow context-menu "Equip" control, spellConsequenceService store, definitionFromWizard.
- * Mocked explicitly: routeSpellCast / refreshAuthoredAbilities (the shared cast route is a spy and nothing is paid or applied),
- *       AuthoredAdmission (GM panel), conditionStore (empty stub so equip can recompute derived stats).
- * Fixture setup (not proof of a user flow): the owned item is placed in inventoryStore with a position; the room/admission entries are seeded.
- * Unequip: the equipment panel's handler (CharacterPanel.handleUnequipItem) is exactly unequipItem(slot) + addItem(result); the test performs
- *       those two store calls because CharacterPanel is not mounted here.
- * Scope (A2): local item listing is a UI convenience, NOT server possession authorization. This test proves display/wiring only.
+ * Item-ability wiring in the REAL InventoryWindow (handoff/item-ability-combat + A38).
+ * Real: InventoryWindow, ItemAbilityAccess, ItemWizard, itemAuthoredAbility, itemAbilityEligibility,
+ *       inventoryStore, characterStore equipItem/unequipItem, InventoryWindow context-menu "Equip",
+ *       spellConsequenceService store, definitionFromWizard.
+ * Mocked explicitly: routeSpellCast / refreshAuthoredAbilities (spied), AuthoredAdmission, conditionStore (empty stub).
  */
 import React from 'react';
 import { render, screen, fireEvent, within, act, waitFor, cleanup } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import InventoryWindow from '../InventoryWindow';
+import ItemWizard from '../../item-generation/ItemWizard';
 import useInventoryStore from '../../../store/inventoryStore';
 import useCharacterStore from '../../../store/characterStore';
 import useGameStore from '../../../store/gameStore';
 import { registerStore, getStore } from '../../../store/storeRegistry';
 import * as service from '../../../services/spellConsequenceService';
 import { newItemAbility, editItemAbility } from '../../../services/itemAuthoredAbility';
+import { buildItemGrantForEquipped } from '../../../services/itemAbilityEligibility';
 import { definitionFromWizard, actionId } from '../../../services/authoredAbility';
 
 jest.mock('../../../services/spellConsequenceService', () => {
@@ -36,7 +34,7 @@ const entry = { canonicalDefinition: mapped.definition, revoked: false, definiti
 const AMULET = { id: 'inv-amulet', name: 'Ward Amulet', type: 'accessory', subtype: 'amulet', width: 1, height: 1, quantity: 1, position: { row: 0, col: 0 }, authoredAbility: association };
 
 const DEF2 = '5b0e3d4a-1111-4222-8333-944455556666';
-const values2 = { name: 'Item Spark', description: 'w', kind: 'damage', formula: '1d6+2', damageType: 'arcane', ap: 1, mana: 3, range: 30, restriction: 'enemy' };
+const values2 = { name: 'Ember Pulse', description: 'w', kind: 'damage', formula: '1d6+2', damageType: 'ember', ap: 1, mana: 2, range: 30, restriction: 'enemy' };
 const association2 = editItemAbility(newItemAbility(DEF2), values2);
 const mapped2 = definitionFromWizard(association2.record, { roomId: ROOM, definitionVersion: 1, classId: 'arcanoneer' });
 const entry2 = { canonicalDefinition: mapped2.definition, revoked: false, definitionRef: { roomId: ROOM, definitionId: DEF2, definitionVersion: 1, definitionHash: 'h2' } };
@@ -49,15 +47,17 @@ beforeEach(() => {
   registerStore('conditionStore', { getState: () => ({ getActiveEffects: () => [] }) });
   useGameStore.setState({ multiplayerRoom: { id: ROOM } });
   service.useSpellConsequenceStore.setState({ authoredRoomId: ROOM, authoredEntries: [entry] });
-  useCharacterStore.setState({ equipment: { ...useCharacterStore.getState().equipment, neck: null } });
+  useCharacterStore.setState({
+    equipment: { ...useCharacterStore.getState().equipment, neck: null, ring1: null, ring2: null }
+  });
   useInventoryStore.setState({ items: [JSON.parse(JSON.stringify(AMULET))] });
 });
 afterEach(() => registerStore('conditionStore', previousCondition));
 
-function useFromCard(name) {
+function useFromCard(name, targetEntry = entry) {
   const card = screen.getByText(new RegExp(`${name} —`)).closest('details');
   fireEvent.click(within(card).getByText(new RegExp(`${name} —`)));
-  fireEvent.change(within(card).getByLabelText('Saved ability version'), { target: { value: actionId(entry.definitionRef) } });
+  fireEvent.change(within(card).getByLabelText('Saved ability version'), { target: { value: actionId(targetEntry.definitionRef) } });
   fireEvent.click(within(card).getByRole('button', { name: 'Use item ability' }));
 }
 async function equipThroughContextMenu() {   // the shared context menu runs its item handler after an 80 ms press animation
@@ -66,38 +66,56 @@ async function equipThroughContextMenu() {   // the shared context menu runs its
   await waitFor(() => expect(useCharacterStore.getState().equipment.neck).toBeTruthy());
 }
 
-test('backpack item with an ability is listed once; Use routes the admitted definition with the item as producer', () => {
+test('unequipped equippable item in backpack shows equip requirement and does not allow Use until equipped', () => {
   render(<InventoryWindow />);
   expect(screen.getByRole('region', { name: 'Inventory item abilities' })).toBeInTheDocument();
   expect(cards()).toHaveLength(1);
-  useFromCard('Ward Amulet');
-  expect(service.routeSpellCast).toHaveBeenCalledTimes(1);
-  expect(service.routeSpellCast).toHaveBeenCalledWith({ id: actionId(entry.definitionRef) }, { producer: 'item: Ward Amulet' });
+  const card = screen.getByText(/Ward Amulet —/).closest('details');
+  fireEvent.click(within(card).getByText(/Ward Amulet —/));
+  expect(within(card).getByText(/Equip this item to grant access to its ability/)).toBeInTheDocument();
+  expect(within(card).queryByLabelText('Saved ability version')).toBeNull();
+  expect(within(card).queryByRole('button', { name: 'Use item ability' })).toBeNull();
+  expect(service.routeSpellCast).not.toHaveBeenCalled();
 });
 
-test('equip through the real context-menu control: the item leaves the backpack but its action stays, once, and still routes', async () => {
-  render(<InventoryWindow />);
+test('equip through real context-menu grants access tied to exact copy; remount preserves; unequip removes access', async () => {
+  const { unmount } = render(<InventoryWindow />);
   await equipThroughContextMenu();
   const st = useCharacterStore.getState();
   expect(st.equipment.neck?.id).toBe('inv-amulet');
   expect(useInventoryStore.getState().items.find(i => i.id === 'inv-amulet')).toBeUndefined();
-  expect(screen.getByRole('region', { name: 'Inventory item abilities' })).toBeInTheDocument();
-  expect(cards()).toHaveLength(1);                                   // no duplicate entry for the worn instance
-  expect(st.equipment.neck.authoredAbility).toEqual(association);    // same association bytes
+  expect(cards()).toHaveLength(1);
+  expect(st.equipment.neck.authoredAbility).toEqual(association);
   useFromCard('Ward Amulet');
   expect(service.routeSpellCast).toHaveBeenCalledTimes(1);
-  expect(service.routeSpellCast).toHaveBeenCalledWith({ id: actionId(entry.definitionRef) }, { producer: 'item: Ward Amulet' });
-});
+  expect(service.routeSpellCast).toHaveBeenCalledWith(
+    { id: actionId(entry.definitionRef) },
+    {
+      producer: 'item: Ward Amulet',
+      itemId: 'inv-amulet',
+      itemGrant: buildItemGrantForEquipped(st.equipment.neck, 'neck')
+    }
+  );
 
-test('unequip (the equipment panel handler: unequipItem + addItem) keeps exactly one action entry', async () => {
+  // Remount/reconnect preserves equipped access
+  unmount();
+  service.routeSpellCast.mockClear();
   render(<InventoryWindow />);
-  await equipThroughContextMenu();
-  act(() => { const back = useCharacterStore.getState().unequipItem('neck'); useInventoryStore.getState().addItem(back); });
-  expect(useCharacterStore.getState().equipment.neck).toBeNull();
-  expect(useInventoryStore.getState().items.filter(i => i.id === 'inv-amulet')).toHaveLength(1);
   expect(cards()).toHaveLength(1);
   useFromCard('Ward Amulet');
   expect(service.routeSpellCast).toHaveBeenCalledTimes(1);
+
+  // Unequip removes access immediately
+  act(() => {
+    const back = useCharacterStore.getState().unequipItem('neck');
+    useInventoryStore.getState().addItem(back);
+  });
+  expect(useCharacterStore.getState().equipment.neck).toBeNull();
+  expect(useInventoryStore.getState().items.filter(i => i.id === 'inv-amulet')).toHaveLength(1);
+  expect(cards()).toHaveLength(1);
+  const cardAfterUnequip = screen.getByText(/Ward Amulet —/).closest('details');
+  expect(within(cardAfterUnequip).getByText(/Equip this item to grant access to its ability/)).toBeInTheDocument();
+  expect(within(cardAfterUnequip).queryByRole('button', { name: 'Use item ability' })).toBeNull();
 });
 
 test('no associated item anywhere: no section is rendered and nothing can route', () => {
@@ -107,21 +125,24 @@ test('no associated item anywhere: no section is rendered and nothing can route'
   expect(service.routeSpellCast).not.toHaveBeenCalled();
 });
 
-test('two same-named items with different associated records do not select each other’s record', () => {
-  const amulet1 = { ...AMULET, id: 'amulet-1', position: { row: 0, col: 0 } };
-  const amulet2 = { ...AMULET, id: 'amulet-2', position: { row: 1, col: 0 }, authoredAbility: association2 };
+test('two same-named equipped items each bind their own exact copy, slot, and ability version', () => {
+  const ring1Item = { id: 'ring-copy-1', name: 'Emberbrand Signet', type: 'accessory', subtype: 'RING', slots: ['ring'], width: 1, height: 1, isEquipped: true, authoredAbility: association };
+  const ring2Item = { id: 'ring-copy-2', name: 'Emberbrand Signet', type: 'accessory', subtype: 'RING', slots: ['ring'], width: 1, height: 1, isEquipped: true, authoredAbility: association2 };
   service.useSpellConsequenceStore.setState({ authoredRoomId: ROOM, authoredEntries: [entry, entry2] });
-  useInventoryStore.setState({ items: [amulet1, amulet2] });
+  useInventoryStore.setState({ items: [] });
+  useCharacterStore.setState({
+    equipment: { ...useCharacterStore.getState().equipment, ring1: ring1Item, ring2: ring2Item }
+  });
 
   render(<InventoryWindow />);
   expect(screen.getByRole('region', { name: 'Inventory item abilities' })).toBeInTheDocument();
   expect(cards()).toHaveLength(2);
 
-  const card1 = screen.getByText(/Ward Amulet — Amulet Mending/).closest('details');
-  const card2 = screen.getByText(/Ward Amulet — Item Spark/).closest('details');
+  const card1 = screen.getByText(/Emberbrand Signet — Amulet Mending/).closest('details');
+  const card2 = screen.getByText(/Emberbrand Signet — Ember Pulse/).closest('details');
 
-  fireEvent.click(within(card1).getByText(/Ward Amulet — Amulet Mending/));
-  fireEvent.click(within(card2).getByText(/Ward Amulet — Item Spark/));
+  fireEvent.click(within(card1).getByText(/Emberbrand Signet — Amulet Mending/));
+  fireEvent.click(within(card2).getByText(/Emberbrand Signet — Ember Pulse/));
 
   const select1 = within(card1).getByLabelText('Saved ability version');
   const select2 = within(card2).getByLabelText('Saved ability version');
@@ -140,22 +161,29 @@ test('two same-named items with different associated records do not select each 
   expect(service.routeSpellCast).toHaveBeenCalledTimes(1);
   expect(service.routeSpellCast).toHaveBeenCalledWith(
     { id: actionId(entry2.definitionRef) },
-    { producer: 'item: Ward Amulet' }
+    {
+      producer: 'item: Emberbrand Signet',
+      itemId: 'ring-copy-2',
+      itemGrant: buildItemGrantForEquipped(ring2Item, 'ring2')
+    }
   );
 });
 
-test('an unsupported or unavailable route shows the existing explanation and cannot bypass admission', () => {
+test('unsupported, unadmitted, and refused routes stay blocked without bypassing admission', () => {
   const unsuppAssoc = newItemAbility('unsupported-def');
   unsuppAssoc.record.authoredDraft.effectTypes.push('debuff');
   unsuppAssoc.record.effectTypes.push('debuff');
   unsuppAssoc.record.authoredDraft.debuffConfig = unsuppAssoc.record.debuffConfig = { enabled: true, custom: { keep: 'all' } };
-  const unsuppItem = { ...AMULET, id: 'unsupp-item', name: 'Curious Relic', position: { row: 0, col: 0 }, authoredAbility: unsuppAssoc };
+  const unsuppItem = { ...AMULET, id: 'unsupp-item', name: 'Curious Relic', isEquipped: true, authoredAbility: unsuppAssoc };
 
   const unadmittedAssoc = editItemAbility(newItemAbility(DEF2), values2);
-  const unadmittedItem = { ...AMULET, id: 'unadmitted-item', name: 'Silent Bell', position: { row: 1, col: 0 }, authoredAbility: unadmittedAssoc };
+  const unadmittedItem = { ...AMULET, id: 'unadmitted-item', name: 'Silent Bell', type: 'accessory', subtype: 'RING', slots: ['ring'], isEquipped: true, authoredAbility: unadmittedAssoc };
 
   service.useSpellConsequenceStore.setState({ authoredRoomId: ROOM, authoredEntries: [entry] });
-  useInventoryStore.setState({ items: [unsuppItem, unadmittedItem] });
+  useInventoryStore.setState({ items: [] });
+  useCharacterStore.setState({
+    equipment: { ...useCharacterStore.getState().equipment, neck: unsuppItem, ring1: unadmittedItem }
+  });
 
   render(<InventoryWindow />);
   expect(cards()).toHaveLength(2);
@@ -172,14 +200,77 @@ test('an unsupported or unavailable route shows the existing explanation and can
   expect(within(unadmittedCard).queryByRole('button', { name: 'Use item ability' })).toBeNull();
 
   service.routeSpellCast.mockReturnValueOnce(false);
-  const admittedItem = { ...AMULET, id: 'admitted-item', position: { row: 2, col: 0 } };
-  useInventoryStore.setState({ items: [admittedItem] });
+  const admittedItem = { ...AMULET, id: 'admitted-item', isEquipped: true };
+  useCharacterStore.setState({
+    equipment: { ...useCharacterStore.getState().equipment, neck: admittedItem, ring1: null }
+  });
 
   cleanup();
   render(<InventoryWindow />);
   useFromCard('Ward Amulet');
   expect(service.routeSpellCast).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('status')).toHaveTextContent(
-    /Unavailable for your current owner PC\/class binding\. Select your primary attachment and check admission\. Nothing was spent\./
+    /Unavailable for your current owner PC\/class binding or item eligibility\. Select your primary attachment and check admission\. Nothing was spent\./
   );
+});
+
+test('A28 ItemWizard -> addItemFromLibrary -> Equip to Ring 1 -> Use -> Unequip end-to-end UI flow', () => {
+  const onComplete = jest.fn();
+  render(
+    <ItemWizard
+      onComplete={onComplete}
+      initialData={{
+        id: 'tmpl-emberbrand-signet',
+        name: 'Emberbrand Signet',
+        type: 'accessory',
+        subtype: 'RING',
+        slots: ['ring'],
+        authoredAbility: association2
+      }}
+      isEditing
+    />
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Appearance/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Create Item|Save|Update/ }));
+  expect(onComplete).toHaveBeenCalledTimes(1);
+  const authoredTemplate = onComplete.mock.calls[0][0];
+  cleanup();
+
+  service.useSpellConsequenceStore.setState({ authoredRoomId: ROOM, authoredEntries: [entry2] });
+  useInventoryStore.setState({ items: [] });
+  act(() => {
+    useInventoryStore.getState().addItemFromLibrary(authoredTemplate, { quantity: 1 });
+  });
+  const ownedCopy = useInventoryStore.getState().items[0];
+  expect(ownedCopy.stackable).toBe(false);
+  expect(ownedCopy.originalItemStoreId).toBe(authoredTemplate.id);
+
+  render(<InventoryWindow />);
+  const cardBeforeEquip = screen.getByText(/Emberbrand Signet — Ember Pulse/).closest('details');
+  fireEvent.click(within(cardBeforeEquip).getByText(/Emberbrand Signet — Ember Pulse/));
+  expect(within(cardBeforeEquip).getByText(/Equip this item to grant access to its ability/)).toBeInTheDocument();
+
+  act(() => {
+    const res = useCharacterStore.getState().equipItem(ownedCopy, 'ring1');
+    expect(res.success).toBe(true);
+    useInventoryStore.getState().removeItem(ownedCopy.id);
+  });
+
+  useFromCard('Emberbrand Signet', entry2);
+  expect(service.routeSpellCast).toHaveBeenCalledTimes(1);
+  const worn = useCharacterStore.getState().equipment.ring1;
+  expect(service.routeSpellCast).toHaveBeenCalledWith(
+    { id: actionId(entry2.definitionRef) },
+    {
+      producer: 'item: Emberbrand Signet',
+      itemId: ownedCopy.id,
+      itemGrant: buildItemGrantForEquipped(worn, 'ring1')
+    }
+  );
+
+  act(() => {
+    const back = useCharacterStore.getState().unequipItem('ring1');
+    useInventoryStore.getState().addItem(back);
+  });
+  expect(within(screen.getByText(/Emberbrand Signet — Ember Pulse/).closest('details')).queryByRole('button', { name: 'Use item ability' })).toBeNull();
 });

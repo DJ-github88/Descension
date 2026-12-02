@@ -4,8 +4,10 @@ import useCombatStore from '../../store/combatStore';
 import useCreatureStore, { getCreatureSizeMapping } from '../../store/creatureStore';
 import useCharacterTokenStore from '../../store/characterTokenStore';
 import useCharacterStore from '../../store/characterStore';
+import useAuthStore from '../../store/authStore';
 import useLevelEditorStore from '../../store/levelEditorStore';
 import { getTileElevation } from '../../utils/ElevationUtils';
+import { resolveCharacterTokenSpeed } from '../../utils/conditionUtils';
 import { useShallow } from 'zustand/react/shallow';
 
 const MovementVisualization = ({
@@ -20,18 +22,25 @@ const MovementVisualization = ({
         movementLineColor,
         movementLineWidth,
         movementLineDashArray,
-        feetPerTile
+        feetPerTile,
+        isInMultiplayer,
+        currentPlayerId,
+        socketId
     } = useGameStore(useShallow((state) => ({
         showMovementVisualization: state.showMovementVisualization,
         movementLineColor: state.movementLineColor,
         movementLineWidth: state.movementLineWidth,
         movementLineDashArray: state.movementLineDashArray,
-        feetPerTile: state.feetPerTile
+        feetPerTile: state.feetPerTile,
+        isInMultiplayer: state.isInMultiplayer,
+        currentPlayerId: state.currentPlayer?.id,
+        socketId: state.multiplayerSocket?.id
     })));
 
     // Walls live in the level editor store (gameStore has no wall data)
     const editorWallData = useLevelEditorStore(state => state.wallData);
     const editorElevationData = useLevelEditorStore(state => state.elevationData) || {};
+    const weatherEffects = useLevelEditorStore(state => state.weatherEffects);
     const wallData = propWallData || editorWallData;
 
     // Project world points onto their elevated plane so the path hugs raised ground
@@ -59,8 +68,14 @@ const MovementVisualization = ({
         creatures: state.creatures
     })));
     const characterTokens = useCharacterTokenStore(state => state.characterTokens);
+    const viewerUid = useAuthStore(state => state.user?.uid);
     const characterData = useCharacterStore(useShallow((state) => ({
         name: state.name,
+        currentCharacterId: state.currentCharacterId,
+        race: state.race,
+        subrace: state.subrace,
+        ancestry: state.ancestry,
+        traitConditions: state.traitConditions,
         derivedStats: state.derivedStats
     })));
 
@@ -100,11 +115,28 @@ const MovementVisualization = ({
         if (!creature) {
             const characterToken = (characterTokens || []).find(t => t.id === tokenId);
             if (characterToken) {
+                const isOwnToken = !isInMultiplayer
+                    ? Boolean(
+                        characterToken.isPlayerToken ||
+                        !characterToken.playerId ||
+                        ['local_player', 'current-player', 'local-player'].includes(characterToken.playerId) ||
+                        (characterData.currentCharacterId && characterToken.character?.id === characterData.currentCharacterId)
+                    )
+                    : Boolean(
+                        (viewerUid && characterToken.ownerUserId && characterToken.ownerUserId === viewerUid &&
+                            (!characterToken.character?.id || !characterData.currentCharacterId || characterToken.character.id === characterData.currentCharacterId)) ||
+                        characterToken.playerId === 'current-player' ||
+                        (currentPlayerId && characterToken.playerId === currentPlayerId) ||
+                        (socketId && characterToken.playerId === socketId)
+                    );
+                const localDerivedMoveSpeed = isOwnToken
+                    ? (characterData.derivedStats?.moveSpeed ?? characterData.derivedStats?.movementSpeed)
+                    : undefined;
                 creature = {
                     id: tokenId,
-                    name: characterData.name || 'Character',
+                    name: characterToken.character?.name || characterToken.name || characterData.name || 'Character',
                     stats: {
-                        speed: characterData.derivedStats?.movementSpeed || 30
+                        speed: resolveCharacterTokenSpeed(characterToken, { localDerivedMoveSpeed })
                     }
                 };
             }
@@ -208,7 +240,7 @@ const MovementVisualization = ({
             isValidMovement: !isPathBlocked && (!isInCombat || !movementValidation || movementValidation.isValid),
             worldPath: pathResult?.worldPath || null
         };
-    }, [startPosition, currentPosition, tokenId, tokens, creatures, characterTokens, characterData, feetPerTile, isInCombat, gridSystem, movementLineColor, wallData, viewTransformKey]);
+    }, [startPosition, currentPosition, tokenId, tokens, creatures, characterTokens, characterData, feetPerTile, isInCombat, gridSystem, movementLineColor, wallData, viewTransformKey, isInMultiplayer, currentPlayerId, socketId, viewerUid, weatherEffects]);
 
     if (!movementData) return null;
 

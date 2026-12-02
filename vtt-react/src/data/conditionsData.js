@@ -135,6 +135,15 @@ export const CONDITIONS = {
     icon: '/assets/icons/Status/magical/cross-pattern-magical.png',
     severity: 'severe'
   },
+  boundHands: {
+    name: 'Bound Hands',
+    description: 'Hands are bound; cannot form the focused gestures required by a spell with a somatic component',
+    category: CONDITION_CATEGORIES.PHYSICAL,
+    type: 'debuff',
+    color: '#8B4513',
+    icon: '/assets/icons/Status/control/locked-restrained.png',
+    severity: 'moderate'
+  },
 
   // Combat Conditions
   blessed: {
@@ -198,6 +207,7 @@ export const CONDITION_ICONS_BY_CATEGORY = {
   ],
   Physical: [
     { id: '/assets/icons/Status/control/grasping-hand-restrain.png', name: 'Paralyzed', condition: 'paralyzed', isImage: true },
+    { id: '/assets/icons/Status/control/locked-restrained.png', name: 'Bound Hands', condition: 'boundHands', isImage: true },
     { id: '/assets/icons/Status/dot/skull-crossbones-poison.png', name: 'Poisoned', condition: 'poisoned', isImage: true },
     { id: '/assets/icons/Status/physical/intestines-organ-disease.png', name: 'Diseased', condition: 'diseased', isImage: true },
     { id: '/assets/icons/Status/debuff/downward-arrow.png', name: 'Exhausted', condition: 'exhausted', isImage: true }

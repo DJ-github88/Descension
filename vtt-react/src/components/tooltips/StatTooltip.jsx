@@ -115,11 +115,15 @@ const StatTooltip = ({ stat, value, components }) => {
             base = 10,
             racial = 0,
             racialName = 'racial',
+            racialPassiveBonus = 0,
+            racialPassiveLabel = '',
+            origin = 0,
             levelUp = 0,
             equipment = 0,
             talents = 0,
             buffs = 0,
             debuffs = 0,
+            conditionSources = [],
             conditions = 0,
             exhaustion = 0,
             encumbrance = 0,
@@ -132,6 +136,16 @@ const StatTooltip = ({ stat, value, components }) => {
         // Racial bonus
         if (racial !== 0) {
             parts.push(`${racial > 0 ? '+' : ''}${Math.round(racial)} (${racialName || 'racial'})`);
+        }
+
+        // Racial passive bonus (e.g. Desperate Will +2 Spirit)
+        if (racialPassiveBonus !== 0) {
+            parts.push(`${racialPassiveBonus > 0 ? '+' : ''}${Math.round(racialPassiveBonus)} (${racialPassiveLabel || 'racial passive'})`);
+        }
+
+        // Origin (background) bonus
+        if (origin !== 0) {
+            parts.push(`${origin > 0 ? '+' : ''}${Math.round(origin)} (origin)`);
         }
 
         // Level up bonus
@@ -149,14 +163,20 @@ const StatTooltip = ({ stat, value, components }) => {
             parts.push(`${talents > 0 ? '+' : ''}${Math.round(talents)} (talents)`);
         }
 
-        // Buffs
-        if (buffs !== 0) {
-            parts.push(`${buffs > 0 ? '+' : ''}${Math.round(buffs)} (buffs)`);
-        }
-
-        // Debuffs
-        if (debuffs !== 0) {
-            parts.push(`${debuffs > 0 ? '+' : ''}${Math.round(debuffs)} (debuffs)`);
+        // Active Buffs & Debuffs (named condition sources when available)
+        if (Array.isArray(conditionSources) && conditionSources.length > 0) {
+            conditionSources.forEach((src) => {
+                if (src && src.value !== 0) {
+                    parts.push(`${src.value > 0 ? '+' : ''}${Math.round(src.value)} (${src.name || src.polarity || 'effect'})`);
+                }
+            });
+        } else {
+            if (buffs !== 0) {
+                parts.push(`${buffs > 0 ? '+' : ''}${Math.round(buffs)} (buffs)`);
+            }
+            if (debuffs !== 0) {
+                parts.push(`${debuffs > 0 ? '+' : ''}${Math.round(debuffs)} (debuffs)`);
+            }
         }
 
         // Conditions
@@ -174,12 +194,14 @@ const StatTooltip = ({ stat, value, components }) => {
             parts.push(`${exhaustion > 0 ? '+' : ''}${Math.round(exhaustion)} (exhaustion)`);
         }
 
-        const total = Math.round(value ?? (base + racial + levelUp + equipment + talents + buffs + debuffs + conditions + encumbrance + exhaustion));
+        const total = Math.round(value ?? (base + racial + racialPassiveBonus + origin + levelUp + equipment + talents + buffs + debuffs + conditions + encumbrance + exhaustion));
         return `${parts.join(' ')} = ${total}`;
     };
 
     const hasModifiers = components && (
         components.racial !== 0 ||
+        (components.racialPassiveBonus || 0) !== 0 ||
+        (components.origin || 0) !== 0 ||
         components.levelUp !== 0 ||
         components.equipment !== 0 ||
         components.talents !== 0 ||

@@ -2,8 +2,11 @@ import React, { useMemo } from 'react';
 import { buildSpellBehaviorModel } from './spellBehaviorPresentation';
 import './SpellBehaviorFlow.css';
 
-export default function SpellBehaviorFlow({ record, context, compact = false }) {
-  const model = useMemo(() => buildSpellBehaviorModel(record, context), [record, context]);
+export default function SpellBehaviorFlow({ record, context, compact = false, compatibilityView = null }) {
+  const model = useMemo(
+    () => buildSpellBehaviorModel(record, context, { compatibility: compatibilityView }),
+    [record, context, compatibilityView]
+  );
   if (!model) return null;
 
   return (

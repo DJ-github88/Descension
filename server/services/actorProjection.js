@@ -17,11 +17,12 @@ function advance(room, next = room.gameState, created = []) {
   }
   return next.actorProjection;
 }
-function snapshot(room) {
+function snapshot(room, viewer = null) {
   const actorProjection = current(room);
   const access = require('./roomAccessService');
+  const mapViewer = viewer && typeof viewer === 'object' ? { ...viewer, room: viewer.room || room } : null;
   const maps = Object.fromEntries(Object.entries(room.gameState.maps || {}).map(([id, map]) => [id,
-    { ...access.projectMapDataForClient({ id, name: map.name, tokens: map.tokens || {}, creatures: map.creatures || {}, characterTokens: map.characterTokens || {} }), actorProjection }]));
+    { ...access.projectMapDataForClient({ id, name: map.name, tokens: map.tokens || {}, creatures: map.creatures || {}, characterTokens: map.characterTokens || {} }, mapViewer), actorProjection }]));
   return JSON.parse(JSON.stringify({ roomId: room.id, actorProjection, maps }));
 }
 function metadataPath(value, depth = 0) {

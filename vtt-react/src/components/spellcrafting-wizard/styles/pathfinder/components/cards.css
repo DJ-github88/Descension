@@ -423,12 +423,12 @@
   gap: 4px;
   font-size: var(--my-text-xs);
   font-weight: var(--my-font-semibold);
-  white-space: nowrap;
-  max-width: 250px;
+  white-space: normal;
+  max-width: 100%;
 }
 
 .pf-propagation-badge span {
-  white-space: nowrap;
+  white-space: normal;
   max-width: 100%;
 }
 

@@ -2,6 +2,8 @@
  * Utility functions for calculating stat modifications based on conditions
  */
 import { movementBreakdown } from '../services/sharedConditionProfile';
+import { buildCharacterResourceSnapshot } from './characterResourceSnapshot';
+import { resolveAmbientTraitContext } from './racialDerivedStats';
 
 /**
  * Calculate effective movement speed based on active conditions
@@ -67,10 +69,90 @@ export function movementSpeedBreakdown(baseSpeed, conditions = []) {
  return { base: baseSpeed, zeroedBy: null, ...movementBreakdown(effectiveSpeed, conditions) };
 }
 
+/** Resolve base walking speed for a character token across local, conditional, and multiplayer projections. */
+export function resolveCharacterTokenSpeed(token, options = {}) {
+ const { localDerivedMoveSpeed, traitContext } = options;
+ const character = token?.character;
+ if (traitContext && character?.race && character?.subrace) {
+  const snapshot = buildCharacterResourceSnapshot(character, traitContext);
+  if (Number.isFinite(snapshot?.derivedStats?.moveSpeed)) {
+   return snapshot.derivedStats.moveSpeed;
+  }
+ }
+ if (character?.traitConditions && Object.keys(character.traitConditions).length > 0 && character?.race && character?.subrace) {
+  const snapshot = buildCharacterResourceSnapshot(character, resolveAmbientTraitContext(character, traitContext));
+  if (Number.isFinite(snapshot?.derivedStats?.moveSpeed)) {
+   return snapshot.derivedStats.moveSpeed;
+  }
+ }
+ if (Number.isFinite(character?.derivedStats?.moveSpeed)) return character.derivedStats.moveSpeed;
+ if (Number.isFinite(localDerivedMoveSpeed)) return localDerivedMoveSpeed;
+ const snapshotSpeed = character?.movementSpeed;
+ if (Number.isFinite(snapshotSpeed)) return snapshotSpeed;
+ if ((character?.race && character?.subrace) || (character?.equipment && Object.keys(character.equipment).length > 0)) {
+  const snapshot = buildCharacterResourceSnapshot(character, resolveAmbientTraitContext(character, traitContext));
+  if (Number.isFinite(snapshot?.derivedStats?.moveSpeed)) {
+   return snapshot.derivedStats.moveSpeed;
+  }
+ }
+ const tokenStatSpeed = token?.stats?.speed;
+ if (Number.isFinite(tokenStatSpeed)) return tokenStatSpeed;
+ return 30;
+}
+
+/** Resolve initiative modifier and roll mode (`normal` / `disadvantage` / `advantage`) for a character token. */
+export function resolveCharacterCombatInitiative(token, options = {}) {
+ const { localCharacter, traitContext } = options;
+ const character = token?.character;
+ const agility = character?.stats?.agility ?? localCharacter?.stats?.agility ?? 10;
+ const baseAgilMod = Math.floor((agility - 10) / 2);
+
+ const sameLocalIdentity = Boolean(
+  localCharacter?.race && localCharacter?.subrace &&
+  (!character?.id || !localCharacter?.currentCharacterId || character.id === localCharacter.currentCharacterId) &&
+  (!character?.subrace || character.subrace === localCharacter.subrace) &&
+  (!character?.name || !localCharacter?.name || character.name === localCharacter.name)
+ );
+ const sourceChar = sameLocalIdentity
+  ? localCharacter
+  : (character?.race && character?.subrace ? character : (localCharacter?.race && localCharacter?.subrace ? localCharacter : null));
+
+ if (sourceChar) {
+  const resolvedCtx = resolveAmbientTraitContext(sourceChar, traitContext || null);
+  const snapshot = buildCharacterResourceSnapshot(sourceChar, resolvedCtx);
+  const computed = snapshot?.derivedStats;
+  const initiativeMod = Number.isFinite(computed?.initiative) ? computed.initiative : baseAgilMod;
+  return {
+   initiativeMod,
+   rollMode: computed?.initiativeRollMode || 'normal',
+   sources: computed?.rollModifiers?.initiative?.sources || []
+  };
+ }
+
+ const rollMode = character?.derivedStats?.initiativeRollMode ?? localCharacter?.derivedStats?.initiativeRollMode ?? 'normal';
+ if (Number.isFinite(character?.derivedStats?.initiative)) {
+  return { initiativeMod: character.derivedStats.initiative, rollMode, sources: [] };
+ }
+ if (Number.isFinite(localCharacter?.derivedStats?.initiative)) {
+  return { initiativeMod: localCharacter.derivedStats.initiative, rollMode, sources: [] };
+ }
+ if (Number.isFinite(character?.stats?.initiativeMod)) {
+  return { initiativeMod: character.stats.initiativeMod, rollMode, sources: [] };
+ }
+ if (Number.isFinite(localCharacter?.stats?.initiativeMod)) {
+  return { initiativeMod: localCharacter.stats.initiativeMod, rollMode, sources: [] };
+ }
+ return { initiativeMod: baseAgilMod, rollMode, sources: [] };
+}
+
 /** Base walking speed the creature Inspect view and combat movement use for this token (library first). */
 export function movementBaseSpeed(token, creatures = []) {
  const library = Array.isArray(creatures) ? creatures.find(creature => creature?.id === token?.creatureId) : null;
- return library?.stats?.speed || token?.creature?.stats?.speed || token?.stats?.speed || 30;
+ if (Number.isFinite(library?.stats?.speed)) return library.stats.speed;
+ if (Number.isFinite(token?.creature?.stats?.speed)) return token.creature.stats.speed;
+ if (token?.character) return resolveCharacterTokenSpeed(token);
+ if (Number.isFinite(token?.stats?.speed)) return token.stats.speed;
+ return 30;
 }
 
 /** One readable line: "Base 35 ft · Mired −10 ft · Tailwind +15 ft = 40 ft". */

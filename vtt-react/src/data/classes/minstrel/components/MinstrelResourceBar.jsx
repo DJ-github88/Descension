@@ -11,6 +11,8 @@ import { cadenceToSpell } from '../cadenceToSpell';
 import { ALL_CLASS_SPELLS } from '../../../classSpellGenerator';
 import { MINSTREL_MAX_PER_PITCH, normalizeNoteBank, getBankSpellResourcePlan } from '../../../classResourceBanks';
 import { INK, MUTED, PAGE, PAPER, RULE, ETCH, BRASS, GOOD, inked, washed } from '../../../../components/hud/calmBarPalette';
+import { routeSpellCast, isP9Routed } from '../../../../services/spellConsequenceService';
+import { getSpellDisplayName } from '../../../../utils/spellDisplayNames';
 
 /**
  * MinstrelResourceBar, the "Musical Notes & Cadences" resource system.
@@ -116,7 +118,7 @@ const MinstrelResourceBar = ({
             .filter(spell => known.has(spell.id))
             .map(spell => ({ spell, combo: spell.musicalCombo || spell.specialMechanics?.musicalCombo }))
             .filter(({ combo }) => combo?.type === 'builder' && Array.isArray(combo.generates) && combo.generates.length)
-            .map(({ spell, combo }) => ({ id: spell.id, name: spell.name, level: spell.level || 1, generates: combo.generates }))
+            .map(({ spell, combo }) => ({ id: spell.id, name: spell.name, level: spell.level || 1, generates: combo.generates, _spell: spell }))
             .sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
     }, [learnedMode, knownSpellIds]);
 
@@ -294,9 +296,13 @@ const MinstrelResourceBar = ({
      */
     const resolveCadence = (entry) => {
         if (!canEdit) return;
+        if (!showcase && entry?._spell && routeSpellCast(entry._spell, { producer: 'minstrel' })) {
+            setShowPanel(false);
+            return;
+        }
         const plan = getBankSpellResourcePlan({ _cadenceNotes: entry.notes }, { type: 'musicalNotes', notes: localNotes }, 'Minstrel');
         if (!plan.affordable) return;
-        commitNotes(plan.nextResource.notes, { name: `${entry.name} cadence`, amount: plan.costs.length, isPositive: false });
+        commitNotes(plan.nextResource.notes, { name: `${getSpellDisplayName(entry)} cadence`, amount: plan.costs.length, isPositive: false });
     };
 
     // ===== Outside-click handling =====
@@ -541,9 +547,9 @@ const MinstrelResourceBar = ({
                                 className={`minstrel-cad-chip ${ready ? 'ready' : ''}`}
                                 disabled={!ready || !canEdit}
                                 onClick={(e) => { e.stopPropagation(); resolveCadence(entry); }}
-                                title={`${entry.name}\n${entry.sequence}\nCost: ${costStr}\n${ready ? '✓ Ready, click to resolve' : '✗ Not enough notes'}`}
+                                title={`${getSpellDisplayName(entry)}\n${entry.sequence}\nCost: ${costStr}\n${ready ? '✓ Ready, click to resolve' : '✗ Not enough notes'}`}
                             >
-                                <span className="minstrel-cad-chip-name">{entry.name}</span>
+                                <span className="minstrel-cad-chip-name">{getSpellDisplayName(entry)}</span>
                                 <span className="minstrel-cad-chip-seq">{entry.sequence}</span>
                                 <span className="minstrel-cad-chip-cost">{costStr}</span>
                             </button>
@@ -1093,7 +1099,7 @@ const MinstrelResourceBar = ({
                                     onMouseLeave={handleCadHoverLeave}
                                 >
                                     <div className="cm-cadence-main">
-                                        <span className="cm-cadence-name">{entry.name}</span>
+                                        <span className="cm-cadence-name">{getSpellDisplayName(entry)}</span>
                                         {effect && <span className="cm-cadence-effect">{effect}</span>}
                                         <span className="cm-cadence-needs">
                                             {Object.entries(entry.notes).map(([numeral, reqCount]) => {
@@ -1113,7 +1119,7 @@ const MinstrelResourceBar = ({
                                             className="cm-cadence-resolve"
                                             disabled={!ready || !canEdit}
                                             onClick={(e) => { e.stopPropagation(); resolveCadence(entry); }}
-                                            title={ready ? `Resolve ${entry.name}` : `Missing ${missing.join(', ')}`}
+                                            title={ready ? `Resolve ${getSpellDisplayName(entry)}` : `Missing ${missing.join(', ')}`}
                                         >
                                             Resolve
                                         </button>
@@ -1127,12 +1133,12 @@ const MinstrelResourceBar = ({
                                                 useChatStore.getState().addCombatNotification?.({
                                                     type: 'system',
                                                     sender: 'Action Bar',
-                                                    content: `Added ${entry.name} to Action Bar.`,
+                                                    content: `Added ${getSpellDisplayName(entry)} to Action Bar.`,
                                                     timestamp: new Date().toISOString()
                                                 });
                                             }}
                                             title="Add to Action Bar"
-                                            aria-label={`Add ${entry.name} to the action bar`}
+                                            aria-label={`Add ${getSpellDisplayName(entry)} to the action bar`}
                                         >
                                             To bar
                                         </button>
@@ -1152,17 +1158,35 @@ const MinstrelResourceBar = ({
                                 <p className="cm-line is-quiet">Builder songs you learn appear here with the notes they bank.</p>
                             ) : (
                                 <ul className="cm-spells">
-                                    {knownSongs.map((song) => (
-                                        <li key={song.id} className="cm-spell is-builder cm-song" title={`${song.name} banks ${song.generates.map(g => `${g.count} ${g.note}`).join(' and ')}`}>
-                                            <span className="cm-spell-name">{song.name}</span>
-                                            <span className="cm-song-notes">
-                                                {song.generates.map((g) => {
-                                                    const note = notes.find(n => n.numeral === g.note);
-                                                    return <span key={g.note} className="cm-need is-met" style={note ? { '--note-color': note.color } : undefined}>{g.note}{g.count > 1 && <small>×{g.count}</small>}</span>;
-                                                })}
-                                            </span>
-                                        </li>
-                                    ))}
+                                    {knownSongs.map((song) => {
+                                        const canCastP9 = !showcase && canEdit && song._spell && isP9Routed(song._spell);
+                                        return (
+                                            <li key={song.id} className="cm-spell is-builder cm-song" title={`${getSpellDisplayName(song)} banks ${song.generates.map(g => `${g.count} ${g.note}`).join(' and ')}`}>
+                                                <span className="cm-spell-name">{getSpellDisplayName(song)}</span>
+                                                <span className="cm-song-notes">
+                                                    {song.generates.map((g) => {
+                                                        const note = notes.find(n => n.numeral === g.note);
+                                                        return <span key={g.note} className="cm-need is-met" style={note ? { '--note-color': note.color } : undefined}>{g.note}{g.count > 1 && <small>×{g.count}</small>}</span>;
+                                                    })}
+                                                </span>
+                                                {canCastP9 && (
+                                                    <button
+                                                        type="button"
+                                                        className="cm-cadence-resolve"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            if (routeSpellCast(song._spell, { producer: 'minstrel' })) {
+                                                                setShowPanel(false);
+                                                            }
+                                                        }}
+                                                        title={`Cast ${getSpellDisplayName(song)}`}
+                                                    >
+                                                        Cast
+                                                    </button>
+                                                )}
+                                            </li>
+                                        );
+                                    })}
                                 </ul>
                             )}
                         </>

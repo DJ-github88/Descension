@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import CleanStatusEffectConfigPopup from './CleanStatusEffectConfigPopup';
 import DiceFormulaExamples from '../../components/tooltips/DiceFormulaExamples';
@@ -124,6 +124,7 @@ const DebuffEffects = ({ state, dispatch, actionCreators, getDefaultFormula }) =
   const [statusEffectPreview, setStatusEffectPreview] = useState(null);
   const [dotFormulaExamples, setDotFormulaExamples] = useState([]);
   const [debuffConfig, setDebuffConfig] = useState(state.debuffConfig || {});
+  const lastSyncedDebuffRef = useRef(JSON.stringify(state.debuffConfig || {}));
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const [tooltipContent, setTooltipContent] = useState(null);
   const [showTooltip, setShowTooltip] = useState(false);
@@ -134,7 +135,9 @@ const DebuffEffects = ({ state, dispatch, actionCreators, getDefaultFormula }) =
   const [selectedStatusEffect, setSelectedStatusEffect] = useState(null);
 
   // Default debuff configuration
+  const EXPLICIT_PRISM_TIMINGS = ['gm_manual', 'target_turn_start', 'target_turn_end'];
   const defaultConfig = {
+    label: '',
     duration: 1, // Legacy field
     durationValue: 1,
     durationType: 'rounds',
@@ -151,10 +154,20 @@ const DebuffEffects = ({ state, dispatch, actionCreators, getDefaultFormula }) =
     isProgressive: false,
     progressiveStages: [],
     // Saving throw configuration
+    hasSavingThrow: false,
     difficultyClass: 15,
     savingThrow: 'constitution',
     saveOutcome: 'negates'
   };
+
+  useEffect(() => {
+    const incoming = state.debuffConfig || {};
+    const serialized = JSON.stringify(incoming);
+    if (serialized !== lastSyncedDebuffRef.current) {
+      lastSyncedDebuffRef.current = serialized;
+      setDebuffConfig(incoming);
+    }
+  }, [state.debuffConfig]);
 
   useEffect(() => {
     // Initialize default debuff configuration if not already set
@@ -164,7 +177,11 @@ const DebuffEffects = ({ state, dispatch, actionCreators, getDefaultFormula }) =
     }
 
     // Only sync with global state if debuffConfig is valid
+    lastSyncedDebuffRef.current = JSON.stringify(debuffConfig);
     dispatch(actionCreators.updateDebuffConfig(debuffConfig));
+    if (EXPLICIT_PRISM_TIMINGS.includes(debuffConfig.durationType)) {
+      dispatch(actionCreators.updateDurationConfig({ durationType: 'instant', durationValue: 0, durationUnit: 'instant' }));
+    }
   }, [debuffConfig, dispatch]);
 
   // Initialize duration fields if not set
@@ -189,14 +206,30 @@ const DebuffEffects = ({ state, dispatch, actionCreators, getDefaultFormula }) =
 
   // Update debuff configuration state (global settings)
   const updateDebuffConfig = (key, value) => {
-    const newConfig = {
-      ...debuffConfig,
-      [key]: value
-    };
-    setDebuffConfig(newConfig);
-
-    // Always dispatch to global state for preview updates
-    dispatch(actionCreators.updateDebuffConfig(newConfig));
+    setDebuffConfig(prev => {
+      const next = {
+        ...prev,
+        [key]: value
+      };
+      if (key === 'durationType') {
+        if (EXPLICIT_PRISM_TIMINGS.includes(value) || value === 'turns' || value === 'rounds') {
+          next.durationUnit = value;
+          if ((value === 'target_turn_start' || value === 'target_turn_end') &&
+              (!Number.isInteger(next.durationValue) || next.durationValue < 1 || next.durationValue > 10)) {
+            next.durationValue = 1;
+            next.duration = 1;
+          }
+        } else if (value === 'time') {
+          next.durationUnit = next.durationUnit || 'minutes';
+        } else if (value === 'permanent') {
+          next.durationUnit = 'permanent';
+        }
+      }
+      if (key === 'durationValue') {
+        next.duration = value;
+      }
+      return next;
+    });
 
     // Log save-related field changes for debugging
     if (key === 'savingThrow' || key === 'difficultyClass' || key === 'saveOutcome') {
@@ -208,12 +241,14 @@ const DebuffEffects = ({ state, dispatch, actionCreators, getDefaultFormula }) =
   // Add a stat penalty
   const addStatPenalty = (stat) => {
     const existingPenalties = [...(debuffConfig.statPenalties || [])];
+    const defaultMag = stat.id === 'movement_speed' ? -10 : -Math.abs(debuffConfig.magnitude || 2);
+    const defaultMagType = stat.id === 'movement_speed' ? 'flat' : (debuffConfig.magnitudeType || 'flat');
 
     // Add the new penalty with its own magnitude and magnitudeType
     existingPenalties.push({
       ...stat,
-      magnitude: debuffConfig.magnitude || 2,
-      magnitudeType: debuffConfig.magnitudeType || 'flat'
+      magnitude: defaultMag,
+      magnitudeType: defaultMagType
     });
 
     setDebuffConfig(prev => ({
@@ -1094,8 +1129,43 @@ const DebuffEffects = ({ state, dispatch, actionCreators, getDefaultFormula }) =
           <h4 className="pf-config-title">Duration</h4>
 
           <div className="pf-config-option">
+            <label htmlFor="debuff-effect-label-input">Effect Label (Combat Tracker &amp; Room Approval)</label>
+            <input
+              id="debuff-effect-label-input"
+              aria-label="Debuff effect label"
+              type="text"
+              maxLength={60}
+              value={debuffConfig.label || ''}
+              placeholder="e.g., Rimebind Chill or Leadfoot Hex"
+              onChange={(e) => updateDebuffConfig('label', e.target.value)}
+              className="pf-input"
+            />
+          </div>
+
+          <div className="pf-config-option">
             <label>Duration Type</label>
             <div className="pf-button-group">
+              <button
+                type="button"
+                className={`pf-button ${debuffConfig.durationType === 'gm_manual' ? 'pf-button-selected' : ''}`}
+                onClick={() => updateDebuffConfig('durationType', 'gm_manual')}
+              >
+                <span>GM Removes (Manual)</span>
+              </button>
+              <button
+                type="button"
+                className={`pf-button ${debuffConfig.durationType === 'target_turn_start' ? 'pf-button-selected' : ''}`}
+                onClick={() => updateDebuffConfig('durationType', 'target_turn_start')}
+              >
+                <span>Target Turn Start</span>
+              </button>
+              <button
+                type="button"
+                className={`pf-button ${debuffConfig.durationType === 'target_turn_end' ? 'pf-button-selected' : ''}`}
+                onClick={() => updateDebuffConfig('durationType', 'target_turn_end')}
+              >
+                <span>Target Turn End</span>
+              </button>
               <button
                 className={`pf-button ${debuffConfig.durationType === 'turns' ? 'pf-button-selected' : ''}`}
                 onClick={() => updateDebuffConfig('durationType', 'turns')}
@@ -1127,7 +1197,35 @@ const DebuffEffects = ({ state, dispatch, actionCreators, getDefaultFormula }) =
                 <span>Permanent</span>
               </button>
             </div>
+            <div className="pf-prism-timing-note" style={{ fontSize: '0.85em', marginTop: '6px', opacity: 0.9 }}>
+              Prism Combat Execution: Choose <strong>GM Removes (Manual)</strong>, <strong>Target Turn Start</strong>, or <strong>Target Turn End</strong> (1-10 target turns) with one supported flat stat penalty and an Effect Label. Legacy Rounds/Turns/Time/Rest/Permanent stay GM-manual.
+            </div>
           </div>
+
+          {(debuffConfig.durationType === 'target_turn_start' || debuffConfig.durationType === 'target_turn_end') && (
+            <div className="pf-config-option">
+              <label htmlFor="debuff-target-turn-count">Target Turn Count (1-10)</label>
+              <input
+                id="debuff-target-turn-count"
+                aria-label="Debuff target turn count"
+                type="number"
+                min="1"
+                max="10"
+                value={debuffConfig.durationValue || 1}
+                placeholder="1"
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value, 10);
+                  const value = Number.isInteger(parsed) ? Math.max(1, Math.min(10, parsed)) : 1;
+                  setDebuffConfig(prev => ({
+                    ...prev,
+                    durationValue: value,
+                    duration: value
+                  }));
+                }}
+                className="pf-input"
+              />
+            </div>
+          )}
 
           {(debuffConfig.durationType === 'turns' || debuffConfig.durationType === 'rounds') && (
             <div className="pf-config-option">
@@ -1237,57 +1335,109 @@ const DebuffEffects = ({ state, dispatch, actionCreators, getDefaultFormula }) =
           <h4 className="pf-section-header">Saving Throw</h4>
 
           <div className="pf-config-option">
-            <label>Difficulty Class (DC)</label>
-            <input
-              type="number"
-              value={debuffConfig.difficultyClass || 15}
-              min="1"
-              max="30"
-              onChange={(e) => updateDebuffConfig('difficultyClass', parseInt(e.target.value))}
-            />
+            <button
+              type="button"
+              aria-label="Enable debuff saving throw"
+              aria-pressed={debuffConfig.hasSavingThrow === true}
+              className={`pf-toggle-button ${debuffConfig.hasSavingThrow === true ? 'pf-toggle-active' : ''}`}
+              onClick={() => {
+                setDebuffConfig(prev => {
+                  const nextEnabled = !(prev.hasSavingThrow === true);
+                  if (!nextEnabled) {
+                    return { ...prev, hasSavingThrow: false };
+                  }
+                  const dc = prev.difficultyClass;
+                  return {
+                    ...prev,
+                    hasSavingThrow: true,
+                    difficultyClass: Number.isInteger(dc) && dc >= 1 && dc <= 30 ? dc : 15,
+                    savingThrow: prev.savingThrow || 'constitution',
+                    saveOutcome: prev.saveOutcome || 'negates'
+                  };
+                });
+              }}
+            >
+              <div className="pf-toggle-icon">
+                {debuffConfig.hasSavingThrow === true ? '✓' : ''}
+              </div>
+              <span>
+                {debuffConfig.hasSavingThrow === true
+                  ? (debuffConfig.saveOutcome === 'halves_effects'
+                    ? 'Saving Throw Enabled (Halves Debuff — Manual)'
+                    : 'Saving Throw Enabled (Negates Debuff)')
+                  : 'Enable Saving Throw'}
+              </span>
+            </button>
           </div>
 
-          <div className="pf-config-option">
-            <label>Save Type</label>
-            <div className="pf-stat-grid">
-              {SAVE_TYPES.map(type => (
-                <button
-                  key={type.id}
-                  className={`pf-stat-button ${debuffConfig.savingThrow === type.id ? 'pf-stat-selected' : ''}`}
-                  onClick={() => updateDebuffConfig('savingThrow', type.id)}
-                  onMouseEnter={(e) => handleSaveTypeTooltipEnter(type, e)}
-                  onMouseLeave={handleMouseLeave}
-                  onMouseMove={handleMouseMove}
-                >
-                  <div className="pf-stat-icon">
-                    <img
-                      src={getIconUrl(type.icon)}
-                      alt={type.name}
-                    />
-                  </div>
-                  <span className="pf-stat-name">{type.name}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+          {debuffConfig.hasSavingThrow === true && (
+            <>
+              <div className="pf-config-option">
+                <label htmlFor="debuff-save-dc-input">Difficulty Class (DC)</label>
+                <input
+                  id="debuff-save-dc-input"
+                  aria-label="Debuff saving throw DC"
+                  type="number"
+                  value={debuffConfig.difficultyClass ?? ''}
+                  min="1"
+                  max="30"
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === '') {
+                      updateDebuffConfig('difficultyClass', '');
+                      return;
+                    }
+                    const parsed = parseInt(raw, 10);
+                    if (Number.isInteger(parsed)) {
+                      updateDebuffConfig('difficultyClass', parsed);
+                    }
+                  }}
+                />
+              </div>
 
-          <div className="pf-config-option">
-            <label>Save Outcome</label>
-            <div className="pf-button-group">
-              <button
-                className={`pf-button ${debuffConfig.saveOutcome === 'negates' ? 'pf-button-selected' : ''}`}
-                onClick={() => updateDebuffConfig('saveOutcome', 'negates')}
-              >
-                Negate
-              </button>
-              <button
-                className={`pf-button ${debuffConfig.saveOutcome === 'halves_effects' ? 'pf-button-selected' : ''}`}
-                onClick={() => updateDebuffConfig('saveOutcome', 'halves_effects')}
-              >
-                Halves
-              </button>
-            </div>
-          </div>
+              <div className="pf-config-option">
+                <label>Save Type</label>
+                <div className="pf-stat-grid">
+                  {SAVE_TYPES.map(type => (
+                    <button
+                      key={type.id}
+                      className={`pf-stat-button ${debuffConfig.savingThrow === type.id ? 'pf-stat-selected' : ''}`}
+                      onClick={() => updateDebuffConfig('savingThrow', type.id)}
+                      onMouseEnter={(e) => handleSaveTypeTooltipEnter(type, e)}
+                      onMouseLeave={handleMouseLeave}
+                      onMouseMove={handleMouseMove}
+                    >
+                      <div className="pf-stat-icon">
+                        <img
+                          src={getIconUrl(type.icon)}
+                          alt={type.name}
+                        />
+                      </div>
+                      <span className="pf-stat-name">{type.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pf-config-option">
+                <label>Save Outcome</label>
+                <div className="pf-button-group">
+                  <button
+                    className={`pf-button ${debuffConfig.saveOutcome === 'negates' ? 'pf-button-selected' : ''}`}
+                    onClick={() => updateDebuffConfig('saveOutcome', 'negates')}
+                  >
+                    Negate
+                  </button>
+                  <button
+                    className={`pf-button ${debuffConfig.saveOutcome === 'halves_effects' ? 'pf-button-selected' : ''}`}
+                    onClick={() => updateDebuffConfig('saveOutcome', 'halves_effects')}
+                  >
+                    Halves
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Progressive debuff configuration */}

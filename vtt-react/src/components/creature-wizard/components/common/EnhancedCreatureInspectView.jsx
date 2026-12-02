@@ -38,6 +38,11 @@ import '../../../../styles/skills.css';
 import '../../../../styles/character-sheet.css';
 import './EnhancedCreatureInspectView.css';
 import { CreatureAbilityDetails } from './CreatureAuthoredAbility';
+import useCreatureAbilityQuickUse from '../../../grid/CreatureAbilityQuickUse';
+import { mapCreatureAbility } from '../../../grid/CreatureAbilityFanOut';
+import { refOf } from '../../../../services/actorConsequenceService';
+import { openCreatureAbility } from '../../../../services/spellConsequenceService';
+import useGameStore from '../../../../store/gameStore';
 
 // Helper function to calculate ability modifier
 const calculateModifier = (value) => {
@@ -331,7 +336,7 @@ const formatAbilityType = (type) => {
 
 
 
-const EnhancedCreatureInspectView = ({ creature: initialCreature, token, isOpen, onClose }) => {
+const EnhancedCreatureInspectView = ({ creature: initialCreature, token, isOpen, onClose, onUseAbility = null, onOpenAuthoredAbility = null }) => {
   const [activeSection, setActiveSection] = useState(initialCreature?._summonMeta?.sourceType === 'summon' ? 'summon' : 'statistics');
   const [openDropdown, setOpenDropdown] = useState(null);
   const [dropdownPos, setDropdownPos] = useState(null);
@@ -357,6 +362,12 @@ const EnhancedCreatureInspectView = ({ creature: initialCreature, token, isOpen,
   // Store hooks for loot drop functionality
   const { addItemToGrid } = useGridItemStore();
   const { tokens } = useCreatureStore();
+  const isGMMode = useGameStore(s => s?.isGMMode);
+  const liveToken = useCreatureStore(s => (token ? ((s?.creatureTokens || s?.tokens || []).find(t => t.id === token.id && (!token.mapId || t.mapId === token.mapId)) || null) : null));
+  const activeToken = liveToken || token || null;
+  const tokenRef = activeToken ? refOf(activeToken) : null;
+  const [authoredBusy, setAuthoredBusy] = useState(false);
+  const [authoredStatus, setAuthoredStatus] = useState('');
   const itemStore = useItemStore(state => ({ items: state.items }));
   let gridSystem = null;
   try {
@@ -382,6 +393,14 @@ const EnhancedCreatureInspectView = ({ creature: initialCreature, token, isOpen,
     
     return processed;
   }, [initialCreature, itemStore.items]);
+
+  const quickUse = useCreatureAbilityQuickUse({
+    tokenId: activeToken?.id,
+    creature,
+    token: activeToken,
+    overlayZIndex: 25000,
+    showAcceptedToast: false
+  });
 
   // Get all skills grouped by category (static, doesn't depend on creature)
   const skillsByCategory = useMemo(() => {
@@ -2084,6 +2103,34 @@ const EnhancedCreatureInspectView = ({ creature: initialCreature, token, isOpen,
             <div className="selected-ability-meta">
               <span className="selected-ability-label">Ability:</span>
               <span className="selected-ability-name">{currentPower.name}</span>
+              {activeToken && (onUseAbility || isGMMode) && (
+                <button
+                  type="button"
+                  className="inspect-ability-use-btn"
+                  style={{
+                    marginLeft: '8px',
+                    padding: '3px 10px',
+                    fontFamily: "'Cinzel', Georgia, serif",
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    background: '#365333',
+                    color: '#faf6ee',
+                    border: '1px solid #233821',
+                    borderRadius: '4px',
+                    cursor: 'pointer'
+                  }}
+                  title={`Use ${currentPower.name}`}
+                  onClick={() => {
+                    if (onUseAbility) {
+                      onUseAbility(currentPower);
+                    } else {
+                      quickUse.open(mapCreatureAbility(currentPower, currentIndex), null, currentPower);
+                    }
+                  }}
+                >
+                  Use
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -2656,8 +2703,10 @@ const EnhancedCreatureInspectView = ({ creature: initialCreature, token, isOpen,
 
   // Use createPortal to render at document body level
   // This ensures the window is not constrained within parent containers
-  return createPortal(
-    <MythrillWindow
+  return (
+    <>
+      {createPortal(
+        <MythrillWindow
       isOpen={true} // Always true since we're already checking isOpen above
       onClose={handleClose}
       title={creature?.name || 'Creature Sheet'}
@@ -2920,7 +2969,57 @@ const EnhancedCreatureInspectView = ({ creature: initialCreature, token, isOpen,
             )}
 
             <div className="creature-section-content">
-              {activeSection === 'abilities' && <CreatureAbilityDetails association={token ? token.authoredAbility : creature.authoredAbility} token={token} saved />}
+              {activeSection === 'abilities' && (() => {
+                const authoredAssoc = token ? ('authoredAbility' in token ? token.authoredAbility : creature.authoredAbility) : creature.authoredAbility;
+                const canOpenAuthored = Boolean(activeToken && (onOpenAuthoredAbility || (authoredAssoc && isGMMode && tokenRef)));
+                return (
+                  <>
+                    <CreatureAbilityDetails association={authoredAssoc} token={token} saved />
+                    {canOpenAuthored && (
+                      <div className="inspect-authored-ability-actions" style={{ margin: '8px 0 12px' }}>
+                        <button
+                          type="button"
+                          className="inspect-ability-use-btn authored"
+                          disabled={authoredBusy}
+                          style={{
+                            padding: '6px 12px',
+                            fontFamily: "'Cinzel', Georgia, serif",
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            background: '#5e2e23',
+                            color: '#faf6ee',
+                            border: '1px solid #3f1d15',
+                            borderRadius: '4px',
+                            cursor: 'pointer'
+                          }}
+                          onClick={async () => {
+                            if (onOpenAuthoredAbility) {
+                              onOpenAuthoredAbility(authoredAssoc, tokenRef);
+                              return;
+                            }
+                            if (!tokenRef) return;
+                            setAuthoredBusy(true);
+                            setAuthoredStatus('');
+                            try {
+                              const res = await openCreatureAbility(tokenRef);
+                              if (res?.success === false) {
+                                setAuthoredStatus(res.error || res.code || 'Unable to open authored ability.');
+                              }
+                            } catch (err) {
+                              setAuthoredStatus(err.message);
+                            } finally {
+                              setAuthoredBusy(false);
+                            }
+                          }}
+                        >
+                          Use Authored Ability
+                        </button>
+                        {authoredStatus && <p role="status" style={{ margin: '4px 0 0', fontSize: '12px' }}>{authoredStatus}</p>}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {renderContent()}
             </div>
           </div>
@@ -2946,8 +3045,11 @@ const EnhancedCreatureInspectView = ({ creature: initialCreature, token, isOpen,
           </TooltipPortal>
         )}
       </div>
-    </MythrillWindow>,
-    document.body
+        </MythrillWindow>,
+        document.body
+      )}
+      {!onUseAbility && quickUse.dialog}
+    </>
   );
 };
 

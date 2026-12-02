@@ -2,6 +2,7 @@ import { getStore } from './storeRegistry';
 import { create } from 'zustand';
 import { handleRest } from "../components/spellcrafting-wizard/core/mechanics/cooldownSystem";
 import { getManagedResourceId, normalizeManagedClassResource } from '../data/classResourceContracts';
+import { buildRestPreview, normalizeRestType } from '../services/restPreview';
 import { saveCooldowns, loadCooldowns, clearCooldowns } from '../persistence/combatScopedStorage';
 
 const initialState = {
@@ -98,6 +99,7 @@ const initialState = {
     restOverlayOpen: false,
     restOverlayType: null, // 'short', 'long', or 'travel'
     restOverlayText: null, // custom text for travel broadcasts
+    restOverlayPreview: [], // A19/A34 resource transitions shown in the confirmation
 
     // Multi-player current user identification
     currentPlayer: null, // Stores current user's player object in multiplayer
@@ -395,12 +397,26 @@ const useGameStore = create((set, get) => ({
 
     // Short Rest - Recover some resources based on Spirit
     takeShortRest: () => {
-        // Show rest overlay
-        set({ restOverlayOpen: true, restOverlayType: 'short' });
-
         // Import stores dynamically to avoid circular dependencies
         const usePartyStore = getStore('partyStore');
         const useCharacterStore = getStore('characterStore');
+
+        // Build the read-only preview before settlement mutates the resource.
+        let restPreview = [];
+        try {
+            const previewCharacter = useCharacterStore.getState();
+            restPreview = buildRestPreview({
+                className: previewCharacter.class,
+                classResource: previewCharacter.classResource,
+                restType: 'short'
+            });
+        } catch (e) {
+            console.warn('Could not build short rest resource preview:', e);
+        }
+
+        // Show rest overlay with the shared-rule preview
+        set({ restOverlayOpen: true, restOverlayType: 'short', restOverlayPreview: restPreview });
+
         // Get party members
         const partyStore = usePartyStore.getState();
         const partyMembers = partyStore.partyMembers || [];
@@ -531,6 +547,45 @@ const useGameStore = create((set, get) => ({
             const managedId = getManagedResourceId(savedResource, charStore.class);
             const cr = managedId === 'kineticFluxBodyToll' ? normalizeManagedClassResource(savedResource, charStore.class) : savedResource;
             const shortRestZero = ['bloodHeat', 'mayhemGauge', 'radiantFervor', 'ancestralResonance', 'madnessPoints', 'virulenceCultivation', 'vengeance-points'];
+            const shortRestExcluded = new Set([
+                'quarryMarksCompanion',
+                'arcaneEnergyPoints',
+                'authority',
+                'devotionGauge',
+                'fortunePoints',
+                'gambler-hand',
+                'gambler-wager',
+                'fate-links',
+                'dead-muster',
+                'lich-anchor',
+                'doom-calamities',
+                'oracle-forecasts',
+                'druid-body',
+                'hunter-evidence',
+                'hunterFlow',
+                'chaos-weaver-tiles',
+                'chaos-weaver-mayhem',
+                'mayhem-modifiers',
+                'elementalSpheres',
+                'musicalNotes',
+                'witch-doctor-juju',
+                'juju',
+                'bog_tallow',
+                'witch-doctor-tallow',
+                'inscriptor-slots',
+                'inscription-slots',
+                'runic_resonance',
+                'inscriptor-resonance',
+                'totemist-vessels',
+                'totem-vessels',
+                'totemic_attunement',
+                'totemist-attunement'
+            ]);
+            const isExcludedShortRestResource = !managedId ||
+                shortRestExcluded.has(managedId) ||
+                shortRestExcluded.has(cr?.type) ||
+                cr?.initialized === false ||
+                cr?.state !== undefined;
             if (cr && managedId === 'infernoVeil') {
                 // Rest cools the Veil; the shared update retains any Debt Call.
                 charStore.updateClassResource('current', 0, true, true);
@@ -554,7 +609,7 @@ const useGameStore = create((set, get) => ({
                 charStore.updateClassResource('currentLunarPhase', cr.currentLunarPhase ?? cr.phase ?? cr.current, true, true);
             } else if (cr && ['timeShardsStrain', 'revenant-toll'].includes(managedId)) {
                 // Shards persist between combats; the finite anchor is not a rest-healing pool.
-            } else if (cr && !['quarryMarksCompanion', 'arcaneEnergyPoints', 'authority'].includes(managedId) && typeof cr.current === 'number' && typeof cr.max === 'number' && cr.max > 0) {
+            } else if (cr && !isExcludedShortRestResource && typeof cr.current === 'number' && typeof cr.max === 'number' && cr.max > 0) {
                 // Pack Marks, captured AEP and occult-contact Authority are not generic rest-recovery currencies.
                 const stats = charStore.stats || {};
                 const spirit = stats.spirit || 10;
@@ -575,12 +630,25 @@ const useGameStore = create((set, get) => ({
 
     // Long Rest - Fully recover all resources
     takeLongRest: () => {
-        // Show rest overlay
-        set({ restOverlayOpen: true, restOverlayType: 'long' });
-
         // Import stores dynamically to avoid circular dependencies
         const usePartyStore = getStore('partyStore');
         const useCharacterStore = getStore('characterStore');
+
+        // Build the read-only preview before resetClassResource mutates the resource.
+        let restPreview = [];
+        try {
+            const previewCharacter = useCharacterStore.getState();
+            restPreview = buildRestPreview({
+                className: previewCharacter.class,
+                classResource: previewCharacter.classResource,
+                restType: 'long'
+            });
+        } catch (e) {
+            console.warn('Could not build long rest resource preview:', e);
+        }
+
+        // Show rest overlay with the shared-rule preview
+        set({ restOverlayOpen: true, restOverlayType: 'long', restOverlayPreview: restPreview });
 
         // Get party members
         const partyStore = usePartyStore.getState();
@@ -680,11 +748,30 @@ const useGameStore = create((set, get) => ({
 
     // Rest overlay management
     showRestOverlay: (restType, customText = null) => {
-        set({ restOverlayOpen: true, restOverlayType: restType, restOverlayText: customText });
+        const normalizedRest = normalizeRestType(restType);
+        let restPreview = [];
+        if (normalizedRest) {
+            try {
+                const previewCharacter = getStore('characterStore').getState();
+                restPreview = buildRestPreview({
+                    className: previewCharacter.class,
+                    classResource: previewCharacter.classResource,
+                    restType: normalizedRest
+                });
+            } catch (e) {
+                console.warn('Could not build rest resource preview:', e);
+            }
+        }
+        set({
+            restOverlayOpen: true,
+            restOverlayType: normalizedRest || restType,
+            restOverlayText: customText,
+            restOverlayPreview: restPreview
+        });
     },
 
     hideRestOverlay: () => {
-        set({ restOverlayOpen: false, restOverlayType: null, restOverlayText: null });
+        set({ restOverlayOpen: false, restOverlayType: null, restOverlayText: null, restOverlayPreview: [] });
     },
 
     // GM/Player mode toggle

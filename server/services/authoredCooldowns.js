@@ -22,7 +22,7 @@ function check(room, approval, definition) {
   return { combatId: clock.id, startSequence: clock.sequence, dueSequence, occurrences, period };
 }
 function start(room, next, approval, commandId) {
-  const definition = require('./installedAuthoredAbilities').lookup(room, approval.spell).canonicalDefinition;
+  const definition = require('./installedAuthoredAbilities').lookup(room, approval.spell, actors.locate(room, approval.source).token, 'commit').canonicalDefinition;
   const item = check(room, approval, definition);
   if (!item) return;
   const token = actors.locate({ ...room, gameState: next }, approval.source).token;

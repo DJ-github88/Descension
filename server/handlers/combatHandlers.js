@@ -20,6 +20,19 @@
 const combatAuthority = require('../services/combatAuthority');
 const roomAccess = require('../services/roomAccessService');
 const roomAuthority = require('../services/roomAuthorityService');
+const privateHoldings = require('../services/privateHoldings');
+
+function effectiveAgilityScore(combatant) {
+  if (Number.isFinite(combatant?.agility)) {return combatant.agility;}
+  if (Number.isFinite(combatant?.agilityMod)) {return 10 + combatant.agilityMod * 2;}
+  return 10;
+}
+
+function compareCombatantsByInitiative(a, b) {
+  const initDiff = b.initiative - a.initiative;
+  if (initDiff !== 0) {return initDiff;}
+  return effectiveAgilityScore(b) - effectiveAgilityScore(a);
+}
 
 function registerCombatHandlers(ctx) {
   const {
@@ -72,14 +85,36 @@ function registerCombatHandlers(ctx) {
           const located = boundary.locate(room, cleaned.actorRef);
           const { token } = located;
           const values = boundary.resources(token, cleaned.actorRef.kind);
-          const entry = { ...cleaned, currentActionPoints: values.ap.current, currentHp: values.hp.current, currentMana: values.mana.current, resourceConsequenceStatus: 'applied' };
+          const authoritativeAgility = cleaned.actorRef.kind === 'character'
+            ? token.character?.stats?.agility
+            : (token.stats?.agility ?? token.creature?.stats?.agility);
+          const agility = Number.isFinite(authoritativeAgility)
+            ? authoritativeAgility
+            : (Number.isFinite(cleaned.agility) ? cleaned.agility : undefined);
+          const entry = {
+            ...cleaned,
+            ...(agility !== undefined ? { agility } : {}),
+            currentActionPoints: values.ap.current,
+            currentHp: values.hp.current,
+            currentMana: values.mana.current,
+            resourceConsequenceStatus: 'applied'
+          };
           return passives.applyPassiveInitiativeToEntry(room, entry, located, hadForgedFields);
         } catch (_) {return { ...cleaned, resourceConsequenceStatus: 'binding_required' };}
       }) : [];
       const requestedIndex = Number.isInteger(data.currentTurnIndex) ? data.currentTurnIndex : 0;
-      const safeIndex = turnOrder.length > 0
+      const requestedClamped = turnOrder.length > 0
         ? Math.min(Math.max(0, requestedIndex), turnOrder.length - 1)
         : 0;
+      const requestedTokenId = requestedIndex > 0 ? turnOrder[requestedClamped]?.tokenId : null;
+      if (turnOrder.length > 1 && turnOrder.every(combatant => Number.isFinite(combatant?.initiative))) {
+        turnOrder.sort(compareCombatantsByInitiative);
+      }
+      let safeIndex = requestedClamped;
+      if (requestedTokenId !== null) {
+        const relocated = turnOrder.findIndex(combatant => combatant.tokenId === requestedTokenId);
+        if (relocated >= 0) {safeIndex = relocated;}
+      }
 
       // M5 review F1: unresolved periodic ticks survive a restart as dismiss-only retired ticks.
       const retiredTicks = require('../services/sharedEffectLifecycle').retainOpenTicks(room.gameState.combat);
@@ -181,10 +216,10 @@ function registerCombatHandlers(ctx) {
       const validation = validateRoomMembership(socket, data?.roomId);
       if (!validation.valid) {return;}
 
-      const { room } = validation;
+      const { room, player } = validation;
       const sanitized = {
-        playerId: socket.player?.id || socket.id,
-        playerName: data.playerName || socket.player?.name || 'Unknown',
+        playerId: player?.id || socket.player?.id || socket.id,
+        playerName: data.playerName || player?.name || socket.player?.name || 'Unknown',
         notification: data.notification,
         timestamp: data.timestamp || new Date().toISOString()
       };
@@ -387,6 +422,11 @@ function registerCombatHandlers(ctx) {
           const oldest = socket.data.inventoryUpdateIds.values().next().value;
           socket.data.inventoryUpdateIds.delete(oldest);
         }
+      }
+
+      const syncedHoldings = privateHoldings.applyLegacyInventoryUpdate(liveRoom, uid, characterId, data.inventoryData);
+      if (syncedHoldings.changed && firebaseBatchWriter && typeof firebaseBatchWriter.queueWrite === 'function') {
+        firebaseBatchWriter.queueWrite(liveRoom.id, liveRoom.gameState);
       }
 
       const payload = {
@@ -606,14 +646,29 @@ function registerCombatHandlers(ctx) {
 module.exports = { registerCombatHandlers };
 function resetAndPublishHunterFlow(io, room) {
   const flow = require('../shared/services/hunterFlow');
+  const classRuntime = require('../shared/services/classResourceRuntime');
   const sheets = require('../services/hunterFlowSheets');
+  const autoResetDomains = new Set(
+    classRuntime.listAdapters({ signedOnly: true })
+      .filter(a => a.autoResetOnEncounterEnd === true)
+      .map(a => a.domain)
+  );
   const changed = Object.values(room.gameState.maps || {}).flatMap(map => Object.values(map.characterTokens || {})).filter(token => {
-    if (!token.state?.actorContract || !sheets.isFlowToken(token)) return false;
+    if (!token.state?.actorContract) return false;
     const home = token.state?.classPayment;
-    const current = home?.domain === flow.FLOW_DOMAIN ? home.value?.flow : token.character?.classResource?.current;
-    return current !== flow.FLOW_START;
+    if (sheets.isFlowToken(token)) {
+      const current = home?.domain === flow.FLOW_DOMAIN ? home.value?.flow : token.character?.classResource?.current;
+      return current !== flow.FLOW_START;
+    }
+    if (home?.domain && autoResetDomains.has(home.domain)) {
+      const adapter = classRuntime.getSignedAdapter(home.domain);
+      try {
+        return adapter?.evaluateRecoveryEvent({ before: home.value, recovery: { boundary: 'encounter_end' } })?.changed === true;
+      } catch (_) { return false; }
+    }
+    return false;
   });
-  flow.resetRoomHunterFlow(room.gameState);
+  classRuntime.resetRoomResourcesForBoundary(room.gameState, 'encounter_end');
   sheets.mirrorCommittedFlow(room);
   if (!changed.length) return;
   const projection = require('../services/actorProjection');

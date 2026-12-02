@@ -4,7 +4,7 @@ import MythrillWindow from '../windows/MythrillWindow';
 import TabDropdownButton from '../common/TabDropdownButton';
 import useWindowStore from '../../store/windowManagerStore';
 import useGameStore from '../../store/gameStore';
-import CreatureLibrary from '../creature-wizard/components/library/CreatureLibrary';
+import CreatureLibrary, { placeCreatureOnActiveMap } from '../creature-wizard/components/library/CreatureLibrary';
 import { CreatureLibraryProvider } from '../creature-wizard/context/CreatureLibraryContext';
 import { CreatureWizardProvider } from '../creature-wizard/context/CreatureWizardContext';
 import CreatureWizardApp from '../creature-wizard/CreatureWizardApp';
@@ -1078,6 +1078,15 @@ const LibraryWindow = ({
     handleSubTabChange('creatures', 'wizard');
   }, [handleSubTabChange]);
 
+  const handleCreateNewCreature = useCallback(() => {
+    setCreatureEditingId(null);
+    handleSubTabChange('creatures', 'wizard');
+  }, [handleSubTabChange]);
+
+  const handlePlaceCreatureOnMap = useCallback((creatureId, creatureObj = null) => {
+    placeCreatureOnActiveMap(creatureId, creatureObj);
+  }, []);
+
   const handleBackToLibrary = useCallback(() => {
     setCreatureEditingId(null);
     handleSubTabChange('creatures', 'library');
@@ -1085,7 +1094,13 @@ const LibraryWindow = ({
 
   const renderCreatureContent = () => {
     if (currentSubTab === 'library') {
-      return <CreatureLibrary onEdit={handleEditCreature} />;
+      return (
+        <CreatureLibrary
+          onEdit={handleEditCreature}
+          onCreateNew={handleCreateNewCreature}
+          onPlaceOnMap={handlePlaceCreatureOnMap}
+        />
+      );
     }
     if (currentSubTab === 'wizard') {
       return (

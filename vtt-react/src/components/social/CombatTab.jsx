@@ -7,6 +7,10 @@
 
 import React, { useRef, useEffect } from 'react';
 import useChatStore from '../../store/chatStore';
+import useGameStore from '../../store/gameStore';
+import { useManualRulingStore } from '../../services/manualRulingService';
+import ManualRulingDialog from './ManualRulingDialog';
+import './ManualRulingDialog.css';
 
 // Helper function to format timestamps
 const formatTimestamp = (timestamp) => {
@@ -18,7 +22,11 @@ const formatTimestamp = (timestamp) => {
 
 const CombatTab = () => {
   const notifications = useChatStore((state) => state.notifications?.combat || []);
-  const clearNotifications = useChatStore((state) => state.clearNotifications);
+  const isGMMode = useGameStore((state) => state.isGMMode === true);
+  const isInMultiplayer = useGameStore((state) => state.isInMultiplayer === true);
+  const currentRoomId = useGameStore((state) => state.multiplayerRoom?.id || null);
+  const recordedByNoticeId = useManualRulingStore((state) => state.recordedByNoticeId);
+  const openManualRuling = useManualRulingStore((state) => state.openManualRuling);
   const messagesEndRef = useRef(null);
 
   // Auto-scroll to bottom when new combat events arrive
@@ -255,8 +263,17 @@ const CombatTab = () => {
         const senderName = typeof notification.sender === 'string'
           ? notification.sender.trim() || 'Combat'
           : notification.sender?.name || notification.attacker || 'Combat';
+        const manualNotice = notification.manualNotice || null;
+        const noticeKey = manualNotice?.noticeId || notification.id;
+        const noticeRoomMatches = !manualNotice?.roomId || manualNotice.roomId === currentRoomId;
+        const canRecordRuling = isGMMode && isInMultiplayer && !!manualNotice && noticeRoomMatches;
+        const recorded = noticeKey ? Boolean(recordedByNoticeId[noticeKey]) : false;
+        const isRulingReceipt = Boolean(notification.manualRulingReceipt);
         return (
-          <div key={notification.id} className="chat-message combat-message">
+          <div
+            key={notification.id}
+            className={`chat-message combat-message${isRulingReceipt ? ' manual-ruling-receipt' : ''}`}
+          >
             <div className="message-header">
               <span className="sender-name">{senderName}</span>
               <span className="timestamp">{formatTimestamp(timestamp)}</span>
@@ -264,6 +281,28 @@ const CombatTab = () => {
             <div className="message-content">
               {content}
             </div>
+            {manualNotice?.spellDraft?.summaryText && (
+              <div className="manual-ruling-draft-inline">
+                Draft: {manualNotice.spellDraft.summaryText}
+              </div>
+            )}
+            {canRecordRuling && (
+              <div className="manual-ruling-notice-actions">
+                {recorded ? (
+                  <span className="manual-ruling-recorded-badge" data-ruling-recorded="true">
+                    Ruling recorded
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="manual-ruling-open-btn"
+                    onClick={() => openManualRuling(notification)}
+                  >
+                    Record ruling
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         );
       }
@@ -289,10 +328,9 @@ const CombatTab = () => {
         )}
       </div>
 
-
+      <ManualRulingDialog />
     </div>
   );
 };
 
 export default CombatTab;
-

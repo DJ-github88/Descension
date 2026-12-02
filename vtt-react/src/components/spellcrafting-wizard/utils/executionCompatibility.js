@@ -11,7 +11,7 @@
  * Known limit (see handoff): the shared validator throws at its FIRST blocker, so only that one reason is
  * exact. Other mechanics are listed as "preserved", never individually declared supported or unsupported.
  */
-import { definitionFromWizard, definitionSummary, AREA_ROLL_UNAPPROVED_REASON, AREA_CAPABILITY, FLOW_CAPABILITY, PASSIVE_ENTRY_CAPABILITY, PASSIVE_TURN_CAPABILITY, OUTCOME_CAPABILITY, CHANNELED_CAPABILITY, creatureSourceRefusal } from '../../../services/authoredAbility';
+import { definitionFromWizard, definitionSummary, AREA_ROLL_UNAPPROVED_REASON, AREA_CAPABILITY, CHAIN_CAPABILITY, FLOW_CAPABILITY, PASSIVE_ENTRY_CAPABILITY, PASSIVE_TURN_CAPABILITY, OUTCOME_CAPABILITY, CHANNELED_CAPABILITY, creatureSourceRefusal } from '../../../services/authoredAbility';
 import { authoredScopes } from '../../../services/executionPlan';
 import { manualText as saveManualText } from '../../../services/saveBranch';
 import { describe as describeDirectSave } from '../../../services/directSave';
@@ -19,6 +19,7 @@ import { UNAPPROVED_REASON as DIRECT_SAVE_UNAPPROVED } from '../../../services/d
 import { policyText } from '../../../services/authoredEffect';
 import { WEIGHTED_COIN_REFUSAL, CARD_UNSETTLED_REASON } from '../../../services/randomOutcome';
 import { extractFlowAuthoringFromRecord } from '../../../services/hunterFlow';
+import { formatClassPriceNote, buildCostDisclosure } from '../../../services/classResourceRuntime';
 import { getP9MinstrelPairSpec } from '../../../data/classes/minstrel/p9MinstrelPair';
 import {
   DRAFT_EXCLUDED_KEYS,
@@ -27,6 +28,7 @@ import {
   finalizeTargetingConfig,
   buildAuthoredDraft
 } from './canonicalSpellSave';
+import { normalizePropagationConfig } from './canonicalSpellContract';
 
 export const STATES = Object.freeze({ EXECUTABLE: 'executable', PARTIAL: 'partial', BLOCKED: 'blocked', UNSUPPORTED: 'unsupported' });
 
@@ -86,7 +88,7 @@ export function authoredInventory(record) {
   if (heal.hasShieldEffect || heal.healingType === 'shield') add('shield', 'Shield');
   if (dmg.canCrit || heal.canCrit) add('crit', 'Critical hits');
   if (dmg.savingThrow || heal.savingThrow || dmg.savingThrowConfig?.enabled || heal.savingThrowConfig?.enabled) add('save', 'Saving throw');
-  else if (d.controlConfig?.authoredCondition?.save) add('save', 'Saving throw (negates the composed effect)');
+  else if (d.controlConfig?.authoredCondition?.save || d.debuffConfig?.hasSavingThrow) add('save', 'Saving throw (negates the composed effect)');
   if (dmg.partialEffect || heal.partialEffect) add('partial', 'Partial effect on success');
   if (hasContent(d.buffConfig) || types.includes('buff')) add('buff', 'Buff');
   if (hasContent(d.debuffConfig) || types.includes('debuff')) add('debuff', 'Debuff');
@@ -100,7 +102,8 @@ export function authoredInventory(record) {
   if (hasContent(d.prophecyOptions)) add('prophecy', 'Prophecy options');
   if (hasContent(d.trapConfig)) add('trap', 'Trap placement');
   if (hasContent(d.channelingConfig)) add('channeling', 'Channeling');
-  if (d.propagation && ((d.propagation.method !== 'none' && !isEmpty(d.propagation.method)) || d.propagation.behavior)) add('propagation', 'Propagation');
+  const normProp = normalizePropagationConfig(d.propagation ?? d.targetingConfig?.propagation);
+  if (normProp && ((normProp.method !== 'none' && !isEmpty(normProp.method)) || normProp.behavior)) add('propagation', 'Propagation');
   if (nonDefaultTriggers(d.triggerConfig)) add('triggers', 'Triggers and conditions');
   if (nonDefaultMechanics(d.mechanicsConfig)) add('mechanics', 'Class mechanics');
   if (hasContent(d.persistentConfig)) add('persistent', 'Persistent effect');
@@ -165,6 +168,116 @@ const ROLLABLE_TABLE_GM_TASKS = [
   'Outcome table & branch selection: the GM resolves the table roll or draw and adjudicates the matching branch at the table.',
   'Cast, price & resolution: Prism applies no AP, mana, HP, condition, or cooldown changes for an unsupported card. Pay AP and mana with your resource controls; the GM confirms the roll and final damage/healing at the table.'
 ];
+
+const TARGETING_GM_TASKS = [
+  'Targeting & area adjudication: the GM determines valid targets, range/line-of-sight, shape boundaries, or propagation jumps at the table.',
+  'Cast, price & resolution: Prism applies no AP, mana, HP, condition, or cooldown changes for an unsupported card. Pay AP and mana with your resource controls; the GM confirms the roll and final damage/healing at the table.'
+];
+
+const RESOURCE_GM_TASKS = [
+  'Resource & class cost tracking: the player and GM track custom class resources, legacy resource pools, or formula-based costs by hand at the table.',
+  'Cast, price & resolution: Prism applies no AP, mana, HP, condition, or cooldown changes for an unsupported card. Adjust AP, mana, and class meters with your resource controls; the GM confirms the roll and final outcome.'
+];
+
+const COMPONENT_GM_TASKS = [
+  'Spell components (V/S/M): the GM checks Verbal speech, Somatic gestures, and Material foci or consumed items at the table (Prism never enforces silence/restraint or auto-consumes inventory).',
+  'Cast, price & resolution: Prism applies no AP, mana, HP, condition, or cooldown changes for an unsupported card. Pay AP and mana with your resource controls; the GM confirms the roll and final outcome.'
+];
+
+const PROPAGATION_LABELS = {
+  chain: 'Chain Effect',
+  bounce: 'Bounce Effect',
+  seeking: 'Seeking Effect',
+  explosion: 'Explosion on Impact',
+  spreading: 'Spreading Effect',
+  forking: 'Forking Paths'
+};
+
+const SELECTION_METHOD_LABELS = {
+  nearest: 'Nearest Target',
+  farthest: 'Farthest Target',
+  random: 'Random Target',
+  lowest_health: 'Lowest Health',
+  highest_health: 'Highest Health',
+  manual: 'Manual Selection'
+};
+
+const TARGET_TYPE_LABELS = {
+  single: 'Single Target',
+  multi: 'Multi-Target',
+  area: 'Area of Effect',
+  trail: 'Trail',
+  chain: 'Chain',
+  self: 'Self',
+  self_centered: 'Self-Centered',
+  location: 'Location'
+};
+
+const RANGE_TYPE_LABELS = {
+  touch: 'Touch',
+  ranged: 'Ranged',
+  sight: 'Sight',
+  unlimited: 'Unlimited',
+  self: 'Self',
+  self_centered: 'Self-Centered',
+  melee: 'Melee'
+};
+
+const AOE_SHAPE_LABELS = {
+  circle: 'Circle',
+  sphere: 'Sphere',
+  cone: 'Cone',
+  line: 'Line',
+  square: 'Square',
+  cube: 'Cube',
+  cylinder: 'Cylinder',
+  wall: 'Wall',
+  trail: 'Trail'
+};
+
+const RESOURCE_TYPE_LABELS = {
+  actionPoints: 'Action Points',
+  mana: 'Mana',
+  action: 'Action',
+  bonus_action: 'Bonus Action',
+  reaction: 'Reaction',
+  spell_slot: 'Spell Slot',
+  rage: 'Rage',
+  energy: 'Energy',
+  focus: 'Focus',
+  soul_shards: 'Soul Shards',
+  holy_power: 'Holy Power',
+  astral_power: 'Astral Power',
+  rage_state: 'Rage State',
+  bloodTokens: 'Blood Tokens',
+  ascension_required: 'Ascension Path Required',
+  health: 'Health Cost',
+  drp: 'Dark Resilience Points',
+  marks: 'Marks Cost'
+};
+
+function formatResourceTypeLabel(id) {
+  if (!id) return 'Unknown resource';
+  if (RESOURCE_TYPE_LABELS[id]) return RESOURCE_TYPE_LABELS[id];
+  return String(id)
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function summarizeTriggerNames(tc) {
+  const names = [];
+  (tc?.global?.compoundTriggers || []).forEach((t) => {
+    if (t?.name) names.push(`"${t.name}"`);
+    else if (t?.id) names.push(`"${t.id}"`);
+  });
+  Object.values(tc?.effectTriggers || {}).forEach((group) => {
+    (group?.compoundTriggers || []).forEach((t) => {
+      if (t?.name) names.push(`"${t.name}"`);
+      else if (t?.id) names.push(`"${t.id}"`);
+    });
+  });
+  return Array.from(new Set(names));
+}
 
 function mixedTriggerBlockerInfo(record, result) {
   if (!result || result.ok || !/^triggers?\b/i.test(String(result.reason || ''))) return null;
@@ -287,18 +400,314 @@ function singleTriggerBlockerInfo(record, result) {
     };
   }
 
+  if (!isEmpty(tc?.buffDebuffTriggers)) {
+    return {
+      kind: 'trigger-conflict',
+      controlId: 'triggers',
+      reasonText: 'Effect-attached triggers stay GM-manual: Prism does not register or fire triggers attached to ongoing buff/debuff effects. Because this rule is refused whole, the entire ability is played by hand.',
+      summary: 'Effect-attached triggers stay GM-manual, so the whole ability is played by hand. Nothing was removed from the saved spell.',
+      alternative: 'Remove effect-attached triggers in Triggers so only supported cast or follow-up rules remain.',
+      gmTasks: TRIGGER_GM_TASKS
+    };
+  }
+
+  const triggerNames = summarizeTriggerNames(tc);
+  const triggerLabel = triggerNames.length > 0 ? `Trigger ${triggerNames.join(', ')}` : 'This trigger configuration';
   const isChanneled = draft?.spellType === 'CHANNELED';
   return {
     kind: 'trigger-conflict',
     controlId: 'triggers',
     reasonText: isChanneled
-      ? 'Channeled spells run scheduled turn ticks without triggers; stored triggers keep the whole channeled spell GM-manual.'
-      : 'This trigger configuration stays GM-manual: for Immediate Action spells, Prism supports one single approved trigger (Global "Follow-up After My Damage" / "Follow-up After My Healing", Effect-Specific Direct Damage "Follow-up After My Damage", or Control "Critical Hit") with ALL CONDITIONS.',
+      ? `Channeled spells run scheduled turn ticks without triggers; stored triggers (${triggerNames.join(', ') || 'configured triggers'}) keep the whole channeled spell GM-manual.`
+      : `${triggerLabel} stays GM-manual: for Immediate Action triggers, Prism supports one single approved trigger (Global "Follow-up After My Damage" / "Follow-up After My Healing", Effect-Specific Direct Damage "Follow-up After My Damage", or Control "Critical Hit") with ALL CONDITIONS.`,
     summary: 'This trigger configuration stays GM-manual, so the whole ability is played by hand. Nothing was removed from the saved spell.',
     alternative: isChanneled
       ? 'Remove all triggers in Triggers so the Channeled spell can run its scheduled ticks.'
       : 'Remove unsupported triggers in Triggers or replace them with one supported trigger ("Follow-up After My Damage", "Follow-up After My Healing", or Control "Critical Hit" with a single-die Direct Damage + composed Control effect).',
     gmTasks: TRIGGER_GM_TASKS
+  };
+}
+
+function targetingBlockerInfo(record, result) {
+  if (!result || result.ok) return null;
+  const draft = record?.authoredDraft && typeof record.authoredDraft === 'object' ? record.authoredDraft : record;
+  const rawReason = String(result.reason || '');
+  const t = draft?.targetingConfig || {};
+
+  if (/^(propagation|inactive propagation parameters)\b/i.test(rawReason)) {
+    const normProp = normalizePropagationConfig(draft?.propagation ?? draft?.targetingConfig?.propagation);
+    const method = normProp?.method;
+    const methodLabel = PROPAGATION_LABELS[method] || (method && method !== 'none' ? method : 'Propagation');
+    return {
+      kind: 'targeting',
+      controlId: 'propagation',
+      settingLabel: 'Propagation Method',
+      actionLabel: 'Go to Propagation Method (Targeting)',
+      reasonText: method === 'chain'
+        ? `Propagation "${methodLabel}" stays GM-manual: Prism runs a Chain only as immediate Damage that jumps to the nearest visible enemy, with up to 2 additional targets. This spell is outside that, so the entire ability is played by hand and its saved settings are kept as written.`
+        : `Propagation "${methodLabel}" stays GM-manual: Prism does not automate chain, bounce, seeking, explosion, spreading, or forking jumps. Because this rule is refused whole, the entire ability is played by hand.`,
+      summary: `Propagation "${methodLabel}" stays GM-manual, so the whole ability is played by hand. Nothing was removed from the saved spell.`,
+      alternative: method === 'chain'
+        ? 'Set the Chain to Nearest Target with up to 2 additional targets, enemies only, on an immediate Damage spell, or switch Propagation Method to No Propagation in Targeting & Propagation.'
+        : 'Switch Propagation Method to No Propagation in Targeting & Propagation.',
+      gmTasks: TARGETING_GM_TASKS
+    };
+  }
+
+  if (/^(targetingMode|effectTargeting|targetingTags)\b/i.test(rawReason)) {
+    return {
+      kind: 'targeting',
+      controlId: 'targeting-mode',
+      settingLabel: 'Targeting Mode',
+      actionLabel: 'Go to Targeting Mode (Targeting)',
+      reasonText: 'Effect-Specific Targeting stays GM-manual for this spell shape: Prism only automates Unified Targeting (or reviewed two-target Damage + Healing pairs).',
+      summary: 'Effect-Specific Targeting stays GM-manual here, so the whole ability is played by hand. Nothing was removed from the saved spell.',
+      alternative: 'Switch Targeting Mode to Unified Targeting in Targeting & Propagation.',
+      gmTasks: TARGETING_GM_TASKS
+    };
+  }
+
+  if (/^(selectionMethod|targetSelectionMethod)\b/i.test(rawReason)) {
+    const sel = t.selectionMethod || t.targetSelectionMethod || 'automatic';
+    const selLabel = SELECTION_METHOD_LABELS[sel] || sel;
+    return {
+      kind: 'targeting',
+      controlId: 'selection-method',
+      settingLabel: 'Target Selection Method',
+      actionLabel: 'Go to Selection Method (Targeting)',
+      reasonText: `Target Selection "${selLabel}" stays GM-manual: ${readableReason(rawReason)}`,
+      summary: `Target Selection "${selLabel}" stays GM-manual here, so the whole ability is played by hand. Nothing was removed from the saved spell.`,
+      alternative: 'Switch Target Selection Method to Manual Selection in Targeting & Propagation.',
+      gmTasks: TARGETING_GM_TASKS
+    };
+  }
+
+  if (/^(area shape|aoeType|aoeParameters|area_target_capacity_exceeded)\b/i.test(rawReason) || rawReason === AREA_ROLL_UNAPPROVED_REASON) {
+    const shape = t.aoeShape || t.aoeType || 'area shape';
+    const shapeLabel = AOE_SHAPE_LABELS[shape] || shape;
+    const isCone = shape === 'cone';
+    const isLine = shape === 'line';
+    return {
+      kind: 'targeting',
+      controlId: 'aoe-shape',
+      settingLabel: 'Area of Effect Configuration',
+      actionLabel: 'Go to Area Shape (Targeting)',
+      reasonText: rawReason === AREA_ROLL_UNAPPROVED_REASON
+        ? rawReason
+        : isCone
+          ? `Area shape "Cone" requires the signed 90° shape, an explicit authored Ranged reach, and no conflicting angle/range parameters: ${readableReason(rawReason)}`
+          : isLine
+            ? `Area shape "Line" currently supports immediate Damage only; this effect configuration keeps the Line spell GM-manual.`
+            : `Area shape or parameters ("${shapeLabel}") stay GM-manual: ${readableReason(rawReason)}`,
+      summary: 'This Area of Effect configuration stays GM-manual, so the whole ability is played by hand. Nothing was removed from the saved spell.',
+      alternative: 'Switch Area Shape to Circle (5–60 ft), a 90° Cone with an explicit Ranged reach, or damage-only Line; or switch Targeting Type to Single Target in Targeting & Propagation.',
+      gmTasks: TARGETING_GM_TASKS
+    };
+  }
+
+  if (/^(area range|rangeType|rangeDistance)\b/i.test(rawReason)) {
+    const rangeLabel = RANGE_TYPE_LABELS[t.rangeType] || t.rangeType || 'Range';
+    return {
+      kind: 'targeting',
+      controlId: 'range-config',
+      settingLabel: 'Range Configuration',
+      actionLabel: 'Go to Range Configuration (Targeting)',
+      reasonText: `Range "${rangeLabel}" stays GM-manual: Prism requires an explicit Ranged (1–300 ft) or Touch (5 ft) distance.`,
+      summary: `Range "${rangeLabel}" stays GM-manual, so the whole ability is played by hand. Nothing was removed from the saved spell.`,
+      alternative: 'Set Range Configuration to Ranged (1–300 ft) or Touch (5 ft) in Targeting & Propagation.',
+      gmTasks: TARGETING_GM_TASKS
+    };
+  }
+
+  if (/^targetRestrictions\b/i.test(rawReason)) {
+    const restrictions = Array.isArray(t.targetRestrictions) && t.targetRestrictions.length > 0
+      ? t.targetRestrictions.join(', ')
+      : (t.targetRestriction || 'none selected');
+    return {
+      kind: 'targeting',
+      controlId: 'target-restrictions',
+      settingLabel: 'Target Restrictions',
+      actionLabel: 'Go to Target Restrictions (Targeting)',
+      reasonText: `Target Restriction (${restrictions}) stays GM-manual: ${readableReason(rawReason)}`,
+      summary: 'This Target Restriction choice stays GM-manual, so the whole ability is played by hand. Nothing was removed from the saved spell.',
+      alternative: 'Select one supported Target Restriction (Enemies, Allies, or Any Target) in Targeting & Propagation.',
+      gmTasks: TARGETING_GM_TASKS
+    };
+  }
+
+  if (/^(single target \/ explicit range \/ count|single distinct target|targetingConfig|maxTargets|movementBehavior|inactive area|distinct creature targeting required|Self targeting currently supports|This formula requires a distinct creature target)\b/i.test(rawReason)) {
+    const restrictions = Array.isArray(t.targetRestrictions) ? t.targetRestrictions : (t.targetRestriction ? [t.targetRestriction] : []);
+    let controlId = 'targeting-type';
+    let settingLabel = 'Targeting Type';
+    let actionLabel = 'Go to Targeting Type (Targeting)';
+    let alternative = 'Switch Targeting Type to Single Target with Ranged (1–300 ft) or Touch (5 ft) and one supported Target Restriction (Enemies, Allies, or Any Target).';
+
+    if (t.movementBehavior && t.movementBehavior !== 'static') {
+      controlId = 'aoe-shape';
+      settingLabel = 'Area of Effect Configuration';
+      actionLabel = 'Go to Area Shape (Targeting)';
+      alternative = 'Set Movement Behavior to Static in Targeting & Propagation.';
+    } else if (['sight', 'unlimited'].includes(t.rangeType) || (t.rangeType === 'ranged' && (!Number.isSafeInteger(t.rangeDistance) || t.rangeDistance < 1 || t.rangeDistance > 300))) {
+      controlId = 'range-config';
+      settingLabel = 'Range Configuration';
+      actionLabel = 'Go to Range Configuration (Targeting)';
+      alternative = 'Set Range Configuration to Ranged (1–300 ft) or Touch (5 ft) in Targeting & Propagation.';
+    } else if (t.targetingType === 'self' || restrictions.includes('self')) {
+      if (t.targetingType === 'self') {
+        controlId = 'targeting-type';
+        settingLabel = 'Targeting Type';
+        actionLabel = 'Go to Targeting Type (Targeting)';
+      } else {
+        controlId = 'target-restrictions';
+        settingLabel = 'Target Restrictions';
+        actionLabel = 'Go to Target Restrictions (Targeting)';
+      }
+      alternative = 'Choose Single Target with a distinct creature restriction (Enemies, Allies, or Any Target) at range 5–300 ft, or use immediate Healing with Self targeting.';
+    } else if (!t.targetingType || ['multi', 'chain', 'trail', 'self_centered', 'location'].includes(t.targetingType) || (t.maxTargets !== undefined && t.maxTargets > 1)) {
+      const typeLabel = TARGET_TYPE_LABELS[t.targetingType] || t.targetingType || 'Unset';
+      return {
+        kind: 'targeting',
+        controlId: 'targeting-type',
+        settingLabel: 'Targeting Type',
+        actionLabel: 'Go to Targeting Type (Targeting)',
+        reasonText: `Targeting Type "${typeLabel}" stays GM-manual: ${readableReason(rawReason)}`,
+        summary: `Targeting Type "${typeLabel}" stays GM-manual here, so the whole ability is played by hand. Nothing was removed from the saved spell.`,
+        alternative,
+        gmTasks: TARGETING_GM_TASKS
+      };
+    } else if (t.rangeDistance === 0) {
+      controlId = 'range-config';
+      settingLabel = 'Range Configuration';
+      actionLabel = 'Go to Range Configuration (Targeting)';
+      alternative = 'Set Range Configuration to Ranged (1–300 ft) or Touch (5 ft) in Targeting & Propagation.';
+    }
+
+    return {
+      kind: 'targeting',
+      controlId,
+      settingLabel,
+      actionLabel,
+      reasonText: `Targeting setting (${settingLabel}) stays GM-manual: ${readableReason(rawReason)}`,
+      summary: 'This targeting combination stays GM-manual, so the whole ability is played by hand. Nothing was removed from the saved spell.',
+      alternative,
+      gmTasks: TARGETING_GM_TASKS
+    };
+  }
+
+  return null;
+}
+
+function resourceOrComponentBlockerInfo(record, result) {
+  if (!result || result.ok) return null;
+  const draft = record?.authoredDraft && typeof record.authoredDraft === 'object' ? record.authoredDraft : record;
+  const rawReason = String(result.reason || '');
+  if (!/^(resourceCost|Explicit AP|Explicit mana|resource types|conflicting AP)|unsupported_class_payment|\bclassResource\b|cannot charge cast AP, mana, components or formulas/i.test(rawReason)) {
+    return null;
+  }
+
+  const cost = draft?.resourceCost || {};
+  const activeComponents = Array.isArray(cost.components) ? cost.components : [];
+  const hasComponentDetails = activeComponents.length > 0 ||
+    Boolean(cost.materialComponents) ||
+    Boolean(cost.verbalText) ||
+    Boolean(cost.somaticText) ||
+    Boolean(cost.materialText);
+
+  if (cost.classResource || /unsupported_class_payment|\bclassResource\b/i.test(rawReason)) {
+    const classLabel = cost.classResource?.classId ? formatResourceTypeLabel(cost.classResource.classId) : 'Class Resource System';
+    return {
+      kind: 'class-resource',
+      controlId: 'class-resource',
+      settingLabel: 'Class Resource System',
+      actionLabel: 'Go to Class Resource System (Resources)',
+      reasonText: `Class Resource "${classLabel}" stays GM-manual for custom Wizard spells: ${readableReason(rawReason)}`,
+      summary: `Custom "${classLabel}" resource costs stay GM-manual until approved, so the whole ability is played by hand. Nothing was removed from the saved spell.`,
+      alternative: 'Set Class Resource System to None (standard AP / Mana only) in Resources, or keep this spell manual.',
+      gmTasks: RESOURCE_GM_TASKS
+    };
+  }
+
+  if (hasComponentDetails) {
+    const compNames = activeComponents.map((c) => {
+      if (c === 'verbal') return 'Verbal (V)';
+      if (c === 'somatic') return 'Somatic (S)';
+      if (c === 'material') return 'Material (M)';
+      return formatResourceTypeLabel(c);
+    });
+    if (compNames.length === 0) compNames.push('Component details');
+    const compList = compNames.join(', ');
+    return {
+      kind: 'components',
+      controlId: 'components',
+      settingLabel: 'Spell Components',
+      actionLabel: 'Go to Spell Components (Resources)',
+      reasonText: `Spell components (${compList}) stay GM-managed: Prism does not enforce silence/restraint or auto-consume materials yet. ${readableReason(rawReason)}`,
+      summary: `Spell components (${compList}) stay GM-managed, so the whole ability is played by hand. Nothing was removed from the saved spell.`,
+      alternative: 'Clear Verbal, Somatic, and Material selections under Spell Components in Resources to enable automated AP/Mana execution, or keep them for GM-managed play.',
+      gmTasks: COMPONENT_GM_TASKS
+    };
+  }
+
+  const hasFormulas = !isEmpty(cost.resourceFormulas) ||
+    Object.values(cost.useFormulas || {}).some((v) => v === true) ||
+    /^resourceCost\.useFormulas\b/i.test(rawReason);
+  if (hasFormulas && !/^Explicit mana price/i.test(rawReason)) {
+    return {
+      kind: 'resource-formulas',
+      controlId: 'resource-formulas',
+      settingLabel: 'Resource Cost Formulas',
+      actionLabel: 'Go to Resource Formulas (Resources)',
+      reasonText: `Formula-based resource costs stay GM-manual: Prism requires fixed integer Action Points and Mana. ${readableReason(rawReason)}`,
+      summary: 'Formula-based resource costs stay GM-manual, so the whole ability is played by hand. Nothing was removed from the saved spell.',
+      alternative: 'Switch each selected resource from Using Formula back to Fixed Value in Resources.',
+      gmTasks: RESOURCE_GM_TASKS
+    };
+  }
+
+  const extraTypes = [
+    ...(Array.isArray(cost.resourceTypes) ? cost.resourceTypes : []),
+    ...Object.keys(cost.resourceValues || {}),
+    ...(cost.primaryResourceType ? [cost.primaryResourceType] : [])
+  ].filter((rt) => rt && !['mana', 'actionPoints'].includes(rt));
+  const uniqueExtraTypes = Array.from(new Set(extraTypes));
+
+  if (uniqueExtraTypes.length > 0 || /^(resource types|resourceCost\.resourceValues)\b/i.test(rawReason)) {
+    const typeList = uniqueExtraTypes.length > 0
+      ? uniqueExtraTypes.map(formatResourceTypeLabel).join(', ')
+      : 'unsupported resource type';
+    return {
+      kind: 'resource-types',
+      controlId: 'resource-types',
+      settingLabel: 'Resource Types',
+      actionLabel: 'Go to Resource Types (Resources)',
+      reasonText: `Resource choice (${typeList}) stays GM-manual: Prism only automates fixed Action Points and Mana for custom Wizard spells. ${readableReason(rawReason)}`,
+      summary: `Selected resource (${typeList}) stays GM-manual, so the whole ability is played by hand. Nothing was removed from the saved spell.`,
+      alternative: 'Deselect unsupported resource types under Resource Types in Resources and keep only fixed Action Points and Mana.',
+      gmTasks: RESOURCE_GM_TASKS
+    };
+  }
+
+  const isPassive = draft?.spellType === 'PASSIVE';
+  const missingManaOnly = /^Explicit mana price/i.test(rawReason) &&
+    (cost.mana === undefined || cost.mana === '') &&
+    (cost.resourceValues?.mana === undefined || cost.resourceValues?.mana === '');
+
+  return {
+    kind: 'ap-mana-cost',
+    controlId: 'ap-mana-cost',
+    settingLabel: 'Action Points & Mana Cost',
+    actionLabel: 'Go to AP & Mana Costs (Resources)',
+    isIncomplete: missingManaOnly,
+    reasonText: isPassive
+      ? `Passive abilities cannot charge cast AP or Mana (${readableReason(rawReason)}).`
+      : `Explicit fixed Action Points (0–20) and Mana (0–10000) are required for automated execution (${readableReason(rawReason)}).`,
+    summary: isPassive
+      ? 'Passive abilities cannot charge cast AP or Mana, so this ability stays manual until costs are cleared.'
+      : 'An explicit fixed AP and Mana price is needed for automated execution. Until set, the spell stays manual.',
+    alternative: isPassive
+      ? 'Set Action Points and Mana to 0 in Resources for this Passive ability.'
+      : 'Select Mana under Resource Types and enter fixed whole-number Action Points (0–20) and Mana (0–10000) costs in Resources.',
+    gmTasks: RESOURCE_GM_TASKS
   };
 }
 
@@ -360,6 +769,7 @@ function rollableTableBlockerInfo(record, result) {
 
 export function blockerTargetFor(record, result) {
   if (!result || result.ok) return null;
+  const rawReason = String(result.reason || '');
   if (result.reason === WEIGHTED_COIN_REFUSAL) {
     return {
       stepId: 'rollable-table',
@@ -384,12 +794,54 @@ export function blockerTargetFor(record, result) {
       actionLabel: 'Go to Trigger Conditions (Triggers)'
     };
   }
-  if (/^rollableTable\b/i.test(String(result.reason || ''))) {
+  if (/^rollableTable\b/i.test(rawReason)) {
     return {
       stepId: 'rollable-table',
       stepName: 'Rollable Table',
       settingLabel: 'Rollable Table',
       actionLabel: 'Go to Rollable Table'
+    };
+  }
+  const targetingInfo = targetingBlockerInfo(record, result);
+  if (targetingInfo) {
+    return {
+      stepId: 4,
+      stepName: 'Targeting & Propagation',
+      settingLabel: targetingInfo.settingLabel,
+      actionLabel: targetingInfo.actionLabel
+    };
+  }
+  const resourceInfo = resourceOrComponentBlockerInfo(record, result);
+  if (resourceInfo) {
+    return {
+      stepId: 5,
+      stepName: 'Resources',
+      settingLabel: resourceInfo.settingLabel,
+      actionLabel: resourceInfo.actionLabel
+    };
+  }
+  if (/^(cooldownConfig|Cooldowns currently require)\b/i.test(rawReason)) {
+    return {
+      stepId: 6,
+      stepName: 'Cooldown',
+      settingLabel: 'Cooldown Configuration',
+      actionLabel: 'Go to Cooldown'
+    };
+  }
+  if (/^(buffConfig|debuffConfig|buff\/debuff|Buff\/debuff|Movement (change|penalty)|Attribute (change|penalty)|Flat damage reduction)\b/.test(rawReason)) {
+    return {
+      stepId: 3,
+      stepName: 'Effects',
+      settingLabel: 'Buff / Debuff Effect Configuration',
+      actionLabel: 'Go to Buff / Debuff Settings (Effects)'
+    };
+  }
+  if (/^mechanicsConfig\b/i.test(rawReason)) {
+    return {
+      stepId: 'mechanics',
+      stepName: 'Mechanics',
+      settingLabel: 'Class Resource Mechanics',
+      actionLabel: 'Go to Mechanics'
     };
   }
   return null;
@@ -463,6 +915,18 @@ function nextSteps(state, ctx, routeRefusal = null, definition = null, blockerKi
       (alternative || 'Update the Rollable Table settings in the Wizard.') + ' The saved spell stays exactly as authored until you do.'
     ];
   }
+  if (blockerKind === 'targeting') {
+    return [
+      shared(ctx) ? 'Play and resolve this ability by hand with the GM. ' + SHARED_MANUAL : LOCAL_CAST,
+      (alternative || 'Update the targeting settings in Targeting & Propagation.') + ' The saved spell stays exactly as authored until you do.'
+    ];
+  }
+  if (blockerKind === 'components' || blockerKind === 'resource-types' || blockerKind === 'resource-formulas' || blockerKind === 'class-resource' || blockerKind === 'ap-mana-cost') {
+    return [
+      shared(ctx) ? 'Play and resolve this ability by hand with the GM. ' + SHARED_MANUAL : LOCAL_CAST,
+      (alternative || 'Update the resource or component settings in Resources.') + ' The saved spell stays exactly as authored until you do.'
+    ];
+  }
   return [shared(ctx) ? 'Cast it from the action bar as usual. ' + SHARED_MANUAL : LOCAL_CAST,
     'To make it compatible, edit the blocking mechanic in the Wizard. The saved spell stays exactly as authored until you do.'];
 }
@@ -488,9 +952,10 @@ function responsibilities(def) {
   } else if (timing) {
     const duration = timing.durationText ? ` (authored duration: ${timing.durationText})` : '';
     if (timing.expiryPolicy === 'gm-manual') manual.push(`Ending the effect: the GM removes it${duration}.`);
-    else if (timing.expiryPolicy) manual.push(`Ending the effect: ${policyText(timing.expiryPolicy, timing.occurrences)}${duration}. This needs active authenticated turn tracking with the target in the combat roster; without it the GM's confirmation of the cast is refused and nothing is spent (it never falls back to GM removal).`);
+    else if (timing.expiryPolicy) manual.push(`Ending the effect: ${policyText(timing.expiryPolicy, timing.occurrences)}, or until the GM removes the exact instance early${duration}. This needs active authenticated turn tracking with the target in the combat roster; without it the GM's confirmation of the cast is refused and nothing is spent (it never falls back to GM removal).`);
   }
   if (def.capability === AREA_CAPABILITY) manual.push('Per-target final amounts: the GM adjudicates each target. Up to ' + (def.targeting?.maxTargets ?? 8) + ' creatures; larger areas are not truncated.');
+  if (def.capability === CHAIN_CAPABILITY) manual.push('Chain hops: the GM decides any exact distance tie or barrier between targets and adjudicates each target\'s defenses; Prism never guesses either.');
   // Shared GM-recorded save branch: the table rolls the save; the VTT only applies the recorded, owner-approved outcome.
   if (def.effects?.save) manual.push(`Rolling the save: ${saveManualText(def.effects.save)}`);
   // Direct-damage save: same GM-recorded procedure; the outcome changes only the Direct Damage part.
@@ -533,6 +998,10 @@ function confirmations(def, isCreature = false) {
   const list = ['The owner approves the exact price, target and roll before anything is applied.', 'The GM confirms success and any final amount.'];
   if (def.capability === OUTCOME_CAPABILITY) list.push(`The owner resolves the outcome once via the existing ${def.outcomeTable?.mechanic === 'coin' ? 'fair coin flip' : 'die roll'} source and approves the selected branch before confirmation; cast AP and mana price is paid once.`);
   if (def.capability === FLOW_CAPABILITY) list.push('The owner rolls 2d6 for the Flow check; the GM records hit or miss and final damage.');
+  if (def.capability === CHAIN_CAPABILITY) {
+    list.push('The owner approves one roll and one price for the whole chain, with the planned order of up to ' + (1 + (def.propagation?.maxJumps ?? 0)) + ' targets. If that order changes before the GM confirms, nothing is spent and the owner approves again with the same roll.');
+    list.push('The GM confirms whether the primary target was hit (a miss stops the chain; a hit that temporary HP absorbs still continues) and each target\'s final amount after its own defenses.');
+  }
   if (def.effects?.condition?.kind === 'periodic') list.push('The GM resolves each recorded periodic tick with its separate roll.');
   if (def.effects?.save || def.save) list.push('The owner approves both outcomes (target saves / target fails); the GM records which one happened and cannot substitute other terms.');
   if (def.componentWatch) list.push('Saving or admitting never activates the watch: the GM pairs this exact admitted version\'s Direct Damage part with one primary character and one separate follow-up spell (other or edited versions are not watched unless admitted and registered separately).');
@@ -544,6 +1013,9 @@ function automatedParts(def) {
   const parts = [definitionSummary(def)];
   if (def.componentWatch) {
     parts.push('Watched part trigger: watches only this exact admitted version\'s Direct Damage part (≥ 1 base HP removed after temp HP) to offer a separate GM-paired follow-up spell (one offer per cast; lapses at the caster\'s next authenticated turn start).');
+  }
+  if (def.capability === CHAIN_CAPABILITY) {
+    parts.push('Chain: after the primary target, up to ' + (def.propagation?.maxJumps ?? 0) + ' additional visible enemies, each the nearest to the previous target within ' + (def.propagation?.hopRangeFeet ?? 0) + ' ft, no repeats. Each hop deals floor(roll x (1 - ' + (def.propagation?.decayPercent ?? 0) + '%)^hop) before that target\'s own defenses. One roll, one price.');
   }
   if (def.capability === FLOW_CAPABILITY) {
     parts.push('Flow check: 2d6 per committed action (Quick Draw: +2 stabbing damage on a hit when natural doubles or |d1 - d2| <= pre-roll Flow; miss deals 0 damage; Flow stays 1..4).');
@@ -557,9 +1029,16 @@ function automatedParts(def) {
   if (def.effects?.condition?.kind === 'periodic') {
     parts.push('Cost paid once at cast; scheduled ticks have no additional cost.');
   }
+  if (def.effects?.condition && !def.effects?.save && !def.effects?.critGate) {
+    parts.push('Saving throw: None (applies automatically once confirmed)');
+  }
   const price = def.resourceCost ? `Price: ${def.resourceCost.actionPoints} AP, ${def.resourceCost.mana} mana` : null;
   if (price) parts.push(price);
-  if (def.classPayment?.domain) parts.push(`Typed class price (${def.classPayment.domain})`);
+  if (def.classPayment?.domain) {
+    parts.push(`Typed class price (${def.classPayment.domain})${formatClassPriceNote(def.classPayment)}`);
+    const classDisclosure = buildCostDisclosure({ price: def.resourceCost, classPayment: def.classPayment, viewer: 'public' });
+    if (classDisclosure.privacyNote) parts.push(classDisclosure.privacyNote);
+  }
   const t = def.targeting;
   if (t?.kind === 'self_centered_radius') {
     parts.push(`Target: self-centered ${t.radiusFeet} ft radius (${t.restriction} moves into radius)`);
@@ -569,7 +1048,9 @@ function automatedParts(def) {
   } else if (t?.kind === 'area') {
     parts.push(t.aoeShape === 'line'
       ? `Target: line from the caster, ${t.lengthFeet}×${t.widthFeet} ft (you aim the direction)`
-      : `Target: placed circle, ${t.radiusFeet} ft, range ${t.rangeFeet} ft`);
+      : t.aoeShape === 'cone'
+        ? `Target: 90° cone from the caster’s centre, ${t.rangeFeet} ft reach (you aim the direction; centres on the boundary are included)`
+        : `Target: placed circle, ${t.radiusFeet} ft, range ${t.rangeFeet} ft`);
   }
   else if (t) parts.push(t.selectionMethod === 'lowest_health'
     ? `Target: lowest-HP creature in range, ${t.rangeFeet} ft (${t.restriction})`
@@ -600,7 +1081,54 @@ export function reviewClassId(record, ctx = {}) {
   return extractFlowAuthoringFromRecord(record) ? 'hunter' : 'arcanoneer';
 }
 
+const EXPLAIN_CACHE = new WeakMap();
+
+function explainContextKey(ctx = {}) {
+  return JSON.stringify([
+    ctx?.roomId ?? null,
+    ctx?.classId ?? null,
+    ctx?.shared === true,
+    ctx?.gm === true,
+    ctx?.definitionVersion || 1,
+    ctx?.route ?? null,
+    ctx?.sourceKind ?? null,
+    ctx?.sourceRef ?? null
+  ]);
+}
+
 export function explainExecution(record, ctx = {}) {
+  let cacheBucket = null;
+  let ctxKey = null;
+  if (record && typeof record === 'object') {
+    let snapshot = null;
+    try {
+      snapshot = JSON.stringify(record);
+    } catch (_) {
+      snapshot = null;
+    }
+    if (snapshot !== null) {
+      ctxKey = explainContextKey(ctx);
+      const existing = EXPLAIN_CACHE.get(record);
+      if (existing && existing.snapshot === snapshot && existing.byCtx.has(ctxKey)) {
+        return existing.byCtx.get(ctxKey);
+      }
+      if (existing && existing.snapshot === snapshot) {
+        cacheBucket = existing;
+      } else {
+        cacheBucket = { snapshot, byCtx: new Map() };
+        EXPLAIN_CACHE.set(record, cacheBucket);
+      }
+    }
+  }
+  const view = computeExecutionExplanation(record, ctx);
+  if (cacheBucket && ctxKey !== null) {
+    if (cacheBucket.byCtx.size >= 16) cacheBucket.byCtx.clear();
+    cacheBucket.byCtx.set(ctxKey, view);
+  }
+  return view;
+}
+
+function computeExecutionExplanation(record, ctx = {}) {
   const preserved = authoredInventory(record);
   const p9Minstrel = getP9MinstrelPairSpec(record);
   if (p9Minstrel && !isCreatureRoute(ctx)) {
@@ -654,11 +1182,18 @@ export function explainExecution(record, ctx = {}) {
     const singleTriggerInfo = (!flowRefusal && !weightedCoinBlocker && !trapSpellType && !mixedTriggerInfo) ? singleTriggerBlockerInfo(record, result) : null;
     const triggerInfo = mixedTriggerInfo || singleTriggerInfo;
     const outcomeInfo = (!flowRefusal && !trapSpellType && !triggerInfo) ? rollableTableBlockerInfo(record, result) : null;
-    const blockerInfo = triggerInfo || outcomeInfo;
+    const targetingInfo = (!flowRefusal && !trapSpellType && !triggerInfo && !outcomeInfo) ? targetingBlockerInfo(record, result) : null;
+    const resourceInfo = (!flowRefusal && !trapSpellType && !triggerInfo && !outcomeInfo && !targetingInfo) ? resourceOrComponentBlockerInfo(record, result) : null;
+    const blockerInfo = triggerInfo || outcomeInfo || targetingInfo || resourceInfo;
     const blockerTarget = blockerTargetFor(record, result);
     const blockerKind = trapSpellType ? 'trap-spell-type' : (blockerInfo ? blockerInfo.kind : null);
     const stepGuidance = blockerTarget && blockerInfo
-      ? { stepId: blockerTarget.stepId, controlId: blockerInfo.controlId, alternative: blockerInfo.alternative }
+      ? {
+          stepId: blockerTarget.stepId,
+          controlId: blockerInfo.controlId,
+          alternative: blockerInfo.alternative,
+          ...(blockerInfo.isIncomplete ? { isIncomplete: true } : {})
+        }
       : null;
     const blocked = blockedByHunterFlow || result.reason === AREA_ROLL_UNAPPROVED_REASON || Object.values(DIRECT_SAVE_UNAPPROVED).includes(result.reason);
     const state = blocked ? STATES.BLOCKED : STATES.UNSUPPORTED;

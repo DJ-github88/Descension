@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import TokenAreaCandidate from '../grid/TokenAreaCandidate';
+import TokenSpellEffectCue from './TokenSpellEffectCue';
 import { actorKey, registerRendered, useCombatFeedStore, MAX_GROUPS } from '../../services/acceptedResultFeed';
 // Styles are loaded centrally (App.jsx imports FloatingCombatText.css).
 
@@ -37,6 +38,7 @@ export function TokenCombatFloats({ token, squash = 1 }) {
   return (
     <>
     <TokenAreaCandidate token={token} />
+    <TokenSpellEffectCue tokenKey={key} squash={squash} />
     {shown.length > 0 &&
     <div className="fct-layer" aria-hidden="true" style={squash && squash !== 1 ? { transform: `translateX(-50%) scaleY(${1 / squash})` } : undefined}>
       {hidden > 0 && <div key={`more-${groups[0].id}-${hidden}`} className="fct-group fct-static"><span className="fct-chip fct-more">+{hidden}</span></div>}

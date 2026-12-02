@@ -546,6 +546,67 @@ describe('Project 4 R10 positive outbound privacy projection', function() {
     expect(nestedEquipment.mainHand.damage).to.deep.equal({ dice: '1d8', type: 'slashing', bonus: 2 });
     expect(nestedEquipment.mainHand.armor).to.deep.equal({ value: 2, isPercentage: false });
 
+    // A38: authoredAbility inside equipment projects strictly to 5 scalar fields;
+    // secrets/bearer URLs and unsupported/manual abilities are dropped, and projection is idempotent.
+    const validDraft = {
+      name: 'Ember Pulse',
+      description: 'Public item action',
+      spellType: 'ACTION',
+      typeConfig: { castTimeType: 'IMMEDIATE', school: 'ember' },
+      effectTypes: ['damage'],
+      damageConfig: { damageType: 'direct', elementType: 'ember', formula: '1d6+2', resolution: 'DICE' },
+      targetingConfig: { targetingType: 'single', rangeType: 'ranged', rangeDistance: 30, maxTargets: 1, targetRestrictions: ['enemy'] },
+      resourceCost: { actionPoints: 1, mana: 2 }
+    };
+    const itemAbilityEquipment = roomAccess.projectEquipmentForClient({
+      ring1: {
+        id: 'copy-a38-1',
+        name: 'Emberbrand Signet',
+        type: 'accessory',
+        subtype: 'RING',
+        slots: ['ring'],
+        durability: 'd8',
+        maxDurability: 'd8',
+        isEquipped: true,
+        secretBlob: 'MARKER_EQUIP_ABILITY_SECRET',
+        authoredAbility: {
+          schemaVersion: 1,
+          librarySpellId: 'lib-1',
+          secretBlob: 'MARKER_ABILITY_BLOB',
+          image: BEARER_URL,
+          record: {
+            ...validDraft,
+            authoredDefinitionId: '11111111-1111-4111-8111-111111111111',
+            authoredDraft: validDraft
+          }
+        }
+      },
+      ring2: {
+        id: 'copy-a38-bad',
+        name: 'Manual Relic',
+        type: 'accessory',
+        authoredAbility: {
+          schemaVersion: 1,
+          record: {
+            ...validDraft,
+            effectTypes: ['damage', 'debuff'],
+            debuffConfig: { enabled: true },
+            authoredDefinitionId: '22222222-2222-4222-8222-222222222222',
+            authoredDraft: { ...validDraft, effectTypes: ['damage', 'debuff'], debuffConfig: { enabled: true } }
+          }
+        }
+      }
+    });
+    expectClean('item-ability-equipment', itemAbilityEquipment);
+    expect(Object.keys(itemAbilityEquipment.ring1.authoredAbility).sort()).to.deep.equal([
+      'abilityName', 'capability', 'contentHash', 'definitionId', 'schemaVersion'
+    ]);
+    expect(itemAbilityEquipment.ring1.authoredAbility.definitionId).to.equal('11111111-1111-4111-8111-111111111111');
+    expect(itemAbilityEquipment.ring1.authoredAbility.abilityName).to.equal('Ember Pulse');
+    expect(itemAbilityEquipment.ring2.authoredAbility).to.equal(undefined);
+    const reprojected = roomAccess.projectEquipmentForClient(itemAbilityEquipment);
+    expect(reprojected.ring1.authoredAbility).to.deep.equal(itemAbilityEquipment.ring1.authoredAbility);
+
     // C4B: per-map and root backgrounds use the same positive projector.
     expect(mapData.backgrounds[0].id).to.equal('map-bg');
     expect(mapData.backgrounds[0].thumbnail).to.equal('/assets/public-thumb.png');

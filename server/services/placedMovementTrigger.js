@@ -29,7 +29,7 @@ function conditionAlreadyActiveFromPlaced(moverToken, placement) {
   );
 }
 
-function matchesActorAndRelationship(room, ownerRef, moverRef, eligibility) {
+function matchesActorAndRelationship(room, ownerRef, moverRef, eligibility, authoredRestriction) {
   if (!eligibility || !ownerRef || !moverRef) return false;
   if (eligibility.actorKind === 'creature') {
     if (moverRef.kind !== 'creature') return false;
@@ -37,10 +37,13 @@ function matchesActorAndRelationship(room, ownerRef, moverRef, eligibility) {
     return false;
   }
 
-  const sameActor = profile.sameRef(ownerRef, moverRef);
-  if (sameActor) return false;
+  const rel = eligibility.relationship === 'authored'
+    ? (authoredRestriction || 'enemy')
+    : eligibility.relationship;
 
-  const rel = eligibility.relationship;
+  const sameActor = profile.sameRef(ownerRef, moverRef);
+  if (sameActor) return rel === 'self';
+
   if (rel === 'any') return true;
   if (rel === 'enemy' || rel === 'ally') {
     return actorRelationships.get(room, ownerRef, moverRef) === rel;
@@ -63,7 +66,13 @@ function notifyPlacedChange(room, beforeAudience, runtime = {}) {
   const isPublic = beforeAudience.publicChange || afterAudience.publicChange;
   const allowedUids = isPublic
     ? null
-    : new Set([room.gmId, ...beforeAudience.ownerUids, ...afterAudience.ownerUids]);
+    : new Set([
+        room.gmId,
+        ...beforeAudience.ownerUids,
+        ...(beforeAudience.revealedUids || []),
+        ...afterAudience.ownerUids,
+        ...(afterAudience.revealedUids || [])
+      ]);
 
   const roomSockets = io.sockets?.adapter?.rooms?.get?.(room.id);
   if (!roomSockets) return;
@@ -123,9 +132,9 @@ function evaluateMovement(room, moveEvent, runtime = {}) {
   } catch (_) {
     return results;
   }
-  const creaturesCatalog = room.gameState.creatures || [];
+  const creaturesCatalog = metrics.map?.creatures || room.gameState?.combat?.creatures || room.gameState.creatures || [];
   const candidateIds = currentLedger.placements
-    .filter(p => p && p.location?.mapId === mapId && p.armed === true && p.state !== 'consumed')
+    .filter(p => p && p.location?.mapId === mapId && p.armed === true && p.state !== 'consumed' && p.state !== 'disarmed')
     .map(p => p.placementId);
 
   if (candidateIds.length === 0) return results;
@@ -144,7 +153,7 @@ function evaluateMovement(room, moveEvent, runtime = {}) {
     const eligibility = placement.rulesSnapshot?.triggerEligibility;
     if (!eligibility) continue;
     if (eligibility.voluntaryMoveOnly !== false && !isVoluntaryMove(moveEvent)) continue;
-    if (!matchesActorAndRelationship(room, placement.owner, moverRef, eligibility)) continue;
+    if (!matchesActorAndRelationship(room, placement.owner, moverRef, eligibility, placement.targetingRestriction)) continue;
 
     const moveKey = (typeof actionId === 'string' && actionId.trim().length > 0)
       ? actors.hash({
@@ -187,6 +196,8 @@ function evaluateMovement(room, moveEvent, runtime = {}) {
         timing: { durationText: placement.resolvedEffect.timing.durationText }
       };
       const conditionRecord = buildConditionRecord(moverRef, recordId, synthItem);
+      const expiryMode = placement.rulesSnapshot?.expiry || 'disarm-on-first-trigger';
+      const disarmedOnFire = expiryMode === 'disarm-on-first-trigger';
       const command = {
         version: 1,
         roomId: room.id,
@@ -209,7 +220,10 @@ function evaluateMovement(room, moveEvent, runtime = {}) {
             placementId: placement.placementId,
             family: placement.family,
             abilityName: placement.abilityName,
+            radiusFeet: placement.location.radiusFeet,
+            restriction: placement.targetingRestriction || eligibility.relationship,
             trigger: 'placed-movement-entry',
+            disarmed: disarmedOnFire,
             actionId: typeof actionId === 'string' ? actionId : null,
             condition: placement.resolvedEffect.condition,
             conditionRecordId: recordId
@@ -233,8 +247,18 @@ function evaluateMovement(room, moveEvent, runtime = {}) {
       if (nextLedger && Array.isArray(nextLedger.placements)) {
         const idx = nextLedger.placements.findIndex(p => p.placementId === placement.placementId);
         if (idx >= 0) {
-          const expiryMode = placement.rulesSnapshot?.expiry || 'consume-on-first-trigger';
-          if (expiryMode === 'consume-on-first-trigger') {
+          if (disarmedOnFire) {
+            nextLedger.placements[idx] = {
+              ...nextLedger.placements[idx],
+              armed: false,
+              state: 'disarmed',
+              disarmedReason: 'triggered',
+              disarmedAtCommit: staged.receipt.commitSequence,
+              consumedAtCommit: staged.receipt.commitSequence,
+              consumedBy: actors.clone(moverRef),
+              consumedActionId: typeof actionId === 'string' ? actionId : null
+            };
+          } else if (expiryMode === 'consume-on-first-trigger') {
             nextLedger.placements[idx] = {
               ...nextLedger.placements[idx],
               state: 'consumed',

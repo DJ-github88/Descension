@@ -19,11 +19,15 @@ import { render, screen, fireEvent, cleanup, act, within } from '@testing-librar
 import '@testing-library/jest-dom';
 import CreatureWizardApp, { normalizeCreatureForWizard } from '../../../CreatureWizardApp';
 import CreatureAbilityEditor, { CreatureAbilityDetails } from '../CreatureAuthoredAbility';
+import CreatureLibrary, { placeCreatureOnActiveMap } from '../../library/CreatureLibrary';
+import CreatureAbilityFanOut, { mapCreatureAbility } from '../../../../grid/CreatureAbilityFanOut';
 import { CreatureWizardProvider, retainedCreatureDraft, useCreatureWizardDispatch, wizardActionCreators } from '../../../context/CreatureWizardContext';
 import { CreatureLibraryProvider } from '../../../context/CreatureLibraryContext';
 import { SpellLibraryStateContext, SpellLibraryProvider, useSpellLibraryDispatch } from '../../../../spellcrafting-wizard/context/SpellLibraryContext';
 import useCreatureStore from '../../../../../store/creatureStore';
 import useGameStore from '../../../../../store/gameStore';
+import useMapStore from '../../../../../store/mapStore';
+import { normalizeTokenData } from '../../../../../utils/tokenStateUtils';
 import { definitionFromWizard, definitionSummary } from '../../../../../services/authoredAbility';
 import { itemAbilitySupport } from '../../../../../services/itemAuthoredAbility';
 import { transformAbilityToSpell } from '../../../../../utils/creatureAbilityUtils';
@@ -38,7 +42,7 @@ jest.mock('../../../../spellcrafting-wizard/core/utils/libraryManager', () => ({
   getDefaultLibrary: () => ({ spells: [], categories: [], collections: [] }), loadLibraryFromStorage: () => null, saveLibraryToStorage: () => true,
   categorizeSpell: () => [], generateUniqueId: () => 'generated-id', validateLibraryIntegrity: value => value, createDefaultCategories: () => []
 }));
-jest.mock('../../../../../utils/assetManager', () => ({ getIconUrl: () => 'i.png', getAbilityIconUrl: () => 'i.png', getCustomIconUrl: () => 'i.png' }));
+jest.mock('../../../../../utils/assetManager', () => ({ getIconUrl: () => 'i.png', getAbilityIconUrl: () => 'i.png', getCustomIconUrl: () => 'i.png', getCreatureTokenIconUrl: () => 'i.png' }));
 jest.mock('../../../../../services/spellConsequenceService', () => ({
   ...jest.requireActual('../../../../../services/spellConsequenceService'),
   openCreatureAbility: jest.fn(), refreshAuthoredAbilities: jest.fn(), changeAuthoredAdmission: jest.fn(),
@@ -424,5 +428,317 @@ describe('repeated conversion keeps the full authored data (adapter)', () => {
     expect(first.resourceCost).toEqual(before.resourceCost);
     expect(transformAbilityToSpell(deepFreeze(clone(second)))).toEqual(second);
     expect(source).toEqual(before);
+  });
+});
+
+describe('Ashfang Stalker authoring, library placement, dual-copy isolation, and fan-out', () => {
+  const cinderLanceRecord = () => wizardRecord({
+    name: 'Cinder Lance',
+    description: 'Hurls an ember lance up to 30 ft.',
+    spellType: 'ACTION',
+    typeConfig: { castTimeType: 'IMMEDIATE', school: 'ember' },
+    effectTypes: ['damage'],
+    damageConfig: { damageType: 'direct', elementType: 'ember', formula: '1d6+2', resolution: 'DICE' },
+    targetingConfig: { targetingType: 'single', rangeType: 'ranged', rangeDistance: 30, maxTargets: 1, targetRestrictions: ['any'] },
+    resourceCost: { actionPoints: 2, mana: 3 }
+  }, '20000000-0000-4000-8000-000000000002', 'lib-cinder-lance');
+
+  const rakingClawAbility = () => ({
+    id: 'raking-claw',
+    name: 'Raking Claw',
+    description: 'Vicious slicing rake within 10 ft.',
+    icon: 'Slashing/Axe Slash',
+    spellType: 'ACTION',
+    effectTypes: ['damage'],
+    typeConfig: { school: 'slicing', icon: 'Slashing/Axe Slash', tags: [] },
+    targetingConfig: { targetingType: 'single', rangeType: 'melee', rangeDistance: 10 },
+    resourceCost: { actionPoints: 1, resourceTypes: [], resourceValues: {} },
+    castingConfig: { actionPointCost: 1, castingTime: 'action' },
+    resolution: 'DICE',
+    tags: [],
+    damageConfig: { formula: '1d8+2', damageType: 'direct', elementType: 'slicing' }
+  });
+
+  function PrintedAttackInjector() {
+    const dispatch = useCreatureWizardDispatch();
+    return (
+      <button
+        type="button"
+        onClick={() => dispatch(wizardActionCreators.addAbility(rakingClawAbility()))}
+      >
+        Inject Raking Claw
+      </button>
+    );
+  }
+
+  test('creating, saving, reopening, and editing Ashfang Stalker keeps current <= max and preserves both abilities[] and authoredAbility', async () => {
+    spellsInLibrary = [deepFreeze(cinderLanceRecord())];
+    const onSave = jest.fn();
+
+    const ui = render(
+      <SpellLibraryStateContext.Provider value={{ spells: library() }}>
+        <CreatureLibraryProvider>
+          <CreatureWizardProvider>
+            <PrintedAttackInjector />
+            <CreatureWizardApp initialCreature={null} editMode={false} onSave={onSave} />
+          </CreatureWizardProvider>
+        </CreatureLibraryProvider>
+      </SpellLibraryStateContext.Provider>
+    );
+
+    // Step 1: set creature name & type
+    fireEvent.change(screen.getByLabelText(/Creature Name/i), { target: { value: 'Ashfang Stalker' } });
+    fireEvent.change(screen.getByLabelText(/^Type/i), { target: { value: 'beast' } });
+
+    // Step 2: lower maxHp/maxMana/maxActionPoints from 100/50/6 down to 45/12/4 -> current* must sync!
+    goStep(2);
+    fireEvent.click(screen.getByRole('button', { name: /Combat/i }));
+    fireEvent.change(screen.getByLabelText('Max Health'), { target: { value: '45' } });
+    fireEvent.change(screen.getByLabelText('Max Mana'), { target: { value: '12' } });
+    fireEvent.change(screen.getByLabelText('Max Action Points'), { target: { value: '4' } });
+    expect(screen.getByLabelText('Current HP')).toHaveValue(45);
+    expect(screen.getByLabelText('Current Mana')).toHaveValue(12);
+    expect(screen.getByLabelText('Current AP')).toHaveValue(4);
+
+    // Clamping: attempting to set Current HP above Max Health is clamped to 45
+    fireEvent.change(screen.getByLabelText('Current HP'), { target: { value: '99' } });
+    expect(screen.getByLabelText('Current HP')).toHaveValue(45);
+
+    // Step 3: add printed attack Raking Claw and authored ability Cinder Lance
+    fireEvent.click(screen.getByText('Inject Raking Claw'));
+    goStep(3);
+    pick('lib-cinder-lance');
+    fireEvent.click(screen.getByText('Keep ability on creature'));
+
+    // Step 5: save
+    await saveCreature();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    const created = onSave.mock.calls[0][0];
+    expect(created.name).toBe('Ashfang Stalker');
+    expect(created.stats.maxHp).toBe(45);
+    expect(created.stats.currentHp).toBe(45);
+    expect(created.stats.maxMana).toBe(12);
+    expect(created.stats.currentMana).toBe(12);
+    expect(created.stats.maxActionPoints).toBe(4);
+    expect(created.stats.currentActionPoints).toBe(4);
+    expect(created.abilities).toHaveLength(1);
+    expect(created.abilities[0].name).toBe('Raking Claw');
+    expect(created.authoredAbility.record.name).toBe('Cinder Lance');
+    expect(created.authoredAbility.record.resourceCost).toEqual({ actionPoints: 2, mana: 3 });
+
+    const stored = storeCreature(created.id);
+    expect(stored).toBeDefined();
+    expect(stored.abilities).toHaveLength(1);
+    expect(stored.authoredAbility.record.name).toBe('Cinder Lance');
+    ui.unmount();
+
+    // Reopen through CreatureWizardApp editMode + edit a stat + save again
+    const onSaveEdit = jest.fn();
+    const editUi = render(
+      <SpellLibraryStateContext.Provider value={{ spells: library() }}>
+        <CreatureLibraryProvider>
+          <CreatureWizardProvider>
+            <CreatureWizardApp editMode={true} creatureId={created.id} onSave={onSaveEdit} />
+          </CreatureWizardProvider>
+        </CreatureLibraryProvider>
+      </SpellLibraryStateContext.Provider>
+    );
+
+    goStep(2);
+    fireEvent.click(screen.getByRole('button', { name: /Combat/i }));
+    expect(screen.getByLabelText('Max Health')).toHaveValue(45);
+    expect(screen.getByLabelText('Current HP')).toHaveValue(45);
+    // Lower maxHp to 30 in editMode while current === prevMax -> syncs to 30, then restore to 45
+    fireEvent.change(screen.getByLabelText('Max Health'), { target: { value: '30' } });
+    expect(screen.getByLabelText('Current HP')).toHaveValue(30);
+    fireEvent.change(screen.getByLabelText('Max Health'), { target: { value: '45' } });
+    expect(screen.getByLabelText('Current HP')).toHaveValue(45);
+
+    goStep(3);
+    expect(screen.getByText('Raking Claw')).toBeInTheDocument();
+    expect(screen.getByText(/^Cinder Lance$/, { selector: 'h3' })).toBeInTheDocument();
+
+    await saveCreature();
+    expect(onSaveEdit).toHaveBeenCalledTimes(1);
+    const resaved = storeCreature(created.id);
+    expect(resaved.stats.currentHp).toBe(45);
+    expect(resaved.stats.maxHp).toBe(45);
+    expect(resaved.abilities).toHaveLength(1);
+    expect(resaved.abilities[0].name).toBe('Raking Claw');
+    expect(resaved.authoredAbility.record.name).toBe('Cinder Lance');
+    editUi.unmount();
+  });
+
+  test('normalizeCreatureForWizard clamps legacy currentHp > maxHp and preserves 0 max/current values', () => {
+    const clamped = normalizeCreatureForWizard({
+      id: 'ashfang-legacy',
+      name: 'Ashfang Stalker',
+      stats: { maxHp: 45, currentHp: 100, maxMana: 0, currentMana: 10, maxActionPoints: 4, currentActionPoints: 6 }
+    });
+    expect(clamped.stats.maxHp).toBe(45);
+    expect(clamped.stats.currentHp).toBe(45);
+    expect(clamped.stats.maxMana).toBe(0);
+    expect(clamped.stats.currentMana).toBe(0);
+    expect(clamped.stats.maxActionPoints).toBe(4);
+    expect(clamped.stats.currentActionPoints).toBe(4);
+  });
+
+  test('placing 2 copies via addCreatureToken & CreatureLibrary produces distinct tokens, cloned abilities/authoredAbility, roomId emit, spaced coordinates, and isolated state', async () => {
+    const emit = jest.fn();
+    useGameStore.setState({
+      isGMMode: true,
+      isInMultiplayer: true,
+      multiplayerRoom: { id: 'room-x04' },
+      multiplayerSocket: { connected: true, emit },
+      gridSize: 50,
+      gridOffsetX: 0,
+      gridOffsetY: 0,
+      cameraX: 0,
+      cameraY: 0
+    });
+    useMapStore.setState({ currentMapId: 'map-crypt' });
+
+    const template = {
+      id: 'ashfang-stalker',
+      name: 'Ashfang Stalker',
+      type: 'beast',
+      size: 'medium',
+      stats: { maxHp: 45, currentHp: 45, maxMana: 12, currentMana: 12, maxActionPoints: 4, currentActionPoints: 4 },
+      abilities: [rakingClawAbility()],
+      authoredAbility: { schemaVersion: 1, record: cinderLanceRecord(), librarySpellId: 'lib-cinder-lance' }
+    };
+    useCreatureStore.getState().addCreature(template);
+
+    // Place 2 copies via Library helper / UI action
+    const onCreateNew = jest.fn();
+    render(
+      <CreatureLibraryProvider>
+        <CreatureLibrary onEdit={jest.fn()} onCreateNew={onCreateNew} />
+      </CreatureLibraryProvider>
+    );
+
+    fireEvent.click(screen.getByTitle('Create a new creature'));
+    expect(onCreateNew).toHaveBeenCalledTimes(1);
+
+    const placeCardBtn = screen.getByRole('button', { name: 'Place Ashfang Stalker on Map' });
+    fireEvent.click(placeCardBtn);
+    fireEvent.click(placeCardBtn);
+
+    // Selecting the card enables the toolbar "Place on Map" button too
+    const toolbarPlaceBtn = screen.getByRole('button', { name: 'Place on Map' });
+    expect(toolbarPlaceBtn).toBeDisabled();
+    fireEvent.click(screen.getByText('Ashfang Stalker', { selector: '.compact-creature-name' }));
+    expect(toolbarPlaceBtn).toBeEnabled();
+    fireEvent.click(toolbarPlaceBtn);
+
+    const tokens = useCreatureStore.getState().creatureTokens;
+    expect(tokens).toHaveLength(3);
+    const [t1, t2, t3] = tokens;
+
+    // Distinct IDs and non-overlapping map coordinates
+    expect(t1.id).not.toBe(t2.id);
+    expect(t2.id).not.toBe(t3.id);
+    expect(t1.creatureId).toBe('ashfang-stalker');
+    expect(t2.creatureId).toBe('ashfang-stalker');
+    expect(t1.position).not.toEqual(t2.position);
+    expect(t2.position).not.toEqual(t3.position);
+
+    // Deep-cloned abilities[] and authoredAbility (no shared object references)
+    expect(t1.abilities).toEqual(template.abilities);
+    expect(t2.abilities).toEqual(template.abilities);
+    expect(t1.abilities).not.toBe(t2.abilities);
+    expect(t1.abilities[0]).not.toBe(t2.abilities[0]);
+    expect(t1.abilities[0].damageConfig).not.toBe(t2.abilities[0].damageConfig);
+    expect(t1.authoredAbility).not.toBe(t2.authoredAbility);
+    expect(t1.authoredAbility.record).not.toBe(t2.authoredAbility.record);
+
+    // Server sync payload carries roomId
+    expect(emit).toHaveBeenCalledTimes(3);
+    const sync1 = emit.mock.calls[0][1];
+    const sync2 = emit.mock.calls[1][1];
+    expect(emit.mock.calls[0][0]).toBe('token_created');
+    expect(sync1.roomId).toBe('room-x04');
+    expect(sync2.roomId).toBe('room-x04');
+    expect(sync1.mapId).toBe('map-crypt');
+
+    // Context menu also offers Place on Map (UnifiedContextMenu invokes item.onClick after an 80ms visual delay)
+    const cardWrapper = screen.getByText('Ashfang Stalker', { selector: '.compact-creature-name' }).closest('.creature-card-wrapper');
+    fireEvent.contextMenu(cardWrapper);
+    fireEvent.click(screen.getByText('Place on Map', { selector: '.menu-label-text' }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+    expect(useCreatureStore.getState().creatureTokens).toHaveLength(4);
+
+    // Mutating token 1 HP/Mana/AP down to 0 leaves token 2 untouched
+    act(() => {
+      useCreatureStore.getState().updateCreatureState(t1.id, { currentHp: 0, currentMana: 0, currentActionPoints: 0 }, false);
+    });
+    const updatedTokens = useCreatureStore.getState().creatureTokens;
+    const after1 = updatedTokens.find(t => t.id === t1.id);
+    const after2 = updatedTokens.find(t => t.id === t2.id);
+    expect(after1.state.currentHp).toBe(0);
+    expect(after1.state.currentMana).toBe(0);
+    expect(after1.state.currentActionPoints).toBe(0);
+    expect(after2.state.currentHp).toBe(45);
+    expect(after2.state.currentMana).toBe(12);
+    expect(after2.state.currentActionPoints).toBe(4);
+  });
+
+  test('tokenStateUtils.normalizeTokenData preserves 0 for current and max HP/Mana/AP', () => {
+    const fromZeroStats = normalizeTokenData({
+      id: 't-zero-stats',
+      stats: { maxHp: 0, currentHp: 0, maxMana: 0, currentMana: 0, maxActionPoints: 0, currentActionPoints: 0 }
+    }, 'creature');
+    expect(fromZeroStats.state.currentHp).toBe(0);
+    expect(fromZeroStats.state.currentMana).toBe(0);
+    expect(fromZeroStats.state.currentActionPoints).toBe(0);
+
+    const fromZeroCurrentWithPositiveMax = normalizeTokenData({
+      id: 't-zero-current',
+      stats: { maxHp: 45, currentHp: 0, maxMana: 12, currentMana: 0, maxActionPoints: 4, currentActionPoints: 0 }
+    }, 'creature');
+    expect(fromZeroCurrentWithPositiveMax.state.currentHp).toBe(0);
+    expect(fromZeroCurrentWithPositiveMax.state.currentMana).toBe(0);
+    expect(fromZeroCurrentWithPositiveMax.state.currentActionPoints).toBe(0);
+
+    const fromZeroState = normalizeTokenData({
+      id: 't-zero-state',
+      stats: { maxHp: 45, maxMana: 12, maxActionPoints: 4 },
+      state: { currentHp: 0, currentMana: 0, currentActionPoints: 0 }
+    }, 'creature');
+    expect(fromZeroState.state.currentHp).toBe(0);
+    expect(fromZeroState.state.currentMana).toBe(0);
+    expect(fromZeroState.state.currentActionPoints).toBe(0);
+  });
+
+  test('CreatureAbilityFanOut & mapCreatureAbility extract resourceValues.mana and resourceCost.mana and include creature.authoredAbility', () => {
+    const basicCreatorAbility = {
+      id: 'basic-flame',
+      name: 'Flame Swipe',
+      resourceCost: {
+        actionPoints: 2,
+        resourceTypes: ['mana'],
+        resourceValues: { mana: 4 }
+      },
+      damageConfig: { formula: '1d8+2', elementType: 'ember' }
+    };
+    const mappedBasic = mapCreatureAbility(basicCreatorAbility, 0);
+    expect(mappedBasic.apCost).toBe(2);
+    expect(mappedBasic.manaCost).toBe(4);
+
+    const mappedAuthored = mapCreatureAbility({ schemaVersion: 1, record: cinderLanceRecord() }, 1);
+    expect(mappedAuthored.name).toBe('Cinder Lance');
+    expect(mappedAuthored.apCost).toBe(2);
+    expect(mappedAuthored.manaCost).toBe(3);
+
+    const creatureWithBoth = {
+      id: 'ashfang-stalker',
+      abilities: [rakingClawAbility()],
+      authoredAbility: { schemaVersion: 1, record: cinderLanceRecord(), librarySpellId: null }
+    };
+    render(<CreatureAbilityFanOut abilities={creatureWithBoth.abilities} creature={creatureWithBoth} isOpen={true} />);
+    expect(screen.getByAltText('Raking Claw')).toBeInTheDocument();
+    expect(screen.getByAltText('Cinder Lance')).toBeInTheDocument();
   });
 });

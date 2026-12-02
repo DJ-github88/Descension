@@ -7,6 +7,7 @@ import useCharacterStore from '../../store/characterStore';
 import useMapStore from '../../store/mapStore';
 import useGameStore from '../../store/gameStore';
 import useChatStore from '../../store/chatStore';
+import { resolveCharacterCombatInitiative } from '../../utils/conditionUtils';
 import { getCreatureTokenIconUrl, getIconUrl } from '../../utils/assetManager';
 import './CombatSelectionOverlay.css';
 
@@ -78,7 +79,11 @@ const CombatSelectionOverlay = () => {
             const ownerUid = token.ownerUserId || token.state?.actorContract?.ownerUid || '';
             const charClass = token.character?.class || char.class || 'Hero';
             const agility = token.character?.stats?.agility ?? char.stats?.agility ?? 10;
-            const initiativeMod = Math.floor((agility - 10) / 2);
+            const liveChar = useCharacterStore.getState();
+            const { initiativeMod, rollMode: initiativeRollMode } = resolveCharacterCombatInitiative(
+                { ...token, character: char },
+                { localCharacter: !isInMultiplayer ? liveChar : undefined }
+            );
             const tokenIcon = token.character?.tokenSettings?.customIcon || token.character?.lore?.characterImage || token.tokenIcon || char.tokenSettings?.customIcon || getIconUrl('Arcane/Abstract Rune', 'abilities');
 
             let eligible = true;
@@ -108,6 +113,7 @@ const CombatSelectionOverlay = () => {
                 tokenIcon,
                 agility,
                 initiativeMod,
+                initiativeRollMode,
                 ownerUid,
                 charClass,
                 distinction: `PC · ${charClass}${ownerUid ? ` · ${ownerUid}` : ''} · #${token.id}`,
@@ -192,10 +198,10 @@ const CombatSelectionOverlay = () => {
             onClose={handleCancel}
             title=""
             className="combat-selection-window"
-            defaultSize={{ width: 520, height: 680 }}
-            defaultPosition={{ x: 180, y: 100 }}
+            defaultSize={{ width: 520, height: typeof window !== 'undefined' ? Math.min(580, Math.max(440, window.innerHeight - 130)) : 580 }}
+            defaultPosition={{ x: 350, y: 36 }}
             centered={false}
-            minConstraints={[360, 560]}
+            minConstraints={[360, 420]}
         >
             <div className="combat-window">
                 <div className="combat-header">
@@ -235,6 +241,12 @@ const CombatSelectionOverlay = () => {
                                                 className={`discovery-item ${isSelected ? 'selected' : ''} ${!candidate.eligible ? 'ineligible' : ''}`}
                                                 onClick={() => {
                                                     if (candidate.eligible) {
+                                                        toggleTokenSelection(candidate.tokenId);
+                                                    }
+                                                }}
+                                                onKeyDown={(e) => {
+                                                    if ((e.key === 'Enter' || e.key === ' ' || e.code === 'Space') && candidate.eligible) {
+                                                        e.preventDefault();
                                                         toggleTokenSelection(candidate.tokenId);
                                                     }
                                                 }}

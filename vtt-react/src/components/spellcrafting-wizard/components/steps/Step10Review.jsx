@@ -5,12 +5,17 @@ import { useSpellLibrary, useSpellLibraryDispatch } from '../../context/SpellLib
 import UnifiedSpellCard from '../common/UnifiedSpellCard';
 import WizardStep from '../common/WizardStep';
 import ExecutionCompatibility from '../common/ExecutionCompatibility';
-import { draftSubject, explainExecution } from '../../utils/executionCompatibility';
-import { executeCanonicalSpellSave, validateCanonicalSpellSave } from '../../utils/canonicalSpellSave';
+import { useWizardCompatibility } from '../../utils/useWizardCompatibility';
+import {
+  executeCanonicalSpellSave,
+  validateCanonicalSpellSave,
+  normalizePropagationConfig,
+  normalizeEffectTargetingPropagation
+} from '../../utils/canonicalSpellSave';
 import useAuthStore from '../../../../store/authStore';
-import useGameStore from '../../../../store/gameStore';
 import { saveDisclosureForRecord } from '../common/spellSavePresentation';
 import { triggerDisclosureForRecord } from '../common/spellTriggerPresentation';
+import { formatAuthoredExpiry } from '../common/spellTimingPresentation';
 import { LIBRARY_SPELLS } from '../../../../data/spellLibraryData';
 // Pathfinder styles imported via main.css
 import {
@@ -44,7 +49,10 @@ const Step10Review = ({
   isCompleted,
   onNext,
   onPrevious,
-  onJumpToStep
+  onJumpToStep,
+  onJumpToBlocker,
+  compatibilityView: providedCompatibilityView,
+  compatibilitySubject: providedCompatibilitySubject
 }) => {
   const spellState = useSpellWizardState();
   const wizardDispatch = useSpellWizardDispatch();
@@ -52,18 +60,16 @@ const Step10Review = ({
   const libraryDispatch = useSpellLibraryDispatch();
   const authState = useAuthStore();
   const currentUser = authState?.user ?? null;
-  const storeShared = useGameStore(s => s.isInMultiplayer);
-  const storeGm = useGameStore(s => s.isGMMode);
-  const storeRoom = useGameStore(s => s.multiplayerRoom?.id);
-  const reviewSubject = useMemo(() => draftSubject(spellState), [spellState]);
-  const compatibilityView = useMemo(
-    () => explainExecution(reviewSubject, { roomId: storeRoom, shared: storeShared === true, gm: storeGm === true }),
-    [reviewSubject, storeRoom, storeShared, storeGm]
+  const { subject: reviewSubject, view: compatibilityView } = useWizardCompatibility(
+    spellState,
+    providedCompatibilityView
+      ? { subject: providedCompatibilitySubject, view: providedCompatibilityView }
+      : null
   );
   const blockerTarget = compatibilityView?.blockerTarget || null;
   const canJumpToBlocker = Boolean(
     blockerTarget &&
-    typeof onJumpToStep === 'function' &&
+    (typeof onJumpToBlocker === 'function' || typeof onJumpToStep === 'function') &&
     (!Array.isArray(spellState.wizardFlow) || spellState.wizardFlow.length === 0 ||
       spellState.wizardFlow.some(step => step.id === blockerTarget.stepId))
   );
@@ -107,7 +113,7 @@ const Step10Review = ({
 
   // Map wizard state to a format the UnifiedSpellCard can understand
   const mapWizardStateToPreviewState = () => {
-    const previewSubject = draftSubject(spellState);
+    const previewSubject = reviewSubject;
     // Extract icon from spell state
     const icon = spellState.typeConfig?.icon || extractSpellIcon(spellState) || 'inv_misc_questionmark';
 
@@ -241,25 +247,15 @@ const Step10Review = ({
 
       // Effect-specific targeting (for tagged targeting mode)
       targetingMode: spellState.targetingMode || (spellState.targetingConfig?.targetingType ? 'unified' : 'unified'),
-      effectTargeting: spellState.effectTargeting || (spellState.targetingTags && Object.keys(spellState.targetingTags).length > 0 ? spellState.targetingTags : null),
+      effectTargeting: spellState.effectTargeting
+        ? normalizeEffectTargetingPropagation(spellState.effectTargeting)
+        : (spellState.targetingTags && Object.keys(spellState.targetingTags).length > 0 ? spellState.targetingTags : null),
 
       // Propagation information
-      propagation: spellState.propagation ? {
-        method: spellState.propagation.method || 'none',
-        behavior: spellState.propagation.behavior || '',
-        count: spellState.propagation.parameters?.count || 0,
-        range: spellState.propagation.parameters?.range || 0,
-        decay: spellState.propagation.parameters?.decay || 0,
-        secondaryRadius: spellState.propagation.parameters?.secondaryRadius || 0,
-        spreadRate: spellState.propagation.parameters?.spreadRate || 0,
-        forkCount: spellState.propagation.parameters?.forkCount || 0,
-        // Include all parameters to ensure nothing is missed
-        parameters: spellState.propagation.parameters || {}
-      } : {
-        method: 'none',
-        behavior: '',
-        parameters: {}
-      },
+      propagation: normalizePropagationConfig(
+        spellState.propagation ?? spellState.targetingConfig?.propagation ?? null,
+        { defaultEmpty: true }
+      ),
 
       // Trap configuration
       trapConfig: spellState.trapConfig || null,
@@ -479,6 +475,9 @@ const Step10Review = ({
         materialComponents: spellState.resourceCost?.materialComponents !== undefined
           ? spellState.resourceCost.materialComponents
           : (spellState.materialComponents !== undefined ? spellState.materialComponents : ''),
+        materialComponentRefs: spellState.resourceCost?.materialComponentRefs !== undefined
+          ? spellState.resourceCost.materialComponentRefs
+          : spellState.materialComponentRefs,
         verbalText: spellState.resourceCost?.verbalText !== undefined
           ? spellState.resourceCost.verbalText
           : spellState.verbalText,
@@ -825,7 +824,13 @@ const Step10Review = ({
           }
 
           // For non-progressive debuffs or debuffs not in progressive stages
-          return `${effectName}: ${debuffEffect}${duration ? ` for ${duration}` : ''}`;
+          if (!duration) {
+           return `${effectName}: ${debuffEffect}`;
+          }
+          if (/^(expires at|GM removes|until |permanent$)/i.test(duration)) {
+           return `${effectName}: ${debuffEffect} (${duration})`;
+          }
+          return `${effectName}: ${debuffEffect} for ${duration}`;
         }),
 
       utilityEffects: formatEffects()
@@ -1081,7 +1086,13 @@ const Step10Review = ({
           }
 
           // For non-progressive debuffs or debuffs not in progressive stages
-          return `${effectName}: ${debuffEffect}${duration ? ` for ${duration}` : ''}`;
+          if (!duration) {
+           return `${effectName}: ${debuffEffect}`;
+          }
+          if (/^(expires at|GM removes|until |permanent$)/i.test(duration)) {
+           return `${effectName}: ${debuffEffect} (${duration})`;
+          }
+          return `${effectName}: ${debuffEffect} for ${duration}`;
         } else if (effect.effectType === 'utility') {
           return `${effect.effectName}: ${effect.utilityDescription || ''}`;
         } else if (effect.effectType === 'control') {
@@ -2097,32 +2108,44 @@ const Step10Review = ({
 
     // Process debuff effects
     if (spellState.effectTypes?.includes('debuff') && spellState.debuffConfig) {
+      const formatDebuffReviewDuration = (cfg) => {
+        if (!cfg) return '';
+        if (cfg.durationType === 'gm_manual') return 'GM removes';
+        if (cfg.durationType === 'target_turn_start' || cfg.durationType === 'target_turn_end') {
+          const isStart = cfg.durationType === 'target_turn_start';
+          const val = Number.isSafeInteger(cfg.durationValue) ? cfg.durationValue : 1;
+          const policy = val >= 2
+            ? (isStart ? 'target-start-count' : 'target-end-count')
+            : (isStart ? 'target-next-start' : 'target-next-end');
+          return formatAuthoredExpiry(policy, val >= 2 ? val : undefined) || 'GM removes';
+        }
+        if (cfg.durationType === 'rest') {
+          if (cfg.restType === 'short') return 'until short rest';
+          if (cfg.restType === 'long') return 'until long rest';
+          return '';
+        }
+        if (cfg.durationType === 'permanent') return 'permanent';
+        if (cfg.durationType === 'time') {
+          return `${cfg.durationValue || cfg.duration || 3} ${cfg.durationUnit || 'minutes'}`;
+        }
+        return `${cfg.durationValue || cfg.duration || 3} ${cfg.durationUnit || 'rounds'}`;
+      };
+      const hasSave = spellState.debuffConfig.hasSavingThrow !== false;
+      const resolvedSaveFields = hasSave
+        ? {
+            savingThrow: spellState.debuffConfig.savingThrow || 'constitution',
+            difficultyClass: spellState.debuffConfig.difficultyClass || 15
+          }
+        : {};
+
       // Add main debuff effect
       const debuffEffect = {
         effectType: 'debuff',
-        effectName: 'Debuff',
+        effectName: spellState.debuffConfig.label || 'Debuff',
         debuffEffect: spellState.debuffConfig.debuffType || 'Weakens target',
-        // Add saving throw information
-        savingThrow: spellState.debuffConfig.savingThrow || 'constitution',
-        difficultyClass: spellState.debuffConfig.difficultyClass || 15,
+        ...resolvedSaveFields,
+        duration: formatDebuffReviewDuration(spellState.debuffConfig)
       };
-
-      // Set duration based on durationType
-      if (spellState.debuffConfig.durationType === 'rest') {
-        if (spellState.debuffConfig.restType === 'short') {
-          debuffEffect.duration = 'until short rest';
-        } else if (spellState.debuffConfig.restType === 'long') {
-          debuffEffect.duration = 'until long rest';
-        }
-      } else if (spellState.debuffConfig.durationType === 'permanent') {
-        debuffEffect.duration = 'permanent';
-      } else if (spellState.debuffConfig.durationType === 'time') {
-        // Time-based duration (minutes, hours, etc.)
-        debuffEffect.duration = `${spellState.debuffConfig.durationValue || spellState.debuffConfig.duration || 3} ${spellState.debuffConfig.durationUnit || 'minutes'}`;
-      } else {
-        // Default to turns/rounds
-        debuffEffect.duration = `${spellState.debuffConfig.durationValue || spellState.debuffConfig.duration || 3} ${spellState.debuffConfig.durationUnit || 'rounds'}`;
-      }
 
       // Add progressive stages with spell effects if present
       if (spellState.debuffConfig.progressiveStages && spellState.debuffConfig.progressiveStages.length > 0) {
@@ -2138,9 +2161,10 @@ const Step10Review = ({
             triggerAt: stage.triggerAt,
             statPenalties: formattedStatPenalties,
             spellEffect: stage.spellEffect,
-            // Add saving throw information
-            savingThrow: stage.savingThrow || spellState.debuffConfig.savingThrow || 'constitution',
-            difficultyClass: stage.difficultyClass || spellState.debuffConfig.difficultyClass || 15
+            ...(hasSave ? {
+              savingThrow: stage.savingThrow || spellState.debuffConfig.savingThrow || 'constitution',
+              difficultyClass: stage.difficultyClass || spellState.debuffConfig.difficultyClass || 15
+            } : {})
           };
         });
       }
@@ -2155,9 +2179,8 @@ const Step10Review = ({
             effectType: 'debuff',
             effectName: `${penalty.name || 'Stat'} Reduction`,
             debuffEffect: `${penalty.magnitude || 2}${penalty.magnitudeType === 'percentage' ? '%' : ''} ${penalty.name || 'stat'} decrease`,
-            // Add saving throw information
-            savingThrow: spellState.debuffConfig.savingThrow || 'constitution',
-            difficultyClass: spellState.debuffConfig.difficultyClass || 15,
+            ...resolvedSaveFields,
+            duration: formatDebuffReviewDuration(spellState.debuffConfig),
             // Add conditional trigger information
             conditionalTriggers: [],
           };
@@ -2203,20 +2226,6 @@ const Step10Review = ({
             });
           }
 
-          // Set duration based on durationType
-          if (spellState.debuffConfig.durationType === 'rest') {
-            if (spellState.debuffConfig.restType === 'short') {
-              statDebuffEffect.duration = 'until short rest';
-            } else if (spellState.debuffConfig.restType === 'long') {
-              statDebuffEffect.duration = 'until long rest';
-            }
-          } else if (spellState.debuffConfig.durationType === 'permanent') {
-            statDebuffEffect.duration = 'permanent';
-          } else {
-            // Default to turns/rounds
-            statDebuffEffect.duration = `${spellState.debuffConfig.durationValue || spellState.debuffConfig.duration || 3} ${spellState.debuffConfig.durationUnit || 'rounds'}`;
-          }
-
           effects.push(statDebuffEffect);
         });
       }
@@ -2229,24 +2238,8 @@ const Step10Review = ({
             effectType: 'debuff',
             effectName: effect.name || 'Status Effect',
             debuffEffect: effect.description || 'Applies a negative status effect',
+            duration: formatDebuffReviewDuration(spellState.debuffConfig)
           };
-
-          // Set duration based on durationType
-          if (spellState.debuffConfig.durationType === 'rest') {
-            if (spellState.debuffConfig.restType === 'short') {
-              debuffStatusEffect.duration = 'until short rest';
-            } else if (spellState.debuffConfig.restType === 'long') {
-              debuffStatusEffect.duration = 'until long rest';
-            }
-          } else if (spellState.debuffConfig.durationType === 'permanent') {
-            debuffStatusEffect.duration = 'permanent';
-          } else if (spellState.debuffConfig.durationType === 'time') {
-            // Time-based duration (minutes, hours, etc.)
-            debuffStatusEffect.duration = `${spellState.debuffConfig.durationValue || spellState.debuffConfig.duration || 3} ${spellState.debuffConfig.durationUnit || 'minutes'}`;
-          } else {
-            // Default to turns/rounds
-            debuffStatusEffect.duration = `${spellState.debuffConfig.durationValue || spellState.debuffConfig.duration || 3} ${spellState.debuffConfig.durationUnit || 'rounds'}`;
-          }
 
           effects.push(debuffStatusEffect);
         });
@@ -2662,7 +2655,7 @@ const Step10Review = ({
   };
 
   // Create the mapped spell data for preview
-  const previewSpellData = useMemo(() => mapWizardStateToPreviewState(), [spellState]);
+  const previewSpellData = useMemo(() => mapWizardStateToPreviewState(), [spellState, reviewSubject]);
 
   // Trigger conditions display has been removed from the review step
 
@@ -2685,6 +2678,7 @@ const Step10Review = ({
               key={`wizard-preview-${previewSpellData.name || 'unnamed'}-${previewSpellData.controlConfig ? JSON.stringify(previewSpellData.controlConfig) : 'no-control'}`}
               spell={previewSpellData}
               behaviorRecord={reviewSubject}
+              compatibilityView={compatibilityView}
               variant="wizard"
               showActions={false}
               showDescription={true}
@@ -2859,7 +2853,11 @@ const Step10Review = ({
                   <button
                     type="button"
                     className="exec-compat-jump-btn"
-                    onClick={() => handleEditSection(blockerTarget.stepId)}
+                    onClick={() => (
+                      typeof onJumpToBlocker === 'function'
+                        ? onJumpToBlocker(blockerTarget, compatibilityView?.stepGuidance?.controlId)
+                        : handleEditSection(blockerTarget.stepId)
+                    )}
                   >
                     <FontAwesomeIcon icon={faEdit} className="edit-icon" aria-hidden="true" />
                     <span>{blockerTarget.actionLabel}</span>

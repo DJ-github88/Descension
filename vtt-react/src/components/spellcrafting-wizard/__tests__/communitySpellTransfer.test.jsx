@@ -1,4 +1,6 @@
 import { definitionFromWizard } from '../../../services/authoredAbility';
+import { buildSpellBehaviorModel } from '../components/common/spellBehaviorPresentation';
+import { serializeSpell, deserializeSpell } from '../core/utils/spellSerializer';
 import {
   saveUserSpell,
   shareSpellToCommunity
@@ -208,6 +210,145 @@ function makeAuthoredRimeDraft(overrides = {}) {
     dateCreated: '2026-11-21T10:00:00.000Z',
     lastModified: '2026-11-21T10:00:00.000Z',
     source: 'wizard'
+  };
+}
+
+/**
+ * B44 fixture: compiled single-target channeled spell with optional per-tick
+ * formulas saved under the canonical `channelingConfig.perRoundFormulas.dot_damage`.
+ */
+function makeChannelTickRecord({ name = 'Cinder Ladder', kind = 'damage', tickFormulas = ['1d4', '1d6', '2d6+1'] } = {}) {
+  const isHealing = kind === 'healing';
+  const tickKey = isHealing ? 'hot_healing' : 'dot_damage';
+  const baseFormula = Array.isArray(tickFormulas) && tickFormulas.length ? tickFormulas[0] : '1d4';
+  const duration = Array.isArray(tickFormulas) && tickFormulas.length ? tickFormulas.length : 3;
+  const draft = {
+    name,
+    description: 'A sustained channel with an authored tick recipe.',
+    level: '',
+    school: '',
+    icon: isHealing ? 'spell_holy_heal' : 'spell_fire_flamebolt',
+    spellType: 'CHANNELED',
+    typeConfig: {
+      school: isHealing ? 'sacred' : 'ember',
+      maxChannelDuration: duration,
+      durationUnit: 'TURNS',
+      tickFrequency: 'START_OF_TURN',
+      concentrationDC: 12,
+      dcType: 'CONSTITUTION',
+      breakEffect: 'none',
+      interruptible: true,
+      movementAllowed: false
+    },
+    effectTypes: [kind],
+    effectsMap: { [kind]: true },
+    damageConfig: isHealing
+      ? null
+      : {
+        formula: baseFormula,
+        damageType: 'direct',
+        elementType: 'ember',
+        secondaryElementType: null,
+        canCrit: false,
+        hasDotEffect: false,
+        resolution: 'DICE',
+        savingThrow: false,
+        partialEffect: false
+      },
+    healingConfig: isHealing
+      ? {
+        formula: baseFormula,
+        healingType: 'direct',
+        hasHotEffect: false,
+        hasShieldEffect: false,
+        canCrit: false,
+        resolution: 'DICE',
+        savingThrow: false,
+        partialEffect: false
+      }
+      : null,
+    buffConfig: null,
+    debuffConfig: null,
+    utilityConfig: null,
+    controlConfig: null,
+    summoningConfig: null,
+    transformationConfig: null,
+    purificationConfig: null,
+    restorationConfig: null,
+    rollableTable: null,
+    effectResolutions: { [kind]: 'DICE' },
+    effectMechanicsConfigs: {},
+    mechanicsAvailableEffects: [],
+    combinedEffects: [],
+    mechanicsAvailableCombinedEffects: [],
+    targetingConfig: {
+      rangeType: 'ranged',
+      rangeDistance: 30,
+      targetingType: 'single',
+      maxTargets: 1,
+      selectionMethod: 'manual',
+      targetSelectionMethod: 'manual',
+      movementBehavior: 'static',
+      targetRestrictions: [isHealing ? 'ally' : 'enemy'],
+      aoeShape: 'circle',
+      aoeType: 'sphere',
+      aoeParameters: {}
+    },
+    targetingMode: 'unified',
+    targetingTags: {},
+    effectTargeting: {},
+    durationConfig: { durationType: 'instant' },
+    persistentConfig: {},
+    propagation: { method: 'none', behavior: '', parameters: {} },
+    resourceCost: {
+      components: [],
+      materialComponents: '',
+      actionPoints: 2,
+      actionPointsSelected: true,
+      resourceTypes: ['actionPoints', 'mana'],
+      resourceValues: { actionPoints: 2, mana: 10 },
+      resourceFormulas: {},
+      useFormulas: { actionPoints: false, mana: false },
+      primaryResourceType: 'actionPoints'
+    },
+    mechanicsConfig: { cards: null, combos: null, coins: null, stateRequirements: [], stateOptions: { thresholds: [] } },
+    prophecyOptions: null,
+    cooldownConfig: { cooldownType: 'none', cooldownValue: 0 },
+    triggerConfig: {},
+    trapConfig: {},
+    channelingConfig: {
+      type: 'channeled',
+      maxDuration: duration,
+      durationUnit: 'turns',
+      tickFrequency: 'START_OF_TURN',
+      concentrationDC: 12,
+      dcType: 'CONSTITUTION',
+      interruptible: true,
+      movementAllowed: false,
+      breakEffect: 'none',
+      costValue: 0,
+      costTrigger: 'none',
+      perRoundFormulas: Array.isArray(tickFormulas)
+        ? {
+          [tickKey]: tickFormulas.map((formula, index) => ({
+            round: index + 1,
+            formula,
+            description: `Round ${index + 1} ${kind}`
+          }))
+        }
+        : {}
+    }
+  };
+
+  return {
+    ...JSON.parse(JSON.stringify(draft)),
+    id: `local-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    authoredDefinitionId: '22222222-2222-4222-8222-222222222222',
+    ...(isHealing ? {} : { damageTypes: ['ember'] }),
+    source: 'wizard',
+    isCustom: true,
+    authoredDraft: JSON.parse(JSON.stringify(draft)),
+    serializedData: JSON.stringify(draft)
   };
 }
 
@@ -425,5 +566,117 @@ describe('Community spell transfer contract', () => {
 
     const downloaded = await downloadSpell('doc-real-123');
     expect(downloaded.id).toBe('doc-real-123');
+  });
+
+  test('B44 canonical tick sequence survives community share -> downloaded import with identical card text', async () => {
+    const record = makeChannelTickRecord({
+      name: 'Cinder Ladder',
+      tickFormulas: ['1d4', '1d6', '2d6+1']
+    });
+    const modelBefore = buildSpellBehaviorModel(record, { roomId: 'room-b44', classId: 'arcanoneer', definitionVersion: 1 });
+    const ticksBefore = modelBefore.steps.find((step) => step.id === 'channel-ticks');
+    expect(ticksBefore.summary).toContain('1d4 → 1d6 → 2d6+1');
+    expect(ticksBefore.summary).toContain('across ticks');
+    expect(JSON.stringify(modelBefore)).toContain('1d4 → 1d6 → 2d6+1');
+
+    mockGetDoc.mockImplementation(async (ref) => {
+      if (ref.__path === 'user_spells/local-cinder-ladder') {
+        return { exists: () => true, id: 'local-cinder-ladder', data: () => ({ ...record, userId: 'acct-a' }) };
+      }
+      if (ref.__path.startsWith('users/')) {
+        return { exists: () => true, id: ref.id, data: () => ({ storageUsage: { spells: 0 } }) };
+      }
+      return { exists: () => false, id: ref.id, data: () => undefined };
+    });
+    mockAddDoc.mockResolvedValueOnce({ id: 'community-cinder-ladder' });
+
+    const shared = await shareSpellToCommunity('acct-a', 'local-cinder-ladder');
+    expect(shared).toEqual({ success: true, sharedSpellId: 'community-cinder-ladder' });
+
+    const [, uploaded] = mockAddDoc.mock.calls[0];
+    expect(uploaded.name).toBe('Cinder Ladder');
+    const uploadedRows = uploaded.channelingConfig.perRoundFormulas.dot_damage;
+    expect(uploadedRows.map((row) => row.round)).toEqual([1, 2, 3]);
+    expect(uploadedRows.map((row) => row.formula)).toEqual(['1d4', '1d6', '2d6+1']);
+    expect(uploaded.channelingConfig.perRoundFormulas).not.toHaveProperty('channel_tick');
+    expect(uploaded.damageConfig.formula).toBe('1d4');
+    expect(uploaded.authoredDraft.channelingConfig.perRoundFormulas.dot_damage.map((row) => row.formula))
+      .toEqual(['1d4', '1d6', '2d6+1']);
+    expect(JSON.parse(uploaded.serializedData).channelingConfig.perRoundFormulas.dot_damage.map((row) => row.formula))
+      .toEqual(['1d4', '1d6', '2d6+1']);
+
+    // Community download/import path used by the library.
+    const downloaded = buildDownloadedLibrarySpell(
+      { ...uploaded, id: 'community-cinder-ladder', authorId: 'acct-a', isPublic: true },
+      'community-cinder-ladder',
+      '2026-11-30T20:30:00.000Z'
+    );
+    expect(downloaded.channelingConfig.perRoundFormulas.dot_damage.map((row) => row.formula))
+      .toEqual(['1d4', '1d6', '2d6+1']);
+    const compiledDownload = definitionFromWizard(downloaded, {
+      roomId: 'room-b44',
+      classId: 'arcanoneer',
+      definitionVersion: 1
+    });
+    expect(compiledDownload.ok).toBe(true);
+    expect(compiledDownload.definition.tickEffect.formulas).toEqual(['1d4', '1d6', '2d6+1']);
+
+    const modelAfter = buildSpellBehaviorModel(downloaded, { roomId: 'room-b44', classId: 'arcanoneer', definitionVersion: 1 });
+    const ticksAfter = modelAfter.steps.find((step) => step.id === 'channel-ticks');
+    expect(ticksAfter.summary).toBe(ticksBefore.summary);
+    expect(JSON.stringify(modelAfter)).toContain('1d4 → 1d6 → 2d6+1');
+  });
+
+  test('B44 legacy single-formula control round-trips flat and compiles without a tick sequence', () => {
+    const record = makeChannelTickRecord({
+      name: 'Steady Lantern',
+      tickFormulas: null
+    });
+    expect(record.channelingConfig.perRoundFormulas).toEqual({});
+
+    const compiled = definitionFromWizard(record, {
+      roomId: 'room-b44',
+      classId: 'arcanoneer',
+      definitionVersion: 1
+    });
+    expect(compiled.ok).toBe(true);
+    expect(compiled.definition.tickEffect.formula).toBe('1d4');
+    expect(compiled.definition.tickEffect.formulas).toBeUndefined();
+
+    const roundTrip = deserializeSpell(serializeSpell(record));
+    expect(roundTrip.channelingConfig.perRoundFormulas).toEqual({});
+
+    const model = buildSpellBehaviorModel(roundTrip, { roomId: 'room-b44', classId: 'arcanoneer', definitionVersion: 1 });
+    const ticks = model.steps.find((step) => step.id === 'channel-ticks');
+    expect(ticks.summary).toContain('1d4');
+    expect(ticks.summary).toContain('per tick');
+    expect(ticks.summary).not.toContain('across ticks');
+  });
+
+  test('B44 healing channel saves under hot_healing and keeps the same card sequence', () => {
+    const record = makeChannelTickRecord({
+      name: 'Blooming Tether',
+      kind: 'healing',
+      tickFormulas: ['1d4', '1d6', '2d4+2']
+    });
+    expect(record.channelingConfig.perRoundFormulas).toHaveProperty('hot_healing');
+    expect(record.channelingConfig.perRoundFormulas).not.toHaveProperty('dot_damage');
+
+    const compiled = definitionFromWizard(record, {
+      roomId: 'room-b44',
+      classId: 'arcanoneer',
+      definitionVersion: 1
+    });
+    expect(compiled.ok).toBe(true);
+    expect(compiled.definition.tickEffect.kind).toBe('healing');
+    expect(compiled.definition.tickEffect.formulas).toEqual(['1d4', '1d6', '2d4+2']);
+
+    const roundTrip = deserializeSpell(serializeSpell(record));
+    expect(roundTrip.channelingConfig.perRoundFormulas.hot_healing.map((row) => row.formula))
+      .toEqual(['1d4', '1d6', '2d4+2']);
+
+    const model = buildSpellBehaviorModel(roundTrip, { roomId: 'room-b44', classId: 'arcanoneer', definitionVersion: 1 });
+    const ticks = model.steps.find((step) => step.id === 'channel-ticks');
+    expect(ticks.summary).toContain('Restore 1d4 → 1d6 → 2d4+2 HP across ticks');
   });
 });

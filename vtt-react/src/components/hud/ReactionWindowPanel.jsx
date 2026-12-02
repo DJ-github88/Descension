@@ -18,6 +18,7 @@ import { actionId } from '../../services/authoredAbility';
 import './ReactionWindowPanel.css';
 
 const MOMENTS = ['targeting', 'before_roll', 'after_roll', 'on_hit', 'after_damage', 'follow_up'];
+const HOLD_MOMENTS = ['targeting', 'before_roll', 'after_roll', 'on_hit'];
 const words = value => value.replace(/_/g, ' ');
 const key = ref => `${ref.kind}:${ref.mapId}:${ref.tokenId}:${ref.instanceId}`;
 const name = token => token.character?.name || token.state?.customName || token.name || token.id;
@@ -120,11 +121,31 @@ function GMPrepare({ perform, busy, windows, epoch }) {
 function OwnerIntent({ window: w, perform, busy, closed }) {
   const first = w.intents[0], last = first?.history.slice(-1)[0];
   const [card, setCard] = useState(first?.cardKey || ''), [note, setNote] = useState(last?.note || '');
-  const input = useRef(null), current = w.intents.find(i => i.cardKey === card);
-  useEffect(() => { if (w.status === 'open') input.current?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const input = useRef(null), formRef = useRef(null), prevClosedRef = useRef(closed), current = w.intents.find(i => i.cardKey === card);
+  useEffect(() => {
+    if (w.status !== 'open') return;
+    const active = document.activeElement;
+    const busyElsewhere = Boolean(
+      active &&
+      active !== document.body &&
+      active.closest?.('input, textarea, select, [contenteditable="true"], [role="dialog"]')
+    );
+    if (!busyElsewhere) {
+      input.current?.focus();
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const wasClosed = prevClosedRef.current;
+    prevClosedRef.current = closed;
+    if (!wasClosed && closed && formRef.current?.contains(document.activeElement)) {
+      const overlay = formRef.current.closest('.rw-overlay');
+      const fallback = overlay?.querySelector('.rw-followup-jump') || overlay?.querySelector('.rw-minimize-toggle');
+      fallback?.focus?.();
+    }
+  }, [closed]);
   return <>
     <p>Your private intents only. Silence is allowed. Nothing is reserved; payment and effects remain GM-adjudicated.</p>
-    <form onSubmit={e => { e.preventDefault(); perform(() => changeReactionIntent(w, { cardKey: card, label: card, note })); }}>
+    <form ref={formRef} onSubmit={e => { e.preventDefault(); perform(() => changeReactionIntent(w, { cardKey: card, label: card, note })); }}>
       <fieldset disabled={busy || closed}><legend>Private declaration</legend>
         <label>Card ID or GM-agreed reference<input ref={input} required maxLength={120} pattern={'[a-zA-Z0-9_.:\\/\\-]+'} value={card} onChange={e => setCard(e.target.value)} /></label>
         <label>Private correction / notes<textarea maxLength={500} value={note} onChange={e => setNote(e.target.value)} /></label>
@@ -141,7 +162,13 @@ function OwnerIntent({ window: w, perform, busy, closed }) {
 }
 function WindowCard({ window: w, gm, perform, busy, tick, followUp }) {
   const remaining = Math.max(0, w.remainingMs - (tick - w.receivedAt)), closed = w.status !== 'open' || remaining <= 0;
-  useEffect(() => { if (w.status === 'open' && remaining <= 0) refreshReactionWindows(false); }, [w.status, remaining <= 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  const expired = w.status === 'open' && remaining <= 0;
+  useEffect(() => {
+    if (!expired) return undefined;
+    refreshReactionWindows(false);
+    const poll = setInterval(() => refreshReactionWindows(false), 400);
+    return () => clearInterval(poll);
+  }, [expired, w.windowId]);
   const renderPostHitGuide = () => {
     if (gm) return null;
     if (w.status === 'open' && remaining > 0) {
@@ -213,15 +240,24 @@ function WindowCard({ window: w, gm, perform, busy, tick, followUp }) {
     <p>{w.status === 'closed' ? 'Collection closed — GM manual adjudication required. No execution or payment confirmed.' :
       w.status === 'interrupted' ? 'Collection interrupted — manual GM takeover. No cancellation or refund is implied.' :
         'Full eight-second server window. No Pass required; no normal early close.'}</p>
+    {w.status === 'open' && HOLD_MOMENTS.includes(w.moment) && (
+      <p className="rw-hold-note" role="status">Pending action held while this 8-second window is open. The original action cannot apply until the cutoff or manual GM interruption.</p>
+    )}
     {renderPostHitGuide()}
     {gm ? <>
       <p>GM bundle sealed and immutable. Player choices remain private until cutoff; display order is not resolution priority.</p>
       <details><summary>Your precommitted GM choices</summary><p>{w.gmCommit.note || 'Explicitly no GM declarations.'}</p></details>
       {w.status === 'open' && <button type="button" disabled={busy} onClick={() => perform(() => interruptReactionWindow(w))}>Serious interruption — manual takeover</button>}
-      {w.status === 'closed' && w.review && <div aria-label="GM private review"><h4>Private review — adjudicate manually</h4>{w.review.map(intent => <details key={`${key(intent.reactor)}:${intent.cardKey}`}>
-        <summary>{intent.cardKey} · {intent.withdrawn ? 'withdrawn' : 'declared only'} · {intent.reactor.tokenId}</summary>
-        <ul>{intent.history.map(h => <li key={h.requestId}>Revision {h.revision}: {h.withdrawn ? 'withdrawn' : 'declared/corrected'} — {h.note}</li>)}</ul>
-      </details>)}</div>}
+      {w.status === 'closed' && w.review && (() => {
+        const activeResponses = w.review.filter(intent => !intent.withdrawn);
+        return <div aria-label="GM private review"><h4>Private review — adjudicate manually</h4>
+          {activeResponses.length > 1 && <p className="rw-hold-note" role="status">{activeResponses.length} competing responses collected — display order is not resolution priority. Order simultaneous responses manually (simultaneous ordering is open with HeadQ).</p>}
+          {w.review.length === 0 && <p>No reactions declared before cutoff.</p>}
+          {w.review.map(intent => <details key={`${key(intent.reactor)}:${intent.cardKey}`}>
+            <summary>{intent.cardKey} · {intent.withdrawn ? 'withdrawn' : 'declared only'} · {intent.reactor.tokenId}</summary>
+            <ul>{intent.history.map(h => <li key={h.requestId}>Revision {h.revision}: {h.withdrawn ? 'withdrawn' : 'declared/corrected'} — {h.note}</li>)}</ul>
+          </details>)}</div>;
+      })()}
     </> : <OwnerIntent {...{ window: w, perform, busy, closed }} />}
   </article>;
 }
@@ -231,13 +267,31 @@ export default function ReactionWindowHost() {
   const state = useReactionWindowStore(), [busy, setBusy] = useState(false), [error, setError] = useState(''), [tick, setTick] = useState(performance.now());
   const [selectedWindowId, setSelectedWindowId] = useState('');
   const [connected, setConnected] = useState(() => socket?.connected !== false);
+  const [minimized, setMinimized] = useState(false);
+  const toggleRef = useRef(null);
+  const seenOpenWindowIdsRef = useRef(new Set());
   const triggerProjection = useTriggerOfferStore(s => s?.projection);
   const triggerDeclined = useTriggerOfferStore(s => s?.declined);
   const authoredEntries = useSpellConsequenceStore(s => (!s?.authoredRoomId || s.authoredRoomId === roomId) ? s.authoredEntries : null);
   const followUp = summarizeFollowUpState({ roomId, projection: triggerProjection, declined: triggerDeclined, authoredEntries });
   const generation = getBootstrapGateState().accountGeneration;
   const active = state.windows.some(w => w.status === 'open');
+  const openWindowIdsKey = state.windows.filter(w => w.status === 'open').map(w => w.windowId).join(',');
   useEffect(() => { if (socket && roomId && uid) return bindReactionWindows(socket); }, [socket, roomId, uid, selected, gm, generation]);
+  useEffect(() => {
+    if (!openWindowIdsKey) return;
+    const ids = openWindowIdsKey.split(',');
+    let hasNewOpen = false;
+    for (const id of ids) {
+      if (!seenOpenWindowIdsRef.current.has(id)) {
+        seenOpenWindowIdsRef.current.add(id);
+        hasNewOpen = true;
+      }
+    }
+    if (hasNewOpen) {
+      setMinimized(false);
+    }
+  }, [openWindowIdsKey]);
   useEffect(() => { if (!active) return; const t = setInterval(() => setTick(performance.now()), 100); return () => clearInterval(t); }, [active]);
   useEffect(() => {
     if (!socket) { setConnected(false); return undefined; }
@@ -255,6 +309,7 @@ export default function ReactionWindowHost() {
   const perform = async fn => { setBusy(true); setError(''); try { await fn(); } catch (e) { setError(e.message); } finally { setBusy(false); } };
   if (!socket || !roomId || !uid || isPrivateProjectionIsolated() || state.principal !== reactionPrincipal()) return null;
   if (!connected || !socket.connected) {
+    if (state.windows.length === 0 && !state.pending) return null;
     return createPortal(
       <section className="rw-overlay rw-panel rw-disconnected" role="status" data-post-hit-state="disconnected">
         <p className="rw-choice-row"><span className="rw-choice-pill is-closed">React now · Disconnected</span></p>
@@ -268,21 +323,49 @@ export default function ReactionWindowHost() {
   if (selectedWindow && selectedWindow.status !== 'open') windows.push(selectedWindow);
   return <>
     {gm && <section className="rw-panel" aria-label="GM declaration preparation"><h3>Declaration opportunities</h3><GMPrepare {...{ perform, busy, windows: state.windows, epoch: state.epoch }} /></section>}
-    {(windows.length > 0 || state.status || state.pending || state.interrupted?.length > 0) && createPortal(<section className="rw-overlay rw-panel" aria-label="Private declaration collection">
-      <p className="rw-boundary">Collection only — no automatic payment, reservation, roll or effect.</p>
-      {state.narration.current && <div role="status" aria-live="polite"><strong>{phaseLabel(state.narration.current)}</strong><p>{state.narration.current.text}</p>
-        <button type="button" onClick={advanceWindowNarration}>Dismiss announcement</button></div>}
-      {state.status && <p role="status">{state.status}</p>}{error && <p role="alert">{error}</p>}
-      <button type="button" disabled={busy} onClick={() => perform(() => refreshReactionWindows())}>Check collection status</button>
-      {selectedWindow && <label>Retained opportunity<select value={selectedWindow.windowId} onChange={e => setSelectedWindowId(e.target.value)}>
-        {state.windows.map(w => <option key={w.windowId} value={w.windowId}>{words(w.moment)} · {w.status} · {w.windowId.slice(0, 8)}</option>)}
-      </select></label>}
-      {state.pending && <button type="button" disabled={busy} onClick={() => perform(retryWindowRequest)}>Retry exact pending request</button>}
-      {state.interrupted?.length > 0 && <details><summary>Retained unavailable requests — manual GM handling</summary>
-        <p>These records were not moved into a new window. No execution, payment, cancellation or refund is confirmed.</p>
-        {state.interrupted.map(item => <pre key={item.request.payload.requestId}>{JSON.stringify(item.request.payload, null, 2)}</pre>)}
-      </details>}
-      {windows.map(w => <WindowCard key={w.windowId} {...{ window: w, gm, perform, busy, tick, followUp }} />)}
-    </section>, document.body)}
+    {(windows.length > 0 || state.status || state.pending || state.interrupted?.length > 0) && createPortal(
+      <section
+        className={`rw-overlay rw-panel${minimized ? ' rw-minimized' : ''}`}
+        aria-label="Private declaration collection"
+        onKeyDown={e => {
+          if (e.key === 'Escape' && !minimized && !e.defaultPrevented && !e.target?.closest?.('select')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setMinimized(true);
+            requestAnimationFrame(() => toggleRef.current?.focus());
+          }
+        }}
+      >
+        <div className="rw-header-bar">
+          <span className="rw-header-title">{active ? 'Reaction window open' : 'Private declaration'}</span>
+          <button
+            ref={toggleRef}
+            type="button"
+            className="rw-minimize-toggle"
+            aria-expanded={!minimized}
+            onClick={() => setMinimized(v => !v)}
+          >
+            {minimized ? 'Expand reaction' : 'Minimize'}
+          </button>
+        </div>
+        <div className="rw-body" hidden={minimized}>
+          <p className="rw-boundary">Collection only — no automatic payment, reservation, roll or effect.</p>
+          {state.narration.current && <div role="status" aria-live="polite"><strong>{phaseLabel(state.narration.current)}</strong><p>{state.narration.current.text}</p>
+            <button type="button" onClick={advanceWindowNarration}>Dismiss announcement</button></div>}
+          {state.status && <p role="status">{state.status}</p>}{error && <p role="alert">{error}</p>}
+          <button type="button" disabled={busy} onClick={() => perform(() => refreshReactionWindows())}>Check collection status</button>
+          {selectedWindow && <label>Retained opportunity<select value={selectedWindow.windowId} onChange={e => setSelectedWindowId(e.target.value)}>
+            {state.windows.map(w => <option key={w.windowId} value={w.windowId}>{words(w.moment)} · {w.status} · {w.windowId.slice(0, 8)}</option>)}
+          </select></label>}
+          {state.pending && <button type="button" disabled={busy} onClick={() => perform(retryWindowRequest)}>Retry exact pending request</button>}
+          {state.interrupted?.length > 0 && <details><summary>Retained unavailable requests — manual GM handling</summary>
+            <p>These records were not moved into a new window. No execution, payment, cancellation or refund is confirmed.</p>
+            {state.interrupted.map(item => <pre key={item.request.payload.requestId}>{JSON.stringify(item.request.payload, null, 2)}</pre>)}
+          </details>}
+          {windows.map(w => <WindowCard key={w.windowId} {...{ window: w, gm, perform, busy, tick, followUp }} />)}
+        </div>
+      </section>,
+      document.body
+    )}
   </>;
 }

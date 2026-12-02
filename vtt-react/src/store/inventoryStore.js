@@ -788,6 +788,20 @@ const useInventoryStore = create(persist((set, get) => ({
 
         // If preserveProperties is true, start with a copy of the original item
         // This ensures ALL properties are preserved, even ones we don't explicitly list
+        const cloneItemField = (value) => {
+            if (value === undefined || value === null || typeof value !== 'object') {
+                return value;
+            }
+            if (typeof structuredClone === 'function') {
+                try {
+                    return structuredClone(value);
+                } catch (e) {
+                    // Fallback to JSON deep clone
+                }
+            }
+            return JSON.parse(JSON.stringify(value));
+        };
+
         let inventoryItem;
 
         if (shouldPreserveProperties) {
@@ -797,7 +811,7 @@ const useInventoryStore = create(persist((set, get) => ({
             // Override only the necessary properties
             inventoryItem.id = shouldPreserveId ? libraryItem.id : uuidv4();
             inventoryItem.quantity = options.quantity || 1;
-            inventoryItem.stackable = libraryItem.stackable !== false;
+            inventoryItem.stackable = libraryItem.authoredAbility ? false : (libraryItem.stackable !== false);
 
             // IMPORTANT: Preserve the original item dimensions if they exist
             // Only use the calculated dimensions if the original doesn't have them
@@ -822,13 +836,7 @@ const useInventoryStore = create(persist((set, get) => ({
 
             // Preserve original item references
             inventoryItem.originalItemId = libraryItem.id;
-
-            // IMPORTANT: Preserve originalItemStoreId if it exists
-            // This ensures items that came from inventory and were dropped on the grid
-            // can be properly linked back to their original item store entry
-            if (libraryItem.originalItemStoreId) {
-                inventoryItem.originalItemStoreId = libraryItem.originalItemStoreId;
-            }
+            inventoryItem.originalItemStoreId = libraryItem.originalItemStoreId || libraryItem.id;
 
             // Preserving ALL properties for item
         } else {
@@ -845,22 +853,27 @@ const useInventoryStore = create(persist((set, get) => ({
                 iconId: libraryItem.iconId || libraryItem.icon,
                 imageUrl: libraryItem.imageUrl,
                 weight: parseFloat(libraryItem.weight) || 0.1,
-                value: libraryItem.value || libraryItem.cost,
+                value: cloneItemField(libraryItem.value || libraryItem.cost),
                 quantity: options.quantity || 1,
                 stackable: libraryItem.stackable !== false,
                 maxStackSize: libraryItem.maxStackSize,
                 width: width,
                 height: height,
                 rotation: libraryItem.rotation || 0,
-                shape: libraryItem.shape || undefined,
+                shape: libraryItem.shape ? cloneItemField(libraryItem.shape) : undefined,
                 position: libraryItem.position, // Use provided position if available
 
                 // Preserve important item stats
-                baseStats: libraryItem.baseStats,
-                combatStats: libraryItem.combatStats,
-                utilityStats: libraryItem.utilityStats,
-                weaponStats: libraryItem.weaponStats,
-                slots: libraryItem.slots,
+                baseStats: cloneItemField(libraryItem.baseStats),
+                combatStats: cloneItemField(libraryItem.combatStats),
+                utilityStats: cloneItemField(libraryItem.utilityStats),
+                weaponStats: cloneItemField(libraryItem.weaponStats),
+                slots: cloneItemField(libraryItem.slots),
+                weaponSlot: libraryItem.weaponSlot,
+                hand: libraryItem.hand,
+                offHandType: libraryItem.offHandType,
+                isCustom: libraryItem.isCustom,
+                createdBy: libraryItem.createdBy,
 
                 durability: libraryItem.durability,
                 maxDurability: libraryItem.maxDurability,
@@ -918,7 +931,7 @@ const useInventoryStore = create(persist((set, get) => ({
                 // IMPORTANT: Preserve originalItemStoreId if it exists
                 // This ensures items that came from inventory and were dropped on the grid
                 // can be properly linked back to their original item store entry
-                originalItemStoreId: libraryItem.originalItemStoreId || null
+                originalItemStoreId: libraryItem.originalItemStoreId || libraryItem.id
             };
 
             // Handle currency items

@@ -3,6 +3,14 @@ import { WEAPON_SLOTS, HAND_OPTIONS, WEAPON_SUBTYPES, OFF_HAND_TYPES, ARMOR_QUAL
 import { getIconUrl } from '../../../utils/assetManager';
 import { CURRENCY_TYPES } from '../itemConstants';
 
+const ACCESSORY_CLOTHING_SLOT_SUBTYPES = {
+    ring: 'RING',
+    neck: 'NECKLACE',
+    trinket: 'TRINKET',
+    shirt: 'SHIRT',
+    tabard: 'TABARD'
+};
+
 const StepSlotAndSize = ({ itemData, updateItemData }) => {
                 return (
                     <>
@@ -119,6 +127,10 @@ const StepSlotAndSize = ({ itemData, updateItemData }) => {
                                                             slots: [slot],
                                                             quality
                                                         };
+
+                                                        if ((itemData.type === 'accessory' || itemData.type === 'clothing') && ACCESSORY_CLOTHING_SLOT_SUBTYPES[slot]) {
+                                                            updates.subtype = ACCESSORY_CLOTHING_SLOT_SUBTYPES[slot];
+                                                        }
 
                                                         // Set default off-hand type if selecting off_hand slot
                                                         if (slot === 'off_hand') {

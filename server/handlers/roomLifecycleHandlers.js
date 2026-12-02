@@ -585,7 +585,9 @@ function registerRoomHandlers(ctx) {
 
       socket.join(room.id);
 
-      const roomForEmission = roomAccess.buildRoomProjection(room);
+      const roomForEmission = roomAccess.buildRoomProjection(room, {
+        viewer: { uid: socket.data?.userId || null, isGM: true, room }
+      });
       roomForEmission.deltaSyncCapabilities = getDeltaSyncCapabilities();
 
       socket.emit('room_created', { room: roomForEmission });
@@ -774,7 +776,9 @@ function registerRoomHandlers(ctx) {
         players.set(socket.id, gmPlayer);
         socket.join(room.id);
 
-        const roomForEmission = roomAccess.buildRoomProjection(room);
+        const roomForEmission = roomAccess.buildRoomProjection(room, {
+        viewer: { uid: socket.data?.userId || null, isGM: true, room }
+      });
         roomForEmission.deltaSyncCapabilities = getDeltaSyncCapabilities();
         socket.emit('room_joined', {
           room: roomForEmission,
@@ -819,7 +823,9 @@ function registerRoomHandlers(ctx) {
       const liveRoom = admission.room;
       const player = admission.player;
 
-      const roomForEmission = roomAccess.buildRoomProjection(liveRoom);
+      const roomForEmission = roomAccess.buildRoomProjection(liveRoom, {
+        viewer: { uid, isGM: !!player?.isGM, room: liveRoom }
+      });
       roomForEmission.deltaSyncCapabilities = getDeltaSyncCapabilities();
 
       socket.emit('room_joined', {
@@ -1014,7 +1020,13 @@ function registerRoomHandlers(ctx) {
           respond({ success: false, code: roomAccess.DENIAL_CODES.NOT_ROOM_MEMBER, error: 'Room unavailable' });
           return;
         }
-        respond({ success: true, roomId, projection: roomAccess.buildRoomProjection(live) });
+        respond({
+          success: true,
+          roomId,
+          projection: roomAccess.buildRoomProjection(live, {
+            viewer: { uid, isGM: live.gmId === uid || live.gm?.userId === uid, room: live }
+          })
+        });
         return;
       }
       const classification = await firebaseService.readRoomCheckpoint(roomId);
@@ -1042,7 +1054,7 @@ function registerRoomHandlers(ctx) {
           players: [],
           settings: access.settings || {},
           isPermanent: true,
-          gameState: roomAccess.projectGameStateForClient(gameState)
+          gameState: roomAccess.projectGameStateForClient(gameState, { uid, isGM: access.gmId === uid })
         }
       });
     } catch (error) {

@@ -189,10 +189,10 @@ export default function ItemGeneration({ onContainerCreate, onItemCreated }) {
                 shapeCells: item.shape?.cells
             });
 
-            setPreviewItem(item);
-            generateItem(item);
-            useInventoryStore.getState().addItemFromLibrary(item, { quantity: 1 });
-            if (onItemCreated) onItemCreated(item);
+            const savedItem = generateItem(item) || item;
+            setPreviewItem(savedItem);
+            useInventoryStore.getState().addItemFromLibrary(savedItem, { quantity: 1 });
+            if (onItemCreated) onItemCreated(savedItem);
         }
         setEditingItem(null);
         setEditMode(false);

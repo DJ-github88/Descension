@@ -366,7 +366,7 @@ export const TalentTreeContent = ({
     const characterStore = useCharacterStore();
     const characterClass = customClass || characterStore.class;
     const usesAuthoredTalentGates = ['Gambler', 'Fate Weaver', 'Deathcaller', 'Lichborne', 'Plaguebringer', 'Doomsayer', 'Oracle', 'Druid', 'Hunter'].includes(characterClass);
-    const storedGamblerTalents = usesAuthoredTalentGates ? characterStore.talents : null;
+    const storedTalents = characterStore.talents;
     const level = characterStore.level || 1;
     const currentCharacterId = characterStore.currentCharacterId;
     const primarySpecialization = characterStore.primarySpecialization || '';
@@ -422,14 +422,15 @@ export const TalentTreeContent = ({
         }
     };
 
-    // Sync talents from store on mount / character switch (only when interactive)
+    // Sync talents from store on mount / character switch / store talent updates (only when interactive)
     useEffect(() => {
         if (!readOnly) {
-            setTalents(useCharacterStore.getState().talents || {});
+            const next = useCharacterStore.getState().talents || {};
+            setTalents(prev => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
         } else {
             setTalents({});
         }
-    }, [currentCharacterId, readOnly, characterClass, storedGamblerTalents]);
+    }, [currentCharacterId, readOnly, characterClass, storedTalents]);
 
     // Responsive container sizing. We always measure the scroll container (never
     // the board itself) so a board that grows wider than the viewport can expose

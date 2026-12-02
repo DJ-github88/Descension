@@ -17,7 +17,8 @@ const SERVER_DIR = path.resolve(__dirname, '../..');
 const MOCHA_BIN = path.join(SERVER_DIR, 'node_modules', 'mocha', 'bin', 'mocha.js');
 const TEST_FILES = [
   'tests/placedEffectFoundation.production.test.js',
-  'tests/placedEffectArmed.isolated.test.js'
+  'tests/placedEffectArmed.isolated.test.js',
+  'tests/placedEffectTrapLifecycle.isolated.test.js'
 ];
 
 const REQUIRED_TITLES = [
@@ -25,7 +26,10 @@ const REQUIRED_TITLES = [
   'does not fire on room checkpoint load, already-inside moves, exits, zero displacement, drag frames, teleport, or forced movement',
   'does not trigger again when the same actionId movement is replayed',
   'does not trigger after removal, on other maps, after map deletion, or after grid scale changes',
-  'allows Inscription and Totem families to reuse placement with public non-consuming ally rules without inheriting single-use trap semantics'
+  'allows Inscription and Totem families to reuse placement with public non-consuming ally rules without inheriting single-use trap semantics',
+  'Trap #1 (Frost Snare, movement -10 ft, 10 ft radius): author, exact GM admit, arm, visibility, non-triggers, crossing trigger, payment/target proof, repeated move, rejoin/checkpoint consumed state, and GM removal',
+  'Trap #2 (Sapping Sigil, attribute agility -2, 15 ft radius): same full lifecycle with different effect and 15 ft radius boundary',
+  'Fail-closed verification: toggling test policy approval off refuses armed placement for both traps while allowing unarmed placement'
 ];
 
 function main() {

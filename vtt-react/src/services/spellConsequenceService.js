@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { getStore } from '../store/storeRegistry';
 import { normalizeManagedClassResource } from '../data/classResourceContracts';
+import { getSignedAdapter, evaluateEarningEvent, evaluateRecoveryEvent } from './classResourceRuntime';
 import { canonical, sameExactRef } from './featherSlash';
 import { supportSpell, buildApproval, planSpellCommand, spellReceipt, typedClassValue, ownerRefusal, gmRefusal, P9_SPELL_EXECUTION, recordRoll, OWNER_REAPPROVAL_TEXT } from './spellConsequence';
 import { refOf, findActor, inSharedRoom, refreshActorSnapshot, prepareActorCommand, submitPreparedActorCommand, retryActorCommand,
@@ -12,9 +13,12 @@ import { spellContext, loadLatestSpell, retainLatestSpell, unresolvedSpell } fro
 import { chatLineFor } from './acceptedResultFeed';
 import { draftContext, sameDraftContext, withDiscarded, pickKey } from './targetPick';
 import { retainedOfferId } from './triggerOfferCustody';
-import { replaceAuthoredRegistry } from './authoredAbilityRegistry';
-import { isAuthored, isFormula, isHealth, isDeterministic, isArea, isFormulaBundle, isOutcome, AREA_CAPABILITY, OUTCOME_CAPABILITY, actionId, creatureSelfHealing } from './authoredAbility';
+import { replaceAuthoredRegistry, installedEntries } from './authoredAbilityRegistry';
+import { isAuthored, isFormula, isHealth, isDeterministic, isArea, isChain, isFormulaBundle, isOutcome, AREA_CAPABILITY, CHAIN_CAPABILITY, OUTCOME_CAPABILITY, actionId, creatureSelfHealing } from './authoredAbility';
 import { matchingItemVersions } from './itemAuthoredAbility';
+import { checkVerbalSomaticRequirements } from './spellMaterialPolicy';
+import { ITEM_GRANT_INELIGIBLE_CODES, evaluateEquippedItemEligibility } from './itemAbilityEligibility';
+import { isSignedGrantId, resolveGrantEntryForCharacter } from './grantAbilityRuntime';
 import { conditionContext, loadConditionCustody, retainConditionCommand, retainConditionResolution } from './sharedConditionCustody';
 import { CONDITION_CAPABILITY, EFFECT_CAPABILITY, CHANNELED_CAPABILITY } from './authoredAbility';
 import * as authoredEffect from './authoredEffect';
@@ -23,7 +27,7 @@ import * as classEffect from './classEffect';
 import * as saveBranch from './saveBranch';
 import { onRoomRejoined } from './roomRejoinBus';
 
-export const useSpellConsequenceStore = create(() => ({ owner: null, ownerStatus: null, gmPending: {}, gmStatus: {}, relationshipRevision: 0, relationshipRevisions: {} }));
+export const useSpellConsequenceStore = create(() => ({ owner: null, ownerStatus: null, gmPending: {}, gmStatus: {}, ownPending: null, spellListRoomId: null, closedCodes: {}, relationshipRevision: 0, relationshipRevisions: {}, activeCreatureApprovalId: null }));
 export async function readTargetRelationship(roomId, sourceRef, targetRef) {
   if (!roomId || !sourceRef || !targetRef) return { success: false, code: 'invalid_consequence' };
   const result = await requestActorEvent('actor_relationship_list', { roomId, a: sourceRef, b: targetRef });
@@ -49,7 +53,7 @@ export async function refreshAuthoredAbilities() {
   return result;
 }
 export function authoredRegistryWork() { return loadConditionCustody()?.entries?.['authored-registry'] || null; }
-export async function changeAuthoredAdmission(operation, recordOrRef, classId, sourceRef) {
+export async function changeAuthoredAdmission(operation, recordOrRef, classId, sourceRef, options = {}) {
   const context = conditionContext(), old = authoredRegistryWork();
   if (old && !['accepted', 'failed'].includes(old.phase)) throw Error('Admission outcome unknown. Check the original request before making another change.');
   const result = await refreshAuthoredAbilities();
@@ -67,6 +71,7 @@ export async function changeAuthoredAdmission(operation, recordOrRef, classId, s
       data.definitionVersion = match?.definitionRef.definitionVersion || 1 + Math.max(0, ...result.entries.filter(e => e.definitionRef.definitionId === recordOrRef.authoredDefinitionId).map(e => e.definitionRef.definitionVersion));
     } else {
       data.record = recordOrRef; data.classId = classId;
+      if (options?.itemGranted === true) data.itemGranted = true;
       data.definitionVersion = 1 + Math.max(0, ...result.entries.filter(e => e.definitionRef.definitionId === recordOrRef.authoredDefinitionId).map(e => e.definitionRef.definitionVersion));
     }
   } else data.definitionRef = recordOrRef;
@@ -117,27 +122,54 @@ export const isP9Routed = spellLike => spellSupport(spellLike)?.supported === tr
 export function routeSpellCast(spellLike, origin) {
   const support = spellSupport(spellLike);
   if (!support?.supported) return false;
+  const roomId = gameState().multiplayerRoom?.id;
+  const admitted = roomId && support.definitionId
+    ? installedEntries(roomId).find(e => actionId(e.definitionRef) === support.definitionId)
+    : null;
+  if (admitted?.itemGranted && !origin?.itemGrant) return false;
+  if (origin?.itemGrant) {
+    const itemCheck = evaluateEquippedItemEligibility({ equipment: characterState().equipment, grant: origin.itemGrant });
+    if (!itemCheck.eligible) return false;
+  }
   const triggerOfferId = origin?.triggerOfferId;
   if (triggerOfferId !== undefined && !/^[0-9a-f]{64}$/.test(triggerOfferId)) return false;
   const latest = loadLatestSpell();
+  const routedItemId = origin?.itemGrant?.itemId || null;
+  const retainedItemId = latest?.draft?.itemId || latest?.origin?.itemGrant?.itemId || latest?.approval?.itemGrant?.itemId || null;
+  if (routedItemId && latest?.draft && !unresolvedSpell(latest) && retainedItemId && retainedItemId !== routedItemId) {
+    const context = spellContext();
+    if (context.current()) {
+      const { custody, ...rest } = latest; // eslint-disable-line no-unused-vars
+      retainLatestSpell(context, { ...rest, draft: null });
+      bumpDraft();
+    }
+  }
   const priorAcceptedApprovalId = latest?.phase === 'accepted' && latest?.approval?.spell?.definitionId === support.definitionId
     ? latest.approval.approvalId
     : null;
   useSpellConsequenceStore.setState({ owner: { spellId: support.definitionId, ...(triggerOfferId ? { triggerOfferId } : {}),
+    ...(origin?.itemGrant ? { itemGrant: origin.itemGrant } : {}),
     ...(priorAcceptedApprovalId ? { priorAcceptedApprovalId } : {}),
-    origin: { producer: origin?.producer || 'unknown', slotIndex: origin?.slotIndex ?? null } } });
+    origin: { producer: origin?.producer || 'unknown', slotIndex: origin?.slotIndex ?? null, ...(origin?.itemId ? { itemId: origin.itemId } : {}), ...(origin?.itemGrant ? { itemGrant: origin.itemGrant } : {}) } } });
   return true;
 }
 export const closeOwnerPanel = () => useSpellConsequenceStore.setState({ owner: null });
 
 // A4 uses the same retained-roll slot, payment preparation and GM command custody as A1.
 export const creatureAttempt = () => { const r = loadLatestSpell(); return r?.route === 'creature' ? r : null; };
-export async function openCreatureAbility(sourceRef) {
+export async function openCreatureAbility(sourceRef, approvalId = null) {
+  if (approvalId) {
+    const pending = useSpellConsequenceStore.getState().gmPending?.[approvalId];
+    if (pending) {
+      useSpellConsequenceStore.setState({ creatureOpen: true, activeCreatureApprovalId: approvalId });
+      return;
+    }
+  }
   const latest = loadLatestSpell();
   const activeCreature = latest?.route === 'creature' && !['accepted', 'reconciled'].includes(latest.phase) && (latest.creature?.roll || latest.creature?.resolution || latest.approval);
   if (activeCreature) {
     if (sameExactRef(latest.creature?.source, sourceRef)) {
-      useSpellConsequenceStore.setState({ creatureOpen: true }); return;
+      useSpellConsequenceStore.setState({ creatureOpen: true, activeCreatureApprovalId: latest.approval?.approvalId || null }); return;
     }
     throw Error('Another creature ability action is still open. Finish or explicitly reconcile it before using a different creature.');
   }
@@ -158,7 +190,7 @@ export async function openCreatureAbility(sourceRef) {
     attemptHistory = [...history, evidence];
   }
   retainLatestSpell(context, { route: 'creature', phase: 'draft', ...(attemptHistory.length ? { attemptHistory } : {}), creature: { source: sourceRef, entry, grant, selfAllowed, roll: null, target: null, attemptId: crypto.randomUUID(), actionEpoch: snapshot.actionEpoch, baseCommitSequence: snapshot.commitSequence } });
-  useSpellConsequenceStore.setState({ creatureOpen: true }); bumpDraft();
+  useSpellConsequenceStore.setState({ creatureOpen: true, activeCreatureApprovalId: null }); bumpDraft();
 }
 export function saveCreatureRoll(roll, target) {
   const context = spellContext(), latest = creatureAttempt();
@@ -245,7 +277,7 @@ export async function cancelCreatureAbility() {
   }
   // Explicitly closed evidence is kept in the existing bounded discarded-draft history.
   retainLatestSpell(context, { ...latest, phase: 'reconciled', draft: null, discardedDrafts: latest.draft ? withDiscarded(latest.discardedDrafts, latest.draft) : latest.discardedDrafts });
-  useSpellConsequenceStore.setState({ creatureOpen: false }); bumpDraft();
+  useSpellConsequenceStore.setState({ creatureOpen: false, activeCreatureApprovalId: null }); bumpDraft();
 }
 /** Explicit material revalidation: positive close first, same source/formula/faces, new provenance. */
 export async function revalidateCreatureContext() {
@@ -264,7 +296,7 @@ export async function revalidateCreatureContext() {
   if (!result.success || !snapshot.success || !context.current()) throw Error('Current room context unavailable. Original evidence retained.');
   const source = findActor(c.source), savedSource = result.creatureSources?.find(e => sameExactRef(e.source, c.source)), grant = savedSource?.admission;
   const entry = result.entries.find(e => grant && actionId(e.definitionRef) === actionId(grant.definitionRef));
-  const shape = def => def.effects ? { kind: 'effect', formula: def.effects.direct?.formula ?? null } : { kind: def.effect.kind, formula: def.effect.formula ?? null };
+  const shape = def => def?.effects ? { kind: 'effect', formula: def.effects.direct?.formula ?? null } : def?.tickEffect ? { kind: 'channeled', formula: def.tickEffect.formula ?? null } : { kind: def?.effect?.kind ?? null, formula: def?.effect?.formula ?? null };
   if (!source || !entry || entry.revoked || grant.gmUid !== context.uid || !matchingItemVersions(savedSource.association, [entry], context.roomId).length || (c.roll && shape(entry.canonicalDefinition).formula !== c.roll.reading) || shape(entry.canonicalDefinition).kind !== shape(c.entry.canonicalDefinition).kind)
     throw Error('Exact source, effect or formula is incompatible. Original evidence remains retained for manual reconciliation.');
   if (latest.approval && !latest.pcOffer) {
@@ -312,6 +344,68 @@ async function syncHome(ref, payment) {
   const command = prepareActorCommand([{ ref, expectedRevision: token.state.actorContract.revision, classPayment: { mode: 'sync', before: read.home, after: wanted } }]);
   return submitPreparedActorCommand(command);
 }
+/** Shared A34 authoritative room event mutation (damage_taken, sphere_rolled, note_earned, non_reduction, etc.). */
+export async function submitClassResourceEvent({ ref, domain, event, commandId } = {}) {
+  const adapter = getSignedAdapter(domain);
+  if (!adapter) return { success: false, code: 'unsupported_class_payment' };
+  const read = await readHome(ref);
+  if (read.error) return { success: false, code: read.error };
+  const before = read.home?.domain === domain && read.home.value
+    ? read.home.value
+    : (typeof adapter.defaultHome === 'function' ? adapter.defaultHome() : null);
+  if (!before) return { success: false, code: 'invalid_class_payment' };
+  let evaluated;
+  try {
+    evaluated = evaluateEarningEvent(domain, { before, event });
+  } catch (error) {
+    return { success: false, code: error?.code || 'invalid_class_payment', error: error?.message };
+  }
+  const snapshot = await refreshActorSnapshot();
+  if (!snapshot.success) return snapshot;
+  const token = findActor(ref);
+  if (!token) return { success: false, code: 'actor_not_found' };
+  const command = prepareActorCommand(
+    [{
+      ref,
+      expectedRevision: token.state.actorContract.revision,
+      classPayment: { mode: 'event', domain, event, before: evaluated.before, after: evaluated.after }
+    }],
+    {},
+    commandId ? { commandId } : {}
+  );
+  return submitPreparedActorCommand(command);
+}
+/** Shared A34 authoritative room recovery mutation (short_rest, long_rest, encounter_end, out_of_combat_decay). */
+export async function submitClassResourceRecovery({ ref, domain, recovery, commandId } = {}) {
+  const adapter = getSignedAdapter(domain);
+  if (!adapter) return { success: false, code: 'unsupported_class_payment' };
+  const read = await readHome(ref);
+  if (read.error) return { success: false, code: read.error };
+  const before = read.home?.domain === domain && read.home.value
+    ? read.home.value
+    : (typeof adapter.defaultHome === 'function' ? adapter.defaultHome() : null);
+  if (!before) return { success: false, code: 'invalid_class_payment' };
+  let evaluated;
+  try {
+    evaluated = evaluateRecoveryEvent(domain, { before, recovery });
+  } catch (error) {
+    return { success: false, code: error?.code || 'invalid_class_payment', error: error?.message };
+  }
+  const snapshot = await refreshActorSnapshot();
+  if (!snapshot.success) return snapshot;
+  const token = findActor(ref);
+  if (!token) return { success: false, code: 'actor_not_found' };
+  const command = prepareActorCommand(
+    [{
+      ref,
+      expectedRevision: token.state.actorContract.revision,
+      classPayment: { mode: 'recovery', domain, recovery, before: evaluated.before, after: evaluated.after }
+    }],
+    {},
+    commandId ? { commandId } : {}
+  );
+  return submitPreparedActorCommand(command);
+}
 function describeRefusal(code) {
   return `Not registered (${String(code || 'refused').replace(/_/g, ' ')}) — no payment was recorded.`;
 }
@@ -329,8 +423,10 @@ export function saveSpellDraft({ context: ctx, label, roll, outcome, chosenBranc
   if (latest?.draft && !sameDraftContext(latest.draft.context, ctx)) throw Error('A recorded roll for another spell is retained. Cast it from that spell or discard it first.');
   const { custody, ...rest } = latest || {}; // eslint-disable-line no-unused-vars
   const inheritedOfferId = triggerOfferId !== undefined ? triggerOfferId : latest?.draft?.triggerOfferId;
+  const activeOwnerItemId = useSpellConsequenceStore.getState().owner?.itemGrant?.itemId;
   const draft = { context: ctx, label: String(label || '').slice(0, 80), roll: roll || null,
     ...(outcome ? { outcome } : {}), ...(chosenBranch ? { chosenBranch } : {}),
+    ...(activeOwnerItemId ? { itemId: activeOwnerItemId } : {}),
     targetKey: targetKey || '',
     ...(Array.isArray(targetKeys) ? { targetKeys } : {}), ...(areaOrigin ? { areaOrigin } : {}), ...(areaTarget ? { areaTarget } : {}), ...(inheritedOfferId !== undefined ? { triggerOfferId: inheritedOfferId } : {}),
     at: latest?.draft?.at || Date.now() };
@@ -356,6 +452,7 @@ function spellDraftFromApproval(a) {
 const TERMINAL_PHASES = new Set(['accepted', 'closed', 'declined', 'withdrawn', 'reconciled']);
 const RETIRED_LIMIT = 512;
 const retiredApprovals = new Map();
+const dismissedGmStatuses = new Map();
 function markRetiredApproval(roomId, approvalId) {
   if (!roomId || !approvalId) return;
   let set = retiredApprovals.get(roomId);
@@ -367,29 +464,103 @@ function markRetiredApproval(roomId, approvalId) {
 function isRetiredApproval(roomId, approvalId) {
   return !!(roomId && approvalId && retiredApprovals.get(roomId)?.has(approvalId));
 }
-function closureOutcomeFor(code) {
+function isDismissedGmStatus(roomId, approvalId) {
+  return !!(roomId && approvalId && dismissedGmStatuses.get(roomId)?.has(approvalId));
+}
+export function dismissGmStatus(approvalId) {
+  if (!approvalId) return;
+  const roomId = gameState().multiplayerRoom?.id || '_global';
+  let set = dismissedGmStatuses.get(roomId);
+  if (!set) { set = new Set(); dismissedGmStatuses.set(roomId, set); }
+  if (set.size >= RETIRED_LIMIT && !set.has(approvalId)) set.delete(set.values().next().value);
+  set.add(approvalId);
+  useSpellConsequenceStore.setState(current => {
+    if (!current.gmStatus || !Object.prototype.hasOwnProperty.call(current.gmStatus, approvalId)) return current;
+    const gmStatus = { ...current.gmStatus };
+    delete gmStatus[approvalId];
+    return { gmStatus };
+  });
+}
+export function dismissOwnerStatus() {
+  setOwnerStatus(null);
+}
+const COMPONENT_REFUSAL_CODES = ['verbal_component_blocked', 'somatic_component_blocked', 'component_requirement_unmet'];
+const ITEM_GRANT_CLOSURE_DEFAULTS = Object.freeze({
+  item_not_equipped: 'the granting item is no longer equipped.',
+  item_copy_mismatch: 'the equipped item is not the exact copy that granted this action.',
+  item_broken: 'the granting item is broken and cannot grant its ability until repaired.',
+  item_slot_disabled: 'the off-hand item slot is disabled while a two-handed weapon is equipped.',
+  item_ability_mismatch: 'the equipped item no longer carries the exact saved ability bound to this approval.',
+  item_grant_required: 'this admitted ability requires an active equipped item grant.',
+  item_grant_ineligible: 'the granting item copy is no longer eligible.'
+});
+const MATERIAL_REFUSAL_CODES = ['material_requirement_unmet', 'approval_material_requirement_unmet'];
+const asSentence = text => /[.!?]$/.test(String(text).trim()) ? String(text).trim() : `${String(text).trim()}.`;
+export function closureOutcomeFor(code, reason = null) {
+  if (COMPONENT_REFUSAL_CODES.includes(code)) {
+    const nextStep = code === 'verbal_component_blocked'
+      ? ' Remove Silenced, then submit a fresh approval.'
+      : code === 'somatic_component_blocked'
+        ? ' Remove Bound Hands or free a casting hand, then submit a fresh approval.'
+        : ' Remove the condition that blocks the spell’s verbal or somatic component, then submit a fresh approval.';
+    return {
+      phase: 'closed',
+      message: `${reason || 'The caster no longer meets this spell\'s verbal or somatic component requirement.'} No payment was recorded.${nextStep}`,
+      preserveRoll: false
+    };
+  }
+  if (MATERIAL_REFUSAL_CODES.includes(code)) {
+    const detail = typeof reason === 'string' && reason.trim()
+      ? asSentence(reason)
+      : 'A required linked focus or consumed ingredient is no longer available.';
+    return {
+      phase: 'closed',
+      message: `${detail} No payment was recorded. Add the required reusable focus (or equip it) or the required ingredient quantity in your private inventory, then submit a fresh approval.`,
+      preserveRoll: true
+    };
+  }
   if (code === 'owner_reapproval_required') return { phase: 'reapproval', message: OWNER_REAPPROVAL_TEXT, preserveRoll: false };
   if (code === 'declined') return { phase: 'declined', message: 'Declined by the GM before acceptance — no payment was recorded.', preserveRoll: true };
   if (code === 'withdrawn') return { phase: 'withdrawn', message: 'Withdrawn before GM acceptance — no payment was recorded.', preserveRoll: true };
   if (code === 'consumed') return { phase: 'unresolved', message: 'This approval was already used; the payment was recorded (its receipt is no longer retained). Reconcile with the GM.', preserveRoll: false };
   if (code === 'actor_removed') return { phase: 'closed', message: 'Closed before acceptance (actor removed) — no payment was recorded.', preserveRoll: true };
   if (code === 'combat_clock_changed') return { phase: 'closed', message: 'Closed before acceptance (combat clock changed) — no payment was recorded.', preserveRoll: true };
+  if (ITEM_GRANT_INELIGIBLE_CODES.includes(code)) {
+    const trimmed = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
+    const rawDetail = trimmed || ITEM_GRANT_CLOSURE_DEFAULTS[code] || ITEM_GRANT_CLOSURE_DEFAULTS.item_grant_ineligible;
+    const detail = /[.!?]$/.test(rawDetail) ? rawDetail : `${rawDetail}.`;
+    return { phase: 'closed', message: `Approval stale — closed before acceptance: ${detail} No payment was recorded.`, preserveRoll: false };
+  }
   const label = String(code || 'closed').replace(/_/g, ' ');
   return { phase: 'closed', message: `Closed before acceptance (${label}) — no payment was recorded.`, preserveRoll: true };
 }
 function applyTerminalClosure(context, value) {
   if (!value?.approvalId || !value?.roomId) return;
   markRetiredApproval(value.roomId, value.approvalId);
-  const outcome = closureOutcomeFor(value.code);
+  const outcome = closureOutcomeFor(value.code, value.reason);
   useSpellConsequenceStore.setState(current => {
     const gmPending = { ...current.gmPending };
+    const wasPending = gmPending[value.approvalId];
     delete gmPending[value.approvalId];
     const existingGm = current.gmStatus[value.approvalId];
     let gmStatus = current.gmStatus;
-    if (existingGm && existingGm.phase !== 'accepted') {
-      gmStatus = { ...current.gmStatus, [value.approvalId]: { ...existingGm, phase: outcome.phase, message: outcome.message } };
+    if ((existingGm && existingGm.phase !== 'accepted') || wasPending || (gameState().isGMMode && ITEM_GRANT_INELIGIBLE_CODES.includes(value.code))) {
+      gmStatus = {
+        ...current.gmStatus,
+        [value.approvalId]: {
+          ...(existingGm || {}),
+          phase: outcome.phase,
+          code: value.code,
+          reason: value.reason || null,
+          spellName: wasPending?.approval?.spell?.name || value.spellName || existingGm?.spellName || null,
+          itemGrant: wasPending?.approval?.itemGrant || value.itemGrant || existingGm?.itemGrant || null,
+          message: outcome.message
+        }
+      };
     }
-    return { gmPending, gmStatus, targetProposals: (current.targetProposals || []).filter(p => p.approvalId !== value.approvalId) };
+    const ownPending = current.ownPending?.approval?.approvalId === value.approvalId ? null : current.ownPending;
+    const closedCodes = { ...(current.closedCodes || {}), [value.approvalId]: value.code };
+    return { gmPending, gmStatus, ownPending, closedCodes, targetProposals: (current.targetProposals || []).filter(p => p.approvalId !== value.approvalId) };
   });
   if (!context?.current?.()) return;
   const latest = loadLatestSpell(context);
@@ -417,6 +588,20 @@ function applyTerminalClosure(context, value) {
     });
     return;
   }
+  const directConeReaim = value.code === 'owner_reapproval_required' &&
+    latest.approval?.areaTerms?.aoeShape === 'cone' &&
+    (!latest.approval?.rollAttributes || Object.keys(latest.approval.rollAttributes).length === 0);
+  if (directConeReaim && !latest.draft && latest.approval.roll) {
+    const draft = spellDraftFromApproval(latest.approval);
+    const kept = retainLatestSpell(context, { ...latest, phase: 'withdrawn', closedCode: value.code, draft });
+    bumpDraft();
+    setOwnerStatus({
+      phase: 'withdrawn',
+      latest: kept,
+      message: 'Cone aim or targets changed before GM confirmation — no payment was recorded. Your recorded roll is kept; re-aim the cone and approve again.'
+    });
+    return;
+  }
   const directCircleReplace = value.code === 'owner_reapproval_required' &&
     latest.approval?.areaTerms?.aoeShape === 'circle' &&
     (!latest.approval?.rollAttributes || Object.keys(latest.approval.rollAttributes).length === 0);
@@ -431,18 +616,45 @@ function applyTerminalClosure(context, value) {
     });
     return;
   }
-  const preservedDraft = outcome.preserveRoll && !latest.draft && latest.approval.roll ? { draft: spellDraftFromApproval(latest.approval) } : {};
-  const kept = retainLatestSpell(context, { ...latest, phase: outcome.phase, closedCode: value.code, ...preservedDraft });
-  if (preservedDraft.draft) bumpDraft();
+  // PROP-CHAIN-1: a changed target order (or a target that left sight or range) closes the approval with nothing spent; the recorded roll
+  // is kept so the owner reviews the new chain order and approves again with the same dice.
+  if (value.code === 'owner_reapproval_required' && isChain(latest.approval) && !latest.draft && latest.approval.roll) {
+    const draft = spellDraftFromApproval(latest.approval);
+    const kept = retainLatestSpell(context, { ...latest, phase: 'withdrawn', closedCode: value.code, draft });
+    bumpDraft();
+    setOwnerStatus({
+      phase: 'withdrawn',
+      latest: kept,
+      message: 'The chain targets or their order changed before GM confirmation — no payment was recorded. Your recorded roll is kept; review the new chain order and approve again.'
+    });
+    return;
+  }
+  const preservedDraft = outcome.preserveRoll
+    ? (!latest.draft && latest.approval.roll ? { draft: spellDraftFromApproval(latest.approval) } : {})
+    : { draft: null };
+  const kept = retainLatestSpell(context, { ...latest, phase: outcome.phase, closedCode: value.code, ...(value.reason ? { closedReason: value.reason } : {}), ...preservedDraft });
+  if (preservedDraft.draft !== undefined) bumpDraft();
   setOwnerStatus({ phase: outcome.phase, latest: kept, message: outcome.message });
 }
-export async function sendSpellApproval({ spellId, targetRef, targetRefs, areaOrigin, areaTarget, roll, outcome, chosenBranch, flowCheck, origin, triggerOfferId }) {
+export async function sendSpellApproval({ spellId, targetRef, targetRefs, areaOrigin, areaTarget, roll, outcome, chosenBranch, flowCheck, origin, triggerOfferId, itemGrant }) {
   const context = spellContext();
   if (!context.current()) return setOwnerStatus({ phase: 'refused', message: 'Sign in and join the room to cast with P9.' });
-  const latest = loadLatestSpell(context);
+  let latest = loadLatestSpell(context);
   if (unresolvedSpell(latest)) return setOwnerStatus({ phase: latest.phase, message: 'An unresolved spell approval is retained; check or withdraw it first.', latest });
   const source = ownerSource();
   if (source.error) return setOwnerStatus({ phase: 'refused', message: source.error });
+  const ownerState = useSpellConsequenceStore.getState().owner;
+  const resolvedItemGrant = itemGrant !== undefined ? itemGrant : (origin?.itemGrant ?? ownerState?.itemGrant);
+  if (resolvedItemGrant) {
+    const preCheck = evaluateEquippedItemEligibility({ equipment: characterState().equipment, grant: resolvedItemGrant });
+    if (!preCheck.eligible) return setOwnerStatus({ phase: 'refused', message: `${preCheck.reason} Nothing was submitted.` });
+    const draftItemId = latest?.draft?.itemId || latest?.origin?.itemGrant?.itemId || latest?.approval?.itemGrant?.itemId;
+    if (latest?.draft && draftItemId && draftItemId !== resolvedItemGrant.itemId) {
+      const { custody, ...rest } = latest; // eslint-disable-line no-unused-vars
+      latest = retainLatestSpell(context, { ...rest, draft: null });
+      bumpDraft();
+    }
+  }
   let support = supportSpell({ id: spellId }, characterState());
   if (!support.supported) return setOwnerStatus({ phase: 'refused', message: support.reason });
   if (!support.payment.affordable) return setOwnerStatus({ phase: 'refused', message: support.payment.reason });
@@ -452,19 +664,58 @@ export async function sendSpellApproval({ spellId, targetRef, targetRefs, areaOr
     const synced = await syncHome(source.ref, support.payment.classPayment);
     if (!synced.success) return setOwnerStatus({ phase: 'refused', message: `Class resource sync refused (${synced.code}); nothing submitted.` });
   }
-  const snapshot = await refreshActorSnapshot();
+  let snapshot = await refreshActorSnapshot();
   if (!snapshot.success) return setOwnerStatus({ phase: 'refused', message: `Room snapshot unavailable (${snapshot.code}); nothing submitted.` });
+  if (resolvedItemGrant) {
+    const syncedSource = ownerSource();
+    if (!syncedSource.error) {
+      const serverCheck = evaluateEquippedItemEligibility({ equipment: syncedSource.token?.character?.equipment, grant: resolvedItemGrant });
+      const localCheck = evaluateEquippedItemEligibility({ equipment: characterState().equipment, grant: resolvedItemGrant });
+      if (!localCheck.eligible) return setOwnerStatus({ phase: 'refused', message: `${localCheck.reason} Nothing was submitted.` });
+      if (!serverCheck.eligible && (typeof characterState().syncWithMultiplayerAsync === 'function' || typeof characterState().syncWithMultiplayer === 'function')) {
+        if (typeof characterState().syncWithMultiplayerAsync === 'function') {
+          await characterState().syncWithMultiplayerAsync();
+        } else {
+          characterState().syncWithMultiplayer();
+          await new Promise(resolve => setTimeout(resolve, 60));
+        }
+        snapshot = await refreshActorSnapshot();
+        if (!snapshot.success) return setOwnerStatus({ phase: 'refused', message: `Room snapshot unavailable (${snapshot.code}); nothing submitted.` });
+      }
+    }
+  }
+  if (isSignedGrantId(spellId)) {
+    const syncedSource = ownerSource();
+    if (!syncedSource.error) {
+      const localGrant = resolveGrantEntryForCharacter(spellId, { roomId: snapshot.roomId, character: characterState(), stage: 'approval' });
+      const serverGrant = resolveGrantEntryForCharacter(spellId, { roomId: snapshot.roomId, character: syncedSource.token?.character, stage: 'approval' });
+      if (!localGrant.ok) return setOwnerStatus({ phase: 'refused', message: `${localGrant.reason} Nothing was submitted.` });
+      if (!serverGrant.ok && typeof characterState().syncWithMultiplayer === 'function') {
+        characterState().syncWithMultiplayer();
+        await new Promise(resolve => setTimeout(resolve, 60));
+        snapshot = await refreshActorSnapshot();
+        if (!snapshot.success) return setOwnerStatus({ phase: 'refused', message: `Room snapshot unavailable (${snapshot.code}); nothing submitted.` });
+      }
+    }
+  }
   support = supportSpell({ id: spellId }, characterState());
   const current = ownerSource();
   if (current.error) return setOwnerStatus({ phase: 'refused', message: current.error });
   if (!context.current() || !sameExactRef(source.ref, current.ref)) return setOwnerStatus({ phase: 'refused', message: 'Owner attachment changed during preparation. Review the exact source and approve again.' });
   if (reviewedHealth !== null && reviewedHealth !== healthConsentBasis(support, current)) return setOwnerStatus({ phase: 'refused', message: 'Caster inputs changed while refreshing. Review the updated HP and snapshot, retain your faces, and explicitly approve again; nothing submitted.' });
+  const componentCheck = checkVerbalSomaticRequirements({
+    components: support.components,
+    definition: support.definition,
+    sourceToken: current.token,
+    conditions: current.token?.state?.conditions || [],
+    stage: 'approval'
+  });
+  if (!componentCheck.ok) return setOwnerStatus({ phase: 'refused', message: componentCheck.reason });
   let approval;
-  const ownerState = useSpellConsequenceStore.getState().owner;
   const explicitOfferId = triggerOfferId !== undefined ? triggerOfferId : retainedOfferId({ owner: ownerState, draft: latest?.draft, spellId });
   try {
     approval = buildApproval({ support, tokens: tokens(), sourceRef: current.ref, targetRef, targetRefs, areaOrigin, areaTarget, roomId: snapshot.roomId, mapId: current.mapId,
-      actionEpoch: snapshot.actionEpoch, baseCommitSequence: snapshot.commitSequence, roll, outcome, chosenBranch, flowCheck, approvalId: crypto.randomUUID(), triggerOfferId: explicitOfferId });
+      actionEpoch: snapshot.actionEpoch, baseCommitSequence: snapshot.commitSequence, roll, outcome, chosenBranch, flowCheck, approvalId: crypto.randomUUID(), triggerOfferId: explicitOfferId, ...(resolvedItemGrant ? { itemGrant: resolvedItemGrant } : {}) });
   } catch (error) { return setOwnerStatus({ phase: 'refused', message: error.message }); }
   let retained;
   // P12C-B1: the draft becomes the approval (the record is replaced); discards stay listed.
@@ -499,6 +750,7 @@ async function submitApproval(context, current) {
       return { success: false, code: 'approval_closed' };
     }
     const kept = retainLatestSpell(context, { ...currentLatest, phase: 'awaiting', contentHash: result.contentHash });
+    useSpellConsequenceStore.setState({ ownPending: { approval: retained.approval, contentHash: result.contentHash ?? null, own: true }, spellListRoomId: context.roomId });
     return setOwnerStatus({ phase: 'awaiting', message: 'Awaiting GM adjudication. Nothing is spent until the GM accepts.', latest: kept });
   }
   if (UNKNOWN.includes(result.code)) {
@@ -506,7 +758,7 @@ async function submitApproval(context, current) {
     return setOwnerStatus({ phase: 'unknown', message: 'Outcome unknown. Check this same approval; it will not reroll or pay twice.', latest: kept });
   }
   if (typeof result.code === 'string' && result.code.startsWith('approval_') && result.code !== 'approval_consumed') {
-    applyTerminalClosure(context, { roomId: context.roomId, approvalId: retained.approval.approvalId, contentHash: retained.contentHash, code: result.code.slice('approval_'.length) });
+    applyTerminalClosure(context, { roomId: context.roomId, approvalId: retained.approval.approvalId, contentHash: retained.contentHash, code: result.code.slice('approval_'.length), ...(result.error ? { reason: result.error } : {}) });
     return result;
   }
   const outcome = ownerRefusal(firstSubmission, result.code, result.error);
@@ -537,11 +789,22 @@ export async function withdrawSpellApproval() {
   if (!context.current()) return null;
   if (result.success && result.receipt) { consumeSpellReceipt(result); return result; }
   if (result.success && result.code === 'withdrawn') {
+    useSpellConsequenceStore.setState(current => ({
+      ownPending: current.ownPending?.approval?.approvalId === latest.approval.approvalId ? null : current.ownPending
+    }));
     // P12C-B1 §2: the withdrawn roll returns as a draft for the same spell (re-approve, never reroll).
-    const draft = latest.approval.roll ? spellDraftFromApproval(latest.approval) : null;
+    let draft = latest.approval.roll ? spellDraftFromApproval(latest.approval) : null;
+    let draftClearedForGrant = false;
+    if (draft && isSignedGrantId(latest.approval.spell?.definitionId)) {
+      const currentSupport = supportSpell({ id: latest.approval.spell.definitionId }, characterState());
+      if (!currentSupport?.supported || currentSupport.reading?.reading !== latest.approval.roll.reading) {
+        draft = null;
+        draftClearedForGrant = true;
+      }
+    }
     const kept = retainLatestSpell(context, { ...latest, phase: 'withdrawn', result, draft });
     bumpDraft();
-    return setOwnerStatus({ phase: 'withdrawn', message: `Withdrawn before GM acceptance — no payment was recorded. ${draft ? 'Your recorded roll is kept for this spell.' : 'Prior consent terms remain retained; review changed terms before approving again.'}`, latest: kept });
+    return setOwnerStatus({ phase: 'withdrawn', message: `Withdrawn before GM acceptance — no payment was recorded. ${draft ? 'Your recorded roll is kept for this spell.' : draftClearedForGrant ? "Your recorded roll was cleared because this grant's rank or eligibility changed." : 'Prior consent terms remain retained; review changed terms before approving again.'}`, latest: kept });
   }
   if (['approval_consumed', 'retry_window_expired'].includes(result.code)) {
     const outcome = ownerRefusal(false, result.code);
@@ -554,7 +817,7 @@ export async function reapproveSpell() {
   const context = spellContext(), latest = loadLatestSpell(context);
   if (latest?.phase !== 'reapproval') return null;
   // M5 composition + M4A: an attribute-reading immediate part is revalued with the retained immediate faces, like a formula action.
-  const scaled = isFormula(latest.approval) || isArea(latest.approval) || isFormulaBundle(latest.approval);
+  const scaled = isFormula(latest.approval) || isArea(latest.approval) || isChain(latest.approval) || isFormulaBundle(latest.approval);
   if (scaled && latest.approval.source.characterId !== characterState().currentCharacterId) throw Error('Return to the original character to review this formula.');
   if (['condition', 'effect', 'channeled'].includes(latest.approval.spell.kind) && !isFormulaBundle(latest.approval)) {
     if (latest.approval.source.characterId !== characterState().currentCharacterId) throw Error('Return to the original character to review this consent.');
@@ -585,7 +848,7 @@ export async function reapproveSpell() {
         ? { areaOrigin: current.token.position, areaTarget: { x: current.token.position.x + latest.approval.areaTarget.x - latest.approval.areaOrigin.x, y: current.token.position.y + latest.approval.areaTarget.y - latest.approval.areaOrigin.y } }
         : { areaOrigin: latest.approval.areaOrigin, areaTarget: latest.approval.areaTarget }), roomId: snapshot.roomId,
       mapId: latest.approval.source.mapId, actionEpoch: snapshot.actionEpoch, baseCommitSequence: snapshot.commitSequence, roll, outcome: latest.approval.outcome, chosenBranch: latest.approval.chosenBranch, flowCheck: latest.approval.flowCheck, approvalId: crypto.randomUUID(),
-      triggerOfferId: latest.approval.triggerOfferId });
+      triggerOfferId: latest.approval.triggerOfferId, ...(latest.approval.itemGrant ? { itemGrant: latest.approval.itemGrant } : {}) });
   } catch (error) {
     if (latest.closedCode === 'owner_reapproval_required' && latest.approval?.areaTerms?.aoeShape === 'line' && latest.approval?.roll) {
       const draft = spellDraftFromApproval(latest.approval);
@@ -606,7 +869,7 @@ export async function reapproveSpell() {
 export function restoreOwnerStatus() {
   const latest = loadLatestSpell();
   if (!latest || latest.route === 'creature') return null;
-  const closedMessage = latest.phase === 'closed' ? closureOutcomeFor(latest.closedCode).message : null;
+  const closedMessage = latest.phase === 'closed' ? closureOutcomeFor(latest.closedCode, latest.closedReason).message : null;
   const messages = { awaiting: 'Awaiting GM adjudication. Nothing is spent until the GM accepts.', unknown: 'Outcome unknown. Check this same approval.',
     reapproval: OWNER_REAPPROVAL_TEXT, accepted: 'Accepted.', refused: describeRefusal(latest.result?.code),
     withdrawn: 'Withdrawn before GM acceptance — no payment was recorded.', declined: 'Declined by the GM before acceptance — no payment was recorded.', prepared: 'Prepared; check this same approval.',
@@ -622,7 +885,7 @@ function applyOwnerClass(view, approval) {
   const store = getStore('characterStore'), state = store.getState();
   const payment = approval?.classPayment;
   if (!payment) return 'no-class-payment';
-  if (payment.domain === 'hunterFlow') return 'room-authoritative';
+  if (getSignedAdapter(payment.domain)?.allowClientSync === false) return 'room-authoritative';
   const personal = typedClassValue(state.classResource, state.class, payment.domain);
   if (canonical(personal) !== canonical(payment.before)) {
     // A sheet edit during the pending window is preserved, never silently lost.
@@ -641,7 +904,7 @@ async function applyOwnerClassFromHome(view) {
   const read = await readHome(view.receipt.source);
   const store = getStore('characterStore'), state = store.getState();
   if (!read.home || !roomResourceProjection()) return;
-  if (read.home.domain === 'hunterFlow') return;
+  if (getSignedAdapter(read.home.domain)?.allowClientSync === false) return;
   // Repair N4: without device custody the prior sheet value is preserved before replacement.
   const prior = state.roomActorRecoveryCandidates || [];
   if (canonical(typedClassValue(state.classResource, state.class, read.home.domain)) !== canonical(read.home.value)) {
@@ -690,16 +953,33 @@ export function consumeSpellReceipt(result, { historical = false } = {}) {
     const perTarget = (recorded.targets || []).map(t => `${name(t.ref)} ${t.finalAmount}${t.adjustmentReason ? ` (${t.adjustmentReason})` : ''}`).join(', ');
     const areaShapeDesc = recorded.areaTerms?.aoeShape === 'line'
       ? `area line ${recorded.areaTerms?.lengthFeet}×${recorded.areaTerms?.widthFeet} ft`
-      : `area circle ${recorded.areaTerms?.radiusFeet} ft`;
+      : recorded.areaTerms?.aoeShape === 'cone'
+        ? `90° area cone ${recorded.areaTerms?.rangeFeet} ft from the caster`
+        : `area circle ${recorded.areaTerms?.radiusFeet} ft`;
     return `${recorded.sourceName} → [${perTarget}]: ${recorded.spellName} (${areaShapeDesc}) · ${recorded.roll.mode} [${recorded.roll.dice.map(group => group.faces.join(', ')).join(' | ')}] ${recorded.roll.constant >= 0 ? '+' : '-'} ${Math.abs(recorded.roll.constant)} = ${recorded.roll.total}; GM total ${adjudication.finalAmount} ${recorded.kind === 'healing' ? 'healing' : (recorded.damageTypes || []).join('/')}. Accepted receipt ${receipt.commandId}.`;
+  };
+  const chainLine = () => {
+    const name = ref => { const t = ref && findActor(ref); return t?.character?.name || t?.state?.customName || t?.name || (ref?.kind === 'character' ? 'A character' : 'A creature'); };
+    const missed = recorded.primaryHit === false;
+    const perHop = (recorded.targets || []).map(t => (t.reached === false
+      ? `#${(t.hopIndex ?? 0) + 1} ${name(t.ref)} not reached`
+      : `#${(t.hopIndex ?? 0) + 1} ${name(t.ref)} ${missed && (t.hopIndex ?? 0) === 0 ? 'missed' : t.finalAmount}${t.adjustmentReason ? ` (${t.adjustmentReason})` : ''}`)).join(' → ') + (missed ? ' — primary miss stopped the chain; the cast price was paid once' : '');
+    const chainDesc = `chain ${recorded.chainTerms?.behavior}, ${recorded.chainTerms?.hopRangeFeet} ft hop, ${recorded.chainTerms?.decayPercent}% decay`;
+    return `${recorded.sourceName} → [${perHop}]: ${recorded.spellName} (${chainDesc}) · ${recorded.roll.mode} [${recorded.roll.dice.map(group => group.faces.join(', ')).join(' | ')}] ${recorded.roll.constant >= 0 ? '+' : '-'} ${Math.abs(recorded.roll.constant)} = ${recorded.roll.total}; GM total ${adjudication.finalAmount} ${recorded.kind === 'healing' ? 'healing' : (recorded.damageTypes || []).join('/')}. Accepted receipt ${receipt.commandId}.`;
   };
   const flowNote = Number.isSafeInteger(recorded.preRollFlow) && Number.isSafeInteger(recorded.postRollFlow) ? ` Flow ${recorded.preRollFlow}→${recorded.postRollFlow}/4.` : '';
   const outcomeNote = recorded.capability === OUTCOME_CAPABILITY && recorded.outcome && recorded.chosenBranch
     ? ` (${recorded.outcome.summary} → ${recorded.chosenBranch.label})`
     : '';
+  const channeledTickFormulaText = tickEffect => (Array.isArray(tickEffect?.formulas) && tickEffect.formulas.length > 1 ? tickEffect.formulas.join(' → ') : tickEffect?.formula);
   const channeledLine = () => { const n = names();
-    return `${n.source} → ${n.target}: ${recorded.spellName} channel ${recorded.combination?.outcome === 'replaced' ? `replaced instance ${recorded.combination.replacesInstanceId}` : 'started'} (instance ${recorded.conditionInstanceId}) · ${recorded.channel?.rangeFeet} ft range · ${recorded.tickEffect?.formula} ${recorded.tickEffect?.kind === 'healing' ? 'healing' : (recorded.tickEffect?.damageTypes || []).join('/')}/tick (${recorded.resolution?.timing?.durationText}). Accepted receipt ${receipt.commandId}.`; };
-  const fullLine = recorded.capability === AREA_CAPABILITY ? areaLine() : recorded.kind === 'class-effect' ? classLine() : recorded.kind === 'channeled' ? channeledLine() : recorded.kind === 'effect' ? effectLine() : recorded.kind === 'condition' ? `${recorded.spellName}: canonical Stunned applied. Instance ${recorded.conditionInstanceId}. ${recorded.resolution.timing.durationText} — GM removes. Accepted receipt ${receipt.commandId}.` : `${self ? `${recorded.sourceName} (Self)` : `${recorded.sourceName} → ${recorded.targetName}`}: ${recorded.spellName}${outcomeNote} · ${recorded.roll.mode} [${recorded.roll.dice.map(group => group.faces.join(', ')).join(' | ')}] ${recorded.roll.constant >= 0 ? '+' : '-'} ${Math.abs(recorded.roll.constant)} = ${recorded.roll.total}; GM final ${adjudication.finalAmount} ${recorded.kind === 'healing' ? 'healing' : (recorded.damageTypes || []).join('/')}${self && Number.isFinite(recorded.actualHealing) ? `; actual HP restored ${recorded.actualHealing}` : ''}${adjudication.adjustmentReason ? ` (${adjudication.adjustmentReason})` : ''}.${flowNote} Accepted receipt ${receipt.commandId}.`;
+    return `${n.source} → ${n.target}: ${recorded.spellName} channel ${recorded.combination?.outcome === 'replaced' ? `replaced instance ${recorded.combination.replacesInstanceId}` : 'started'} (instance ${recorded.conditionInstanceId}) · ${recorded.channel?.rangeFeet} ft range · ${channeledTickFormulaText(recorded.tickEffect)} ${recorded.tickEffect?.kind === 'healing' ? 'healing' : (recorded.tickEffect?.damageTypes || []).join('/')}/tick (${recorded.resolution?.timing?.durationText}). Accepted receipt ${receipt.commandId}.`; };
+  const settlementNote = recorded.settlement && recorded.settlement.tempHpAbsorbed > 0
+    ? `; ${recorded.settlement.tempHpAbsorbed} temp HP absorbed, ${recorded.settlement.baseHpLost} base HP lost`
+    : recorded.settlement && recorded.settlement.appliedAmount > 0
+      ? `; ${recorded.settlement.baseHpLost} base HP lost`
+      : '';
+  const fullLine = recorded.capability === AREA_CAPABILITY ? areaLine() : recorded.capability === CHAIN_CAPABILITY ? chainLine() : recorded.kind === 'class-effect' ? classLine() : recorded.kind === 'channeled' ? channeledLine() : recorded.kind === 'effect' ? effectLine() : recorded.kind === 'condition' ? `${recorded.spellName}: canonical Stunned applied. Instance ${recorded.conditionInstanceId}. ${recorded.resolution.timing.durationText} — GM removes. Accepted receipt ${receipt.commandId}.` : `${self ? `${recorded.sourceName} (Self)` : `${recorded.sourceName} → ${recorded.targetName}`}: ${recorded.spellName}${outcomeNote} · ${recorded.roll.mode} [${recorded.roll.dice.map(group => group.faces.join(', ')).join(' | ')}] ${recorded.roll.constant >= 0 ? '+' : '-'} ${Math.abs(recorded.roll.constant)} = ${recorded.roll.total}; GM final ${adjudication.finalAmount} ${recorded.kind === 'healing' ? 'healing' : (recorded.damageTypes || []).join('/')}${self && Number.isFinite(recorded.actualHealing) ? `; actual HP restored ${recorded.actualHealing}` : ''}${settlementNote}${adjudication.adjustmentReason ? ` (${adjudication.adjustmentReason})` : ''}.${flowNote} Accepted receipt ${receipt.commandId}.`;
   let line = fullLine; try {line = chatLineFor(result, fullLine);} catch (_) { line = null; } // P13A §4: never name actors this viewer cannot see
   if (!historical && line && chat && !chat.getState().notifications.combat.some(note => note.id === id)) chat.getState().addNotification('combat', {
     id, type: 'combat', receiptId: id, timestamp: new Date(receipt.acceptedAt).toISOString(),
@@ -709,7 +989,9 @@ export function consumeSpellReceipt(result, { historical = false } = {}) {
   useSpellConsequenceStore.setState(current => {
     const gmPending = { ...current.gmPending }; delete gmPending[view.approvalId];
     const gmStatus = { ...current.gmStatus, ...(current.gmStatus[view.approvalId] ? { [view.approvalId]: { phase: 'accepted', checkpointRevision: view.receipt.checkpointRevision, message: `Accepted · ${durabilityLabel(view.receipt, view.status)}` } } : {}) };
-    return { gmPending, gmStatus, targetProposals: (current.targetProposals || []).filter(p => p.approvalId !== view.approvalId) };
+    const ownPending = current.ownPending?.approval?.approvalId === view.approvalId ? null : current.ownPending;
+    const activeCreatureApprovalId = current.activeCreatureApprovalId === view.approvalId ? null : current.activeCreatureApprovalId;
+    return { gmPending, gmStatus, ownPending, activeCreatureApprovalId, targetProposals: (current.targetProposals || []).filter(p => p.approvalId !== view.approvalId) };
   });
   const context = spellContext();
   const creature = loadLatestSpell(context);
@@ -725,7 +1007,7 @@ export function consumeSpellReceipt(result, { historical = false } = {}) {
         startCooldown(latest.origin, latest.cooldown, view.receipt.adjudication.definitionId);
       }
       const kept = retainLatestSpell(context, { ...latest, phase: 'accepted', result });
-      setOwnerStatus({ phase: 'accepted', message: `Accepted · ${durabilityLabel(view.receipt, view.status)}. ${recorded.capability === OUTCOME_CAPABILITY && recorded.outcome && recorded.chosenBranch ? `${recorded.outcome.summary} → ${recorded.chosenBranch.label}. GM final ${adjudication.finalAmount}.` : recorded.kind === 'class-effect' ? `${classOutcomeText(recorded)}. GM final ${adjudication.finalAmount}. Partially automated: see the not-automated items.` : recorded.kind === 'effect' ? `${recorded.save && recorded.branch === 'saved' ? `${saveBranch.recordedText(recorded.save, 'saved')}: no ${authoredEffect.conditionLabel(recorded.condition)}.` : `${recorded.save ? `${saveBranch.recordedText(recorded.save, recorded.branch)}: ` : ''}${authoredEffect.conditionLabel(recorded.condition)} ${recorded.combination?.outcome === 'refreshed' ? 'refreshed (duration restarts; value not stacked), ' : ''}instance ${recorded.conditionInstanceId} · ${recorded.resolution.timing.durationText} — ${authoredEffect.policyText(recorded.expiryPolicy, recorded.occurrences)}.`}${recorded.direct ? ` GM final ${adjudication.finalAmount}.` : ''}` : recorded.kind === 'condition' ? `Canonical Stunned instance ${recorded.conditionInstanceId}. ${recorded.resolution.timing.durationText} — GM removes.` : recorded.kind === 'channeled' ? `Channel ${recorded.combination?.outcome === 'replaced' ? `replaced instance ${recorded.combination.replacesInstanceId}` : 'started'} (instance ${recorded.conditionInstanceId}) · ${recorded.channel?.rangeFeet} ft range · ${recorded.tickEffect?.formula} ${recorded.tickEffect?.kind === 'healing' ? 'healing' : (recorded.tickEffect?.damageTypes || []).join('/')}/tick (${recorded.resolution?.timing?.durationText}).` : `GM final ${adjudication.finalAmount}.`}`, latest: kept });
+      setOwnerStatus({ phase: 'accepted', message: `Accepted · ${durabilityLabel(view.receipt, view.status)}. ${recorded.capability === OUTCOME_CAPABILITY && recorded.outcome && recorded.chosenBranch ? `${recorded.outcome.summary} → ${recorded.chosenBranch.label}. GM final ${adjudication.finalAmount}.` : recorded.kind === 'class-effect' ? `${classOutcomeText(recorded)}. GM final ${adjudication.finalAmount}. Partially automated: see the not-automated items.` : recorded.kind === 'effect' ? `${recorded.save && recorded.branch === 'saved' ? `${saveBranch.recordedText(recorded.save, 'saved')}: no ${authoredEffect.conditionLabel(recorded.condition)}.` : `${recorded.save ? `${saveBranch.recordedText(recorded.save, recorded.branch)}: ` : ''}${authoredEffect.conditionLabel(recorded.condition)} ${recorded.combination?.outcome === 'refreshed' ? 'refreshed (duration restarts; value not stacked), ' : ''}instance ${recorded.conditionInstanceId} · ${recorded.resolution.timing.durationText} — ${authoredEffect.policyText(recorded.expiryPolicy, recorded.occurrences)}.`}${recorded.direct ? ` GM final ${adjudication.finalAmount}.` : ''}` : recorded.kind === 'condition' ? `Canonical Stunned instance ${recorded.conditionInstanceId}. ${recorded.resolution.timing.durationText} — GM removes.` : recorded.kind === 'channeled' ? `Channel ${recorded.combination?.outcome === 'replaced' ? `replaced instance ${recorded.combination.replacesInstanceId}` : 'started'} (instance ${recorded.conditionInstanceId}) · ${recorded.channel?.rangeFeet} ft range · ${channeledTickFormulaText(recorded.tickEffect)} ${recorded.tickEffect?.kind === 'healing' ? 'healing' : (recorded.tickEffect?.damageTypes || []).join('/')}/tick (${recorded.resolution?.timing?.durationText}).` : `GM final ${adjudication.finalAmount}.`}`, latest: kept });
     } else if (view.receipt.source?.characterId === characterState().currentCharacterId) {
       applyOwnerClassFromHome(view);
     }
@@ -738,29 +1020,76 @@ const setGm = (approvalId, status) => useSpellConsequenceStore.setState(current 
 export async function refreshSpellApprovals() {
   const context = spellContext(), socket = gameState().multiplayerSocket, roomId = context.roomId;
   if (!roomId) return null;
-  const latestBefore = loadLatestSpell(context);
+  const principalOk = () => (typeof context.principalCurrent === 'function' ? context.principalCurrent() : context.current());
+  const latestBefore = context.current() ? loadLatestSpell(context) : null;
   const queryId = latestBefore?.approval?.approvalId && !['accepted', 'reconciled'].includes(latestBefore.phase) ? latestBefore.approval.approvalId : undefined;
   const result = await requestActorEvent('actor_spell_list', queryId ? { roomId, approvalId: queryId } : { roomId });
-  if (!context.current() || gameState().multiplayerSocket !== socket) return { success: false, code: 'retired_principal' };
+  if (!principalOk() || gameState().multiplayerSocket !== socket) return { success: false, code: 'retired_principal' };
   if (!result?.success) return result;
   const gmPending = {};
+  let ownPending = null;
   for (const entry of result.pending || []) {
     const id = entry.approval?.approvalId;
+    if (entry.own && entry.approval?.roomId === roomId && entry.approval?.source?.kind !== 'creature' && !isRetiredApproval(roomId, id)) {
+      ownPending = entry;
+    }
     if (!entry.own && id && !isRetiredApproval(roomId, id) && useSpellConsequenceStore.getState().gmStatus[id]?.phase !== 'accepted') {
       gmPending[id] = entry;
     }
   }
-  useSpellConsequenceStore.setState({ gmPending, targetProposals: result.targetProposals || [] });
+  useSpellConsequenceStore.setState({ gmPending, ownPending, spellListRoomId: roomId, targetProposals: result.targetProposals || [] });
+  if (gameState().isGMMode && Array.isArray(result.recentClosed)) {
+    const updates = {};
+    const currentStatus = useSpellConsequenceStore.getState().gmStatus || {};
+    for (const item of result.recentClosed) {
+      const id = item?.approvalId;
+      if (!id || isRetiredApproval(roomId, id) || isDismissedGmStatus(roomId, id)) continue;
+      if (currentStatus[id]?.phase === 'accepted') continue;
+      if (!ITEM_GRANT_INELIGIBLE_CODES.includes(item.code) && !item.itemGrant) continue;
+      const outcome = closureOutcomeFor(item.code, item.reason);
+      updates[id] = {
+        ...(currentStatus[id] || {}),
+        phase: outcome.phase,
+        code: item.code,
+        reason: item.reason || null,
+        spellName: item.spellName || currentStatus[id]?.spellName || null,
+        itemGrant: item.itemGrant || currentStatus[id]?.itemGrant || null,
+        message: outcome.message
+      };
+      markRetiredApproval(roomId, id);
+    }
+    if (Object.keys(updates).length) {
+      useSpellConsequenceStore.setState(current => ({
+        gmStatus: { ...current.gmStatus, ...updates }
+      }));
+    }
+  }
   if (result.closedApproval && result.closedApproval.roomId === roomId) {
     applyTerminalClosure(context, result.closedApproval);
   } else if (result.consumedReceipt?.success && result.consumedReceipt?.receipt) {
     consumeSpellReceipt(result.consumedReceipt, { historical: true });
   } else if (queryId) {
-    const ownPending = (result.pending || []).find(e => e.own && e.approval?.approvalId === queryId);
-    const latestNow = loadLatestSpell(context);
-    if (ownPending && latestNow?.approval?.approvalId === queryId && ['unknown', 'prepared'].includes(latestNow.phase) && !isRetiredApproval(roomId, queryId)) {
-      const kept = retainLatestSpell(context, { ...latestNow, phase: 'awaiting', ...(ownPending.contentHash ? { contentHash: ownPending.contentHash } : {}) });
-      setOwnerStatus({ phase: 'awaiting', message: 'Awaiting GM adjudication. Nothing is spent until the GM accepts.', latest: kept });
+    const serverOwn = ownPending?.approval?.approvalId === queryId ? ownPending : null;
+    const serverCreature = gmPending?.[queryId]?.approval?.source?.kind === 'creature' ? gmPending[queryId] : null;
+    const latestNow = context.current() ? loadLatestSpell(context) : null;
+    if ((serverOwn || (latestNow?.route === 'creature' && serverCreature)) && latestNow?.approval?.approvalId === queryId && ['unknown', 'prepared'].includes(latestNow.phase) && !isRetiredApproval(roomId, queryId)) {
+      const matched = serverOwn || serverCreature;
+      const kept = retainLatestSpell(context, { ...latestNow, phase: 'awaiting', ...(matched.contentHash ? { contentHash: matched.contentHash } : {}) });
+      if (serverOwn) {
+        setOwnerStatus({ phase: 'awaiting', message: 'Awaiting GM adjudication. Nothing is spent until the GM accepts.', latest: kept });
+      } else {
+        useSpellConsequenceStore.setState({ creatureMessage: 'Validated. Nothing spent. Review and confirm the final amount.' });
+      }
+    }
+  }
+  if (ownPending && !result.closedApproval && !result.consumedReceipt) {
+    const currentStatus = useSpellConsequenceStore.getState().ownerStatus;
+    if (!currentStatus?.latest?.approval || currentStatus.latest.approval.approvalId !== ownPending.approval.approvalId) {
+      setOwnerStatus({
+        phase: 'awaiting',
+        message: 'Awaiting GM adjudication. Nothing is spent until the GM accepts.',
+        latest: { approval: ownPending.approval, contentHash: ownPending.contentHash ?? null, phase: 'awaiting' }
+      });
     }
   }
   for (const saved of Object.values(loadConditionCustody()?.entries || {})) {
@@ -805,7 +1134,7 @@ export function saveGmConditionResolution(approvalId, resolution) {
   retainConditionResolution(conditionContext(), approvalId, resolution);
   bumpDraft();
 }
-export async function gmAcceptSpell(approvalId, { finalAmount, reason, adjudicated, branch, targetOutcomes, hit }) {
+export async function gmAcceptSpell(approvalId, { finalAmount, reason, adjudicated, branch, targetOutcomes, hit, defense, verdict, verdictNote, tieRulings }) {
   const entry = useSpellConsequenceStore.getState().gmPending[approvalId];
   if (!entry) return setGm(approvalId, { phase: 'refused', message: 'Approval is no longer pending in this room. Check the original command or refresh the pending list; do not rebuild it.' });
   // M1: class-effect commands are retained in the same custody as authored commands (original-command recovery).
@@ -818,7 +1147,7 @@ export async function gmAcceptSpell(approvalId, { finalAmount, reason, adjudicat
   let command;
   try {
     const plan = planSpellCommand({ approval: entry.approval, contentHash: entry.contentHash, tokens: tokens(), roomId: snapshot.roomId, mapId: entry.approval.source.mapId,
-      finalAmount, reason, adjudicated, resolution: gmConditionResolution(approvalId), branch, targetOutcomes, hit });
+      finalAmount, reason, adjudicated, resolution: gmConditionResolution(approvalId), branch, targetOutcomes, hit, defense, verdict, verdictNote, tieRulings });
     command = prepareActorCommand(plan.entries, plan.extra);
     if (authored) retainConditionCommand(context, `authored-spell:${approvalId}`, { kind: 'authored-execution', phase: 'prepared', command });
   } catch (error) {
@@ -855,10 +1184,38 @@ export async function gmDeclineSpell(approvalId) {
   if (result.success && result.receipt) { consumeSpellReceipt(result); return result; }
   if (result.success) {
     markRetiredApproval(gameState().multiplayerRoom?.id, approvalId);
-    useSpellConsequenceStore.setState(current => { const gmPending = { ...current.gmPending }; delete gmPending[approvalId]; return { gmPending }; });
+    useSpellConsequenceStore.setState(current => {
+      const gmPending = { ...current.gmPending }; delete gmPending[approvalId];
+      const activeCreatureApprovalId = current.activeCreatureApprovalId === approvalId ? null : current.activeCreatureApprovalId;
+      return { gmPending, activeCreatureApprovalId };
+    });
     return setGm(approvalId, { phase: 'declined', message: 'Declined before acceptance; no payment was recorded.' });
   }
+  const staleMatch = /^approval_(item_.*)$/.exec(result.code || '');
+  if (staleMatch) {
+    applyTerminalClosure(spellContext(), {
+      roomId: gameState().multiplayerRoom?.id,
+      approvalId,
+      code: staleMatch[1],
+      reason: result.error
+    });
+    return result;
+  }
   return setGm(approvalId, { phase: 'refused', message: `Decline not confirmed (${result.code}).` });
+}
+export async function cancelPendingCreatureApproval(approvalId) {
+  const latest = creatureAttempt();
+  if (latest && latest.approval?.approvalId === approvalId && !['accepted', 'reconciled'].includes(latest.phase)) {
+    return cancelCreatureAbility();
+  }
+  const result = await gmDeclineSpell(approvalId);
+  if (result?.success) {
+    useSpellConsequenceStore.setState(current => ({
+      creatureOpen: false,
+      activeCreatureApprovalId: current.activeCreatureApprovalId === approvalId ? null : current.activeCreatureApprovalId
+    }));
+  }
+  return result;
 }
 
 export function registerSpellConsequenceHandlers({ socket }) {
@@ -880,6 +1237,7 @@ export function registerSpellConsequenceHandlers({ socket }) {
   };
   const accepted = result => { if (live()) consumeSpellReceipt(result); };
   const targetPending = value => { if (live() && value?.roomId === gameState().multiplayerRoom?.id) refreshSpellApprovals(); };
+  const authoredUpdated = value => { if (live() && value?.roomId === gameState().multiplayerRoom?.id) refreshAuthoredAbilities(); };
   const relationshipUpdated = value => {
     const currentRoomId = gameState().multiplayerRoom?.id;
     if (!live() || !value?.roomId || value.roomId !== currentRoomId) return;
@@ -909,6 +1267,7 @@ export function registerSpellConsequenceHandlers({ socket }) {
   };
   socket.on('actor_spell_pending', pending); socket.on('actor_spell_closed', closed); socket.on('actor_consequence_accepted', accepted); socket.on('room_save_status', saved);
   socket.on('actor_spell_target_pending', targetPending);
+  socket.on('actor_authored_updated', authoredUpdated);
   socket.on('actor_relationship_updated', relationshipUpdated);
   const unsubscribe = onRoomRejoined(event => {
     if (live() && event.socket === socket && event.roomId === gameState().multiplayerRoom?.id) {
@@ -922,7 +1281,7 @@ export function registerSpellConsequenceHandlers({ socket }) {
       }));
     }
   });
-  return () => { active = false; unsubscribe(); socket.off('actor_relationship_updated', relationshipUpdated); socket.off('actor_spell_target_pending', targetPending); socket.off('actor_spell_pending', pending); socket.off('actor_spell_closed', closed); socket.off('actor_consequence_accepted', accepted); socket.off('room_save_status', saved); };
+  return () => { active = false; unsubscribe(); socket.off('actor_relationship_updated', relationshipUpdated); socket.off('actor_authored_updated', authoredUpdated); socket.off('actor_spell_target_pending', targetPending); socket.off('actor_spell_pending', pending); socket.off('actor_spell_closed', closed); socket.off('actor_consequence_accepted', accepted); socket.off('room_save_status', saved); };
 }
 
 

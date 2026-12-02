@@ -9,6 +9,40 @@
 
 import { getWeaponDamageNotation, getWeaponDamageType, getWeaponRange, getWeaponAttackAttribute } from '../utils/weaponIntegration';
 import { WEAPON_TYPE_META } from '../constants/weaponTypeMeta';
+import { isItemBroken, isOffHandDisabled, buildItemGrantForEquipped } from '../services/itemAbilityEligibility';
+import { itemAbilitySupport } from '../services/itemAuthoredAbility';
+
+function buildEquippedItemAbilityAction(item, slotName) {
+    if (!item || isItemBroken(item) || !item.authoredAbility) return null;
+    const support = itemAbilitySupport(item.authoredAbility);
+    if (!support?.ok) return null;
+    const itemGrant = buildItemGrantForEquipped(item, slotName);
+    if (!itemGrant) return null;
+    const rec = item.authoredAbility.record || {};
+    return {
+        id: itemGrant.definitionId,
+        name: rec.name || item.authoredAbility.label || itemGrant.itemName || 'Item Ability',
+        description: rec.description || item.authoredAbility.description || `Granted by ${item.customName || item.name}.`,
+        level: 1,
+        spellType: 'ACTION',
+        source: 'equipped_item',
+        itemId: item.id,
+        slotName,
+        itemGrant,
+        icon: rec.icon || item.icon || 'Arcane/Spellcasting Aura',
+        resourceCost: {
+            actionPoints: rec.apCost ?? rec.resourceCost?.actionPoints ?? 1,
+            mana: rec.manaCost ?? rec.resourceCost?.mana ?? 0,
+            health: 0
+        },
+        tags: ['item_ability', slotName]
+    };
+}
+
+function appendItemAbility(actions, item, slotName) {
+    const abilityAction = buildEquippedItemAbilityAction(item, slotName);
+    return abilityAction ? [...actions, abilityAction] : actions;
+}
 
 /**
  * Identify the weapon discipline key from an equipped item
@@ -1894,7 +1928,7 @@ export function getMainHandActions(weapon) {
     };
 
     // 5. Weapon Discipline Special (2 AP)
-    return [standardAttack, opportunityAttack, parry, riposte, disciplineSpecial];
+    return appendItemAbility([standardAttack, opportunityAttack, parry, riposte, disciplineSpecial], weapon, 'mainHand');
 }
 
 /**
@@ -2089,14 +2123,25 @@ export function getOffHandActions(item) {
 
     // If Shield is equipped
     if (disciplineKey === 'shield') {
-        const durability = item.durability?.current ?? item.currentDurability ?? item.stats?.durability ?? 5;
-        const maxDurability = item.durability?.max ?? item.maxDurability ?? 5;
+        if (isItemBroken(item)) {
+            return [];
+        }
+        const rawDurability = typeof item.durability === 'string'
+            ? item.durability
+            : (item.durability?.current ?? item.currentDurability ?? item.stats?.durability ?? item.blockingDice ?? null);
+        const rawMaxDurability = typeof item.maxDurability === 'string'
+            ? item.maxDurability
+            : (item.durability?.max ?? item.maxDurability ?? null);
+        const durabilityDisplay = rawDurability && rawMaxDurability
+            ? `${rawDurability}/${rawMaxDurability}`
+            : (rawDurability || 'unrated');
+        const shieldDie = typeof rawDurability === 'string' ? rawDurability : (typeof item.blockingDice === 'string' ? item.blockingDice : 'd8');
 
-        return [
+        return appendItemAbility([
             {
                 id: 'oh_raise_shield',
                 name: 'Raise Shield',
-                description: `Roll a shield die (d8) to absorb incoming strike damage before armor takes the hit. Current shield durability: ${durability}/${maxDurability}.`,
+                description: `Roll a shield die (${shieldDie}) to absorb incoming strike damage before armor takes the hit. Current shield die: ${durabilityDisplay}. [Open: Raise Shield wording and shield wear remain GM-adjudicated until decided (D13-4).]`,
                 level: 1,
                 spellType: 'REACTION',
                 effectTypes: ['buff'],
@@ -2105,7 +2150,7 @@ export function getOffHandActions(item) {
                 icon: 'Utility/Barred Shield',
                 buffConfig: {
                     buffType: 'statEnhancement',
-                    effects: [{ id: 'shield_block', name: 'Shield Block', description: 'Reduces incoming damage by 1d8' }]
+                    effects: [{ id: 'shield_block', name: 'Shield Block', description: `Reduces incoming damage by 1${shieldDie.startsWith('d') ? shieldDie : 'd8'}` }]
                 },
                 targetingConfig: { targetingType: 'self' },
                 resourceCost: { actionPoints: 1, mana: 0, health: 0 },
@@ -2116,18 +2161,18 @@ export function getOffHandActions(item) {
             {
                 id: 'oh_defend',
                 name: 'Defend',
-                description: `Hunker tightly behind the shield. Absorbs double the incoming damage with NO risk of shield durability degradation. Current durability: ${durability}/${maxDurability}.`,
+                description: `Spend 1 AP on your turn to Defend until the start of your next turn: your blocking piece's DR rolls count double and never wear the piece. Current shield die: ${durabilityDisplay}.`,
                 level: 1,
-                spellType: 'REACTION',
+                spellType: 'ACTION',
                 effectTypes: ['buff'],
                 source: 'general',
-                categoryIds: ['general_reactions'],
+                categoryIds: ['general_actions'],
                 icon: 'Utility/Brown Shield',
                 targetingConfig: { targetingType: 'self' },
                 resourceCost: { actionPoints: 1, mana: 0, health: 0 },
                 cooldownConfig: { cooldownType: 'turn_based', cooldownValue: 0 },
                 resolution: 'DICE',
-                tags: ['reaction', 'shield', 'defensive', 'durability_protect']
+                tags: ['action', 'shield', 'defensive', 'durability_protect']
             },
             {
                 id: 'oh_interpose',
@@ -2191,12 +2236,12 @@ export function getOffHandActions(item) {
                 resolution: 'DICE',
                 tags: ['shield', 'attack', 'stun', 'bash']
             }
-        ];
+        ], item, 'offHand');
     }
 
     // If an off-hand focus item (idol / tome / sphere / totem) is equipped
     if (FOCUS_DISCIPLINES.includes(disciplineKey)) {
-        return getFocusItemActions(item, disciplineKey);
+        return appendItemAbility(getFocusItemActions(item, disciplineKey), item, 'offHand');
     }
 
     // If dual-wielding weapon
@@ -2205,7 +2250,7 @@ export function getOffHandActions(item) {
     const rawSpecial = WEAPON_DISCIPLINE_SPECIALS[disciplineKey] || WEAPON_DISCIPLINE_SPECIALS['off hand blade'];
     const special = adaptSpecialForWeapon(rawSpecial, item);
 
-    return [
+    return appendItemAbility([
         {
             id: 'oh_weapon_strike',
             name: `Off-Hand Strike (${item.name})`,
@@ -2267,7 +2312,7 @@ export function getOffHandActions(item) {
             tags: ['reaction', 'off_hand', 'riposte']
         },
         special
-    ];
+    ], item, 'offHand');
 }
 
 /**
@@ -2688,7 +2733,7 @@ export function getRangedActions(item) {
         tags: ['reaction', 'ranged', 'overwatch']
     };
 
-    return [standardAttack, quirkyAction, aimedShot, overwatch, special];
+    return appendItemAbility([standardAttack, quirkyAction, aimedShot, overwatch, special], item, 'ranged');
 }
 
 /**
@@ -2704,8 +2749,8 @@ export function getActionsForSlot(slotName, equipment) {
         case 'mainHand':
             return getMainHandActions(equipment.mainHand);
         case 'offHand':
-            // If main hand is two-handed, off-hand is disabled
-            if (equipment.mainHand?.weaponSlot === 'TWO_HANDED') {
+            // If main hand is two-handed (by type/weaponSlot/slots), off-hand is disabled
+            if (isOffHandDisabled(equipment)) {
                 return [];
             }
             return getOffHandActions(equipment.offHand);

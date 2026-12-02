@@ -5,7 +5,7 @@ import { useSpellLibrary, useSpellLibraryDispatch } from './context/SpellLibrary
 import { useClassSpellLibrary } from '../../hooks/useClassSpellLibrary';
 import SpellCardWithProcs from './components/common/SpellCardWithProcs';
 import { draftSubject } from './utils/executionCompatibility';
-import { executeCanonicalSpellSave } from './utils/canonicalSpellSave';
+import { executeCanonicalSpellSave, normalizePropagationConfig } from './utils/canonicalSpellSave';
 import useSpellbookStore from '../../store/spellbookStore';
 import useSettingsStore from '../../store/settingsStore';
 import useAuthStore from '../../store/authStore';
@@ -749,11 +749,10 @@ const ExternalLivePreview = () => {
       channelingConfig: spellState.channelingConfig || null,
 
       // Propagation configuration
-      propagation: spellState.propagation || {
-        method: 'none',
-        behavior: '',
-        parameters: {}
-      },
+      propagation: normalizePropagationConfig(
+        spellState.propagation ?? spellState.targetingConfig?.propagation ?? null,
+        { defaultEmpty: true }
+      ),
 
       // Cooldown configuration
       cooldownConfig: spellState.cooldownConfig || null,

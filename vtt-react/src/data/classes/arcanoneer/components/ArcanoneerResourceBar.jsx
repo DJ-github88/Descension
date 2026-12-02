@@ -12,6 +12,7 @@ import { migrateBlockId } from '../../../../utils/arcanoneerMigration';
 import SpellCastConfirmation from '../../../../components/ui/SpellCastConfirmation';
 import { routeSpellCast, isP9Routed } from '../../../../services/spellConsequenceService';
 import { ARCANONEER_BANK_MAX, ARCANONEER_ROLL_COUNT, normalizeSphereBank } from '../../../classResourceBanks';
+import { getSpellDisplayName } from '../../../../utils/spellDisplayNames';
 
 import { INK, PAGE, PAPER, RULE, ETCH, inked, washed } from '../../../../components/hud/calmBarPalette';
 /**
@@ -371,12 +372,13 @@ const ArcanoneerResourceBar = ({
         const actorName = getActorName();
         const characterName = currentPlayerName || 'Character';
         const sphereNames = requiredSpheres.map(s => blocks.find(b => b.id === s)?.name || s).join(' + ');
+        const displayWeaveName = getSpellDisplayName(spellToCast);
         addCombatNotification({
             type: 'spell_cast',
             attacker: actorName,
             target: characterName,
-            spellName: spellToCast.name,
-            customMessage: `${characterName} unleashed weave [${spellToCast.name}] (${sphereNames})! Consumed ${manaCost} Mana, ${apCost} AP, and chambered spheres.`
+            spellName: displayWeaveName,
+            customMessage: `${characterName} unleashed weave [${displayWeaveName}] (${sphereNames})! Consumed ${manaCost} Mana, ${apCost} AP, and chambered spheres.`
         });
 
         // 7. Multiplayer Emit
@@ -467,7 +469,7 @@ const ArcanoneerResourceBar = ({
                                 ? `${count} chambered in the iron sleeve.`
                                 : 'Chamber empty — roll 4d8 to draw elemental spheres.',
                             readyForms.length > 0
-                                ? `Ready combinations: ${readyForms.map(f => f.name).join(', ')}.`
+                                ? `Ready combinations: ${readyForms.map(f => getSpellDisplayName(f)).join(', ')}.`
                                 : forms.length > 0
                                     ? `No ready weave — needs a partner sphere (${forms.length} formulations use this).`
                                     : null,
@@ -747,7 +749,7 @@ const ArcanoneerResourceBar = ({
                                     title="Click to cast weave or inspect costs"
                                 >
                                     <div className="arc-spotlight-header">
-                                        <span className="arc-spotlight-title">{entry.name}</span>
+                                        <span className="arc-spotlight-title">{getSpellDisplayName(entry)}</span>
                                         <span className={`arc-spotlight-status ${isReady ? 'ready' : 'unready'}`}>
                                             {isReady ? '✓ READY TO CAST' : `✗ NEEDS ${need}x SPHERES`}
                                         </span>
@@ -762,7 +764,7 @@ const ArcanoneerResourceBar = ({
                                                 e.stopPropagation();
                                                 handleInitiateCast(entry);
                                             }}
-                                            title={isReady ? `Cast ${entry.name}` : `Inspect costs for ${entry.name}`}
+                                            title={isReady ? `Cast ${getSpellDisplayName(entry)}` : `Inspect costs for ${getSpellDisplayName(entry)}`}
                                         >
                                             <i className="fas fa-bolt" /> {isReady ? 'CAST WEAVE' : 'INSPECT'}
                                         </button>
@@ -796,14 +798,14 @@ const ArcanoneerResourceBar = ({
                                             setSelectedElementB(b);
                                             handleInitiateCast(entry);
                                         }}
-                                        title={`${entry.name}\n${bA?.name} + ${bB?.name}\nClick to cast · Hover for spellcard`}
+                                        title={`${getSpellDisplayName(entry)}\n${bA?.name} + ${bB?.name}\nClick to cast · Hover for spellcard`}
                                     >
                                         <div className="arc-grid-card-pair">
                                             <span style={{ color: bA?.color }}>{bA?.abbrev || bA?.name?.slice(0, 3)}</span>
                                             <span className="plus">+</span>
                                             <span style={{ color: bB?.color }}>{bB?.abbrev || bB?.name?.slice(0, 3)}</span>
                                         </div>
-                                        <div className="arc-grid-card-name">{entry.name}</div>
+                                        <div className="arc-grid-card-name">{getSpellDisplayName(entry)}</div>
                                         {isReady && <span className="arc-grid-ready-icon" title="Ready to cast">⚡</span>}
                                     </div>
                                 );

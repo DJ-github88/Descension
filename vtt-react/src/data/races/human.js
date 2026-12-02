@@ -223,6 +223,7 @@ Tessic children are born underground, and most will never see open sky. Educatio
       name: 'Tallyn',
       languages: ["Wayfarer's Cant"],
         crest: '/assets/images/crests/human_thalren_crest.png',
+      portrait: '/assets/images/races/human_thalren_portrait_bust.jpg',
       illustration: '/assets/images/races/human_thalren_portrait_bust.jpg',
       illustrationCaption: '“A life unwritten is a life the fog has already eaten.” — Tallyn Common Proverb',
       illustrations: [
@@ -333,6 +334,7 @@ The fog-choked forests of Frostwood Reach shape the Tallyn body: lean, watchful,
       id: 'skald_human',
       name: 'Skald',
         crest: '/assets/images/crests/human_skald_crest.png',
+      portrait: '/assets/images/races/human_skald_portrait_bust.jpg',
       illustration: '/assets/images/races/human_skald_portrait_bust.jpg',
       illustrationCaption: '“Blood freezes before pride does. Stand your ground until the ice claims you.” — Skald Shield-Maiden',
       illustrations: [
@@ -446,6 +448,7 @@ Adding to the tension is the **Icechamber Syndicate**, a southern trade monopoly
       name: 'Tessic',
         crest: '/assets/images/crests/human_tessen_crest.png',
       languages: ["Wayfarer's Cant", 'Spanspeech'],
+      portrait: '/assets/images/races/human_tessen_figure_kael.jpg',
       illustration: '/assets/images/races/human_tessen_location_ingot_bazaar.jpg',
       illustrationCaption: '“The mountain takes everything if you leave your door ajar. Weigh the ore, seal the hatch, and keep the steam flowing.” — Oda Tesshan',
       illustrations: [
@@ -554,6 +557,7 @@ The snow-buried keeps of the Cragjaw Peaks produce a particular kind of human: p
       name: 'Merryn',
         crest: '/assets/images/crests/human_merryn_crest.png',
       languages: ["Wayfarer's Cant", 'Tidespeech'],
+      portrait: '/assets/images/races/human_merryn_portrait_bust.jpg',
       illustration: '/assets/images/races/human_merryn_city_merrowport.jpg',
       illustrationCaption: '“Paper turns to mush in the brine. If you mean a promise, cut it deep into the flesh where the sea can read it.” — Drift-Council Maxim',
       illustrations: [
@@ -664,6 +668,7 @@ The Iceheart Sea shapes the Merryn into something between sailor and storm. Lean
       id: 'ordan_human',
       name: 'Ordu',
         crest: '/assets/images/crests/human_ordan_crest.png',
+      portrait: '/assets/images/races/human_ordan_portrait_bust.jpg',
       illustration: '/assets/images/races/human_ordan_portrait_bust.jpg',
       illustrationCaption: '“Release the arrow when the horse’s hooves leave the earth; in that silent breath, the wind cannot touch your aim.” — Steppe Archer',
       illustrations: [

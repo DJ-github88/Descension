@@ -81,4 +81,47 @@ describe('P13B-W private declaration collector (deterministic server clock)', ()
     assert.throws(() => collector.change(room, owner, change(w, { reactor: source })), /forbidden/);
     assert.equal(collector.snapshot(room, owner).windows[0].intents.length, 0);
   });
+  it('activeHoldForCauses and interruptByCauses enforce hold moments, expiry, and deterministic competing review', () => {
+    const reactor2 = { kind: 'character', roomId: 'r', mapId: 'm', tokenId: 'pc2', instanceId: 'p2', ownerUid: 'owner2', characterId: 'c2' };
+    room.gameState.maps.m.characterTokens.pc2 = { ownerUserId: 'owner2', character: { id: 'c2' }, state: { actorContract: { version: 1, primary: true, ...reactor2 } } };
+    const owner2 = { uid: 'owner2', gm: false };
+    assert.equal(collector.activeHoldForCauses(room, ['cast-original']), null);
+
+    const cfg = config();
+    cfg.invited = [reactor, reactor2];
+    const held = collector.open(room, gm, cfg).window;
+    const hold = collector.activeHoldForCauses(room, ['cast-original', 'unrelated-id']);
+    assert.equal(hold.windowId, held.id);
+    assert.equal(hold.moment, 'after_roll');
+    assert.equal(hold.causeId, 'cast-original');
+    assert.equal(hold.remainingMs, 8000);
+
+    // Competing declarations from two owners are revealed in deterministic key order with gm-manual mode.
+    collector.change(room, owner2, { ...change(held), reactor: reactor2, cardKey: 'manual:intervene', label: 'B', note: 'second submitter first' });
+    collector.change(room, owner, { ...change(held), reactor, cardKey: 'manual:parry', label: 'A', note: 'first owner' });
+    time += 8000;
+    assert.equal(collector.activeHoldForCauses(room, ['cast-original']), null);
+    const closedGm = collector.snapshot(room, gm).windows.find(item => item.windowId === held.id);
+    assert.equal(closedGm.status, 'closed');
+    assert.equal(closedGm.orderingMode, 'gm-manual');
+    assert.equal(closedGm.competingCount, 2);
+    assert.equal(closedGm.review.length, 2);
+
+    // Non-hold moments (after_damage, follow_up) never block actions.
+    const postCfg = config();
+    postCfg.trigger = { causeId: 'post-commit-cause', moment: 'after_damage', occurrence: '1', basis: 'authored-attested' };
+    const post = collector.open(room, gm, postCfg).window;
+    assert.equal(collector.activeHoldForCauses(room, ['post-commit-cause']), null);
+
+    // Interrupting an active hold window leaves post-commit or closed windows untouched.
+    const holdCfg2 = config();
+    holdCfg2.trigger = { causeId: 'hold-2', moment: 'on_hit', occurrence: '1', basis: 'gm-manual' };
+    const hold2 = collector.open(room, gm, holdCfg2).window;
+    assert.equal(collector.activeHoldForCauses(room, ['hold-2']).windowId, hold2.id);
+    const interrupted = collector.interruptByCauses(room, ['hold-2', 'post-commit-cause', 'cast-original']);
+    assert.equal(interrupted.length, 1);
+    assert.equal(interrupted[0].id, hold2.id);
+    assert.equal(collector.activeHoldForCauses(room, ['hold-2']), null);
+    assert.equal(collector.snapshot(room, gm).windows.find(item => item.windowId === post.id).status, 'open');
+  });
 });

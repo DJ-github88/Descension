@@ -237,8 +237,13 @@ export function convertTalentSpellToLibrarySpell(talent, rank = 1) {
   } : null;
   if (damageConfig) effectTypes.push('damage');
 
+  const healingFlat = Number(resolved.healing?.flat || 0);
+  const healingBaseDice = resolved.healing?.dice || '2d8';
+  const healingFormula = healingFlat > 0
+    ? `${healingBaseDice} + ${healingFlat}`
+    : (healingFlat < 0 ? `${healingBaseDice} - ${Math.abs(healingFlat)}` : healingBaseDice);
   const healingConfig = resolved.healing ? {
-    formula: resolved.healing.dice || '2d8',
+    formula: healingFormula,
     healingType: resolved.healing.isHoT ? 'hot' : 'direct',
     resolution: 'DICE',
     ...(resolved.healing.isHoT ? {

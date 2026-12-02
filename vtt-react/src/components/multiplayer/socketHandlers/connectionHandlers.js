@@ -261,26 +261,43 @@ export function registerConnectionHandlers(ctx) {
               const authStore = require('../../../store/authStore').default;
               const authState = authStore.getState();
               const userId = authState.user?.uid || null;
+              let liveCharState = null;
+              try {
+                liveCharState = require('../../../store/characterStore').default.getState();
+              } catch (_) {}
+              const isLiveMatch = Boolean(activeCharacter.id && liveCharState?.currentCharacterId === activeCharacter.id);
+              const syncedTalents = isLiveMatch ? (liveCharState.talents || {}) : (activeCharacter.talents || {});
+              const syncedPrimarySpec = isLiveMatch
+                ? (liveCharState.primarySpecialization || '')
+                : (activeCharacter.primarySpecialization || '');
+              const syncedAncestry = isLiveMatch && Object.prototype.hasOwnProperty.call(liveCharState, 'ancestry')
+                ? liveCharState.ancestry
+                : (Object.prototype.hasOwnProperty.call(activeCharacter, 'ancestry') ? activeCharacter.ancestry : null);
 
               socket.emit('character_updated', {
+                roomId: currentRoomRef.current?.id,
                 characterId: activeCharacter.id,
                 userId: userId,
                 character: {
+                  id: activeCharacter.id,
                   name: activeCharacter.name,
                   class: activeCharacter.class,
                   race: activeCharacter.race,
                   subrace: activeCharacter.subrace,
+                  ancestry: syncedAncestry ?? null,
                   raceDisplayName: activeCharacter.raceDisplayName || '',
                   background: activeCharacter.background || '',
                   backgroundDisplayName: activeCharacter.backgroundDisplayName || '',
                   path: activeCharacter.path || '',
                   pathDisplayName: activeCharacter.pathDisplayName || '',
                   level: activeCharacter.level,
-                  health: activeCharacter.health,
-                  mana: activeCharacter.mana,
-                  actionPoints: activeCharacter.actionPoints,
+                  ...(Number.isFinite(Number(activeCharacter.health?.max)) ? { health: { max: Number(activeCharacter.health.max) } } : {}),
+                  ...(Number.isFinite(Number(activeCharacter.mana?.max)) ? { mana: { max: Number(activeCharacter.mana.max) } } : {}),
+                  ...(Number.isFinite(Number(activeCharacter.actionPoints?.max)) ? { actionPoints: { max: Number(activeCharacter.actionPoints.max) } } : {}),
                   // CRITICAL FIX: Always include classResource if it has a valid max value
                   ...(activeCharacter.classResource?.max ? { classResource: activeCharacter.classResource } : {}),
+                  talents: syncedTalents,
+                  primarySpecialization: syncedPrimarySpec,
                   playerId: currentPlayerRef.current.id
                 }
               });

@@ -3,6 +3,7 @@ import { getManagedSpellResourcePlan, normalizeManagedClassResource } from '../.
 import { getPyroSpellResourcePlan, normalizePyroResource } from '../../data/pyrofiendResourceContract';
 import { supportSpell, supportShape, readFormula, resolveOriginalSpell, planClassPayment, recordRoll, digitalRoll, buildApproval, planSpellCommand,
   spellReceipt, sha256Hex, definitionHash, typedClassValue, ownerRefusal, gmRefusal } from '../spellConsequence';
+import { definitionFromWizard, definitionSummary } from '../authoredAbility';
 
 const stats = { strength: 12, agility: 11, constitution: 13, intelligence: 16, spirit: 14, charisma: 9 };
 const spheres = list => ({ type: 'elementalSpheres', spheres: list });
@@ -221,7 +222,7 @@ describe('P9 S3/S5 approval and GM command preparation', () => {
     expect(sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
     expect(sha256Hex('')).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
   });
-  test('Wizard-saved manual-only spell surfaces its exact refusal reason without mutating authoredDraft', () => {
+  test('X04: 90° caster cone is an admitted shape; an unsupported shape still refuses at targeting without mutating authoredDraft', () => {
     const draft = {
       name: 'Searing Cone',
       description: 'Releases a 20 ft cone of fire.',
@@ -253,11 +254,47 @@ describe('P9 S3/S5 approval and GM command preparation', () => {
       authoredDraft: JSON.parse(JSON.stringify(draft))
     };
     const before = JSON.stringify(wizardSlotCopy);
+    // X04 admits the signed 90° cone anchored to the caster; this uninstalled slot copy therefore
+    // stops at the admitted-execution-reference gate instead of the targeting check.
     const coneSupport = supportSpell(wizardSlotCopy, { class: 'Arcanoneer', stats });
     expect(coneSupport.supported).toBe(false);
-    expect(coneSupport.reason).toMatch(/area shape \(circle required; bounded damage line also supported\)/i);
-    expect(coneSupport.reason).not.toMatch(/Use Admitted abilities/);
+    expect(coneSupport.reason).toMatch(/Use Admitted abilities/);
+    expect(coneSupport.reason).not.toMatch(/area shape/);
+    // The valid admitted draft record (draft + definition id) compiles as the 90° caster cone:
+    // reach is the authored rangeDistance, and the legacy range/angle parameters stay display-only.
+    const admittedCone = definitionFromWizard({ ...draft, authoredDefinitionId: wizardSlotCopy.authoredDefinitionId, authoredDraft: draft },
+      { classId: 'arcanoneer', definitionVersion: 1 });
+    expect(admittedCone.ok).toBe(true);
+    expect(admittedCone.definition).toMatchObject({
+      capability: 'authored-area:v1',
+      targeting: { kind: 'area', aoeShape: 'cone', rangeFeet: 20, maxTargets: 8, restriction: 'enemy' }
+    });
+    expect(definitionSummary(admittedCone.definition)).toBe('damage · 2d6 ember · 90° cone 20 ft from the caster (up to 8 creatures)');
     expect(JSON.stringify(wizardSlotCopy)).toBe(before);
+
+    // A shape outside the approved set still requires a GM ruling. The record is the same valid
+    // admitted draft with only the shape changed, so it reaches (and refuses at) the targeting check.
+    const cubeDraft = { ...draft, name: 'Searing Cube', targetingConfig: { ...draft.targetingConfig, aoeShape: 'cube', aoeType: 'cube' } };
+    const cubeSlotCopy = {
+      ...JSON.parse(JSON.stringify(cubeDraft)),
+      id: 'searing-cube-1',
+      authoredDefinitionId: '00000000-0000-4000-8000-000000000100',
+      type: 'spell',
+      cooldown: 0,
+      maxCooldown: 0,
+      authoredDraft: JSON.parse(JSON.stringify(cubeDraft))
+    };
+    const cubeBefore = JSON.stringify(cubeSlotCopy);
+    // The same admitted draft reaches the targeting check and is refused there, before admission.
+    const compiledCube = definitionFromWizard({ ...cubeDraft, authoredDefinitionId: cubeSlotCopy.authoredDefinitionId, authoredDraft: cubeDraft },
+      { classId: 'arcanoneer', definitionVersion: 1 });
+    expect(compiledCube.ok).toBe(false);
+    expect(compiledCube.reason).toMatch(/^area shape \(circle, 90° cone, or bounded damage line supported\)/);
+    const cubeSupport = supportSpell(cubeSlotCopy, { class: 'Arcanoneer', stats });
+    expect(cubeSupport.supported).toBe(false);
+    expect(cubeSupport.reason).toMatch(/area shape \(circle, 90° cone, or bounded damage line supported\)/);
+    expect(cubeSupport.reason).not.toMatch(/Use Admitted abilities/);
+    expect(JSON.stringify(cubeSlotCopy)).toBe(cubeBefore);
 
     const compatibleDraft = {
       ...draft,

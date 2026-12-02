@@ -90,13 +90,37 @@ const useCharacterTokenStore = create(
    // Add a character token to the grid
    addCharacterToken: (position, playerId = null, targetMapId = null, sendToServer = true, characterSnapshot = null) => {
      const game = getStore('gameStore')?.getState();
-     const localOwner = !playerId || ['local_player', 'current-player', 'local-player', game?.currentPlayer?.id].includes(playerId);
+     const localOwner = !playerId || ['local_player', 'current-player', 'local-player', game?.currentPlayer?.id, game?.multiplayerSocket?.id].includes(playerId);
      if (game?.isInMultiplayer && localOwner) {
       const sheet = getStore('characterStore')?.getState();
       if (sheet?.currentCharacterId && (!characterSnapshot?.id || characterSnapshot.id === sheet.currentCharacterId)) {
-       characterSnapshot = { ...characterSnapshot, id: sheet.currentCharacterId, name: sheet.name, race: sheet.race, class: sheet.class, level: sheet.level,
-        stats: sheet.stats, skillRanks: sheet.skillRanks, health: sheet.health, mana: sheet.mana, actionPoints: sheet.actionPoints,
-        tempHealth: sheet.tempHealth, tempMana: sheet.tempMana, tempActionPoints: sheet.tempActionPoints, tokenSettings: sheet.tokenSettings };
+       const sheetInitMod = Math.round(sheet.derivedStats?.initiative ?? sheet.stats?.initiativeMod ?? Math.floor(((sheet.stats?.agility ?? 10) - 10) / 2));
+       characterSnapshot = {
+        ...characterSnapshot,
+        id: sheet.currentCharacterId,
+        name: sheet.name,
+        race: sheet.race,
+        subrace: sheet.subrace,
+        ancestry: sheet.ancestry || null,
+        class: sheet.class,
+        level: sheet.level,
+        durability: sheet.durability || 0,
+        damageReduction: sheet.damageReduction || 0,
+        movementSpeed: Math.round(sheet.derivedStats?.moveSpeed ?? sheet.racialSpeed ?? sheet.movementSpeed ?? 30),
+        resistances: sheet.resistances || {},
+        immunities: sheet.immunities || [],
+        traitConditions: sheet.traitConditions || {},
+        stats: { ...(sheet.stats || {}), initiativeMod: sheetInitMod },
+        skillRanks: sheet.skillRanks,
+        racialTraits: serializeRacialTraits(sheet.racialTraits),
+        health: sheet.health,
+        mana: sheet.mana,
+        actionPoints: sheet.actionPoints,
+        tempHealth: sheet.tempHealth,
+        tempMana: sheet.tempMana,
+        tempActionPoints: sheet.tempActionPoints,
+        tokenSettings: sheet.tokenSettings
+       };
       }
      }
     // Robust position extraction
@@ -146,8 +170,10 @@ const useCharacterTokenStore = create(
          ...token,
          position,
          mapId: token.mapId || resolvedMapId,
-          ...(characterSnapshot ? { character: token.state?.actorContract ? { ...token.character, ...Object.fromEntries(Object.entries(characterSnapshot)
-           .filter(([key]) => !['health', 'mana', 'actionPoints', 'tempHealth', 'tempMana', 'tempActionPoints'].includes(key))) } : characterSnapshot,
+          ...(characterSnapshot ? { character: token.state?.actorContract
+            ? { ...token.character, ...Object.fromEntries(Object.entries(characterSnapshot)
+              .filter(([key]) => (!token.state.actorContract.primary ? SECONDARY_COSMETIC_KEYS.has(key) : !PROTECTED_RESOURCE_KEYS.has(key)))) }
+            : characterSnapshot,
            name: characterSnapshot.name || token.name } : {})
         } : token
        )
@@ -380,12 +406,15 @@ const useCharacterTokenStore = create(
       const s = useCharacterStore.getState();
       const socketId = useGameStore.getState().multiplayerSocket?.id;
       const ownNames = new Set([s.name, s.baseName].filter(Boolean));
+      const freshInitMod = Math.round(s.derivedStats?.initiative ?? s.stats?.initiativeMod ?? Math.floor(((s.stats?.agility ?? 10) - 10) / 2));
       const fresh = {
        id: s.currentCharacterId,
-       stats: s.stats,
+       stats: { ...(s.stats || {}), initiativeMod: freshInitMod },
        skillRanks: s.skillRanks,
        name: s.name,
        race: s.race,
+       subrace: s.subrace,
+       ancestry: s.ancestry || null,
        raceDisplayName: s.raceDisplayName,
        class: s.class,
        level: s.level,
@@ -397,9 +426,10 @@ const useCharacterTokenStore = create(
        tempActionPoints: s.tempActionPoints,
        durability: s.durability || 0,
        damageReduction: s.damageReduction || 0,
-       movementSpeed: s.racialSpeed || s.movementSpeed || 30,
+       movementSpeed: Math.round(s.derivedStats?.moveSpeed ?? s.racialSpeed ?? s.movementSpeed ?? 30),
        resistances: s.resistances || {},
        immunities: s.immunities || [],
+       traitConditions: s.traitConditions || {},
        racialTraits: serializeRacialTraits(s.racialTraits),
        lore: s.lore,
        tokenSettings: s.tokenSettings
@@ -699,12 +729,17 @@ if (typeof window !== 'undefined') {
       s.name,
       s.baseName,
       s.race,
+      s.subrace || '',
+      JSON.stringify(s.ancestry || null),
+      JSON.stringify(s.traitConditions || {}),
       s.raceDisplayName,
       s.class,
       s.level,
       s.durability || 0,
       s.damageReduction || 0,
-      s.racialSpeed || s.movementSpeed || 30,
+      Math.round(s.derivedStats?.initiative ?? 0),
+      Math.round(s.derivedStats?.moveSpeed ?? s.racialSpeed ?? s.movementSpeed ?? 30),
+      JSON.stringify(s.resistances || {}),
       s.lore?.characterImage || '',
       s.lore?.characterIcon || '',
       s.tokenSettings?.customIcon || '',

@@ -39,22 +39,47 @@ import {
 import SimpleFormulaHelp from '../common/SimpleFormulaHelp';
 import { Form, Card, Alert, Row, Col, Button, Badge } from 'react-bootstrap';
 import SpellComponentsSelector from '../common/SpellComponentsSelector';
+import StepCompatibilityNotice from '../common/StepCompatibilityNotice';
+import { STATES } from '../../utils/executionCompatibility';
+import { useWizardCompatibility } from '../../utils/useWizardCompatibility';
+import {
+ getStep5Descriptors,
+ normalizeStep5ClassResourcePatch,
+ buildWizardClassResourceDisclosure
+} from '../../../../services/classResourceWizardInterface';
+import {
+ normalizeMaterialComponentRefs,
+ normalizeResourceCostMaterialLinks
+} from '../../utils/spellMaterialLinks';
 
 
-const Step5Resources = () => {
+const Step5Resources = ({ compatibilityView, compatibilitySubject } = {}) => {
  const state = useSpellWizardState();
  const dispatch = useSpellWizardDispatch();
+ const { view: compat } = useWizardCompatibility(
+  state,
+  compatibilityView ? { subject: compatibilitySubject, view: compatibilityView } : null
+ );
+ const isResourceBlocker = (compat?.state === STATES.UNSUPPORTED || compat?.state === STATES.BLOCKED) && compat?.stepGuidance?.stepId === 5;
+ const compatControlId = isResourceBlocker ? (compat.stepGuidance?.controlId || 'ap-mana-cost') : null;
  const [calculatedResources, setCalculatedResources] = useState(null);
  const [warnings, setWarnings] = useState([]);
  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
 
- // Initialize spell components from state or with defaults
+ // Initialize spell components from state or with defaults. Legacy linked-item records
+ // are normalized to B42 Form A (ordered IDs + explicit per-item refs) for editing.
+ const normalizedResourceCost = normalizeResourceCostMaterialLinks(state.resourceCost || {});
  const [spellComponents, setSpellComponents] = useState({
-  components: state.resourceCost?.components || state.components || [],
-  materialComponents: state.resourceCost?.materialComponents !== undefined ? state.resourceCost.materialComponents : (state.materialComponents || ''),
-  materialText: state.resourceCost?.materialText !== undefined ? state.resourceCost.materialText : (state.materialText || ''),
-  verbalText: state.resourceCost?.verbalText !== undefined ? state.resourceCost.verbalText : (state.verbalText || ''),
-  somaticText: state.resourceCost?.somaticText !== undefined ? state.resourceCost.somaticText : (state.somaticText || '')
+  components: normalizedResourceCost?.components || state.components || [],
+  materialComponents: normalizedResourceCost?.materialComponents !== undefined ? normalizedResourceCost.materialComponents : (state.materialComponents || ''),
+  materialComponentRefs: normalizeMaterialComponentRefs(
+   normalizedResourceCost?.materialComponentRefs !== undefined
+    ? normalizedResourceCost.materialComponentRefs
+    : state.materialComponentRefs
+  ),
+  materialText: normalizedResourceCost?.materialText !== undefined ? normalizedResourceCost.materialText : (state.materialText || ''),
+  verbalText: normalizedResourceCost?.verbalText !== undefined ? normalizedResourceCost.verbalText : (state.verbalText || ''),
+  somaticText: normalizedResourceCost?.somaticText !== undefined ? normalizedResourceCost.somaticText : (state.somaticText || '')
  });
 
  // Initialize resource types and formulas
@@ -77,6 +102,43 @@ const Step5Resources = () => {
 
  // Track resource formulas
  const [resourceFormulas, setResourceFormulas] = useState(state.resourceCost.resourceFormulas || {});
+
+ // Generic A34 30-class resource interface state
+ const initialSharedClass = state.resourceCost?.classResource || null;
+ const [sharedClassConfig, setSharedClassConfig] = useState(() => ({
+  classId: initialSharedClass?.classId || '',
+  cost: initialSharedClass?.cost !== undefined ? String(initialSharedClass.cost) : '',
+  gain: initialSharedClass?.gain !== undefined ? String(initialSharedClass.gain) : '',
+  required: initialSharedClass?.required !== undefined ? String(initialSharedClass.required) : '',
+  costsText: Array.isArray(initialSharedClass?.costs) ? initialSharedClass.costs.join(', ') : '',
+  gainsText: Array.isArray(initialSharedClass?.gains) ? initialSharedClass.gains.join(', ') : ''
+ }));
+ const step5Descriptors = getStep5Descriptors({
+  mechanicsConfig: state.mechanicsConfig,
+  selectedResources
+ });
+ const activeClassDescriptor = sharedClassConfig.classId
+  ? step5Descriptors.find(d => d.classId === sharedClassConfig.classId) || null
+  : null;
+ const updateSharedClassConfig = (nextPatch) => {
+  const next = { ...sharedClassConfig, ...nextPatch };
+  setSharedClassConfig(next);
+  if (!next.classId) {
+   dispatch(actionCreators.updateResourceCost({ classResource: undefined }));
+   return;
+  }
+  const normalized = normalizeStep5ClassResourcePatch(next.classId, next);
+  dispatch(actionCreators.updateResourceCost({ classResource: normalized }));
+ };
+ const sharedClassDisclosure = activeClassDescriptor
+  ? buildWizardClassResourceDisclosure({
+     resourceCost: {
+      ...state.resourceCost,
+      classResource: normalizeStep5ClassResourcePatch(activeClassDescriptor.classId, sharedClassConfig)
+     },
+     mechanicsConfig: state.mechanicsConfig
+    }, { classId: activeClassDescriptor.classId })
+  : null;
 
  const isPresentFixedValue = (value) => value !== undefined;
  const isValidFixedAP = (value) =>
@@ -543,10 +605,16 @@ const Step5Resources = () => {
 
  // Handler for formula toggle
  const handleFormulaToggle = (resourceType) => {
+  const nextUse = !useFormulas[resourceType];
   setUseFormulas({
    ...useFormulas,
-   [resourceType]: !useFormulas[resourceType]
+   [resourceType]: nextUse
   });
+  if (!nextUse && Object.prototype.hasOwnProperty.call(resourceFormulas, resourceType)) {
+   const nextFormulas = { ...resourceFormulas };
+   delete nextFormulas[resourceType];
+   setResourceFormulas(nextFormulas);
+  }
  };
 
  // Handler for formula changes
@@ -592,22 +660,35 @@ const Step5Resources = () => {
  };
 
  // Handler for spell components change
- const handleComponentsChange = ({ components, materialComponents, materialText, verbalText, somaticText }) => {
+ const handleComponentsChange = ({ components, materialComponents, materialComponentRefs, materialText, verbalText, somaticText }) => {
+  const active = Array.isArray(components) ? components : [];
+  const rawMaterialText = materialText !== undefined ? materialText : spellComponents.materialText;
+  const cleanField = (enabled, value) => (enabled && typeof value === 'string' && value.trim() !== '' ? value : undefined);
+  const nextMaterialComponents = cleanField(active.includes('material'), materialComponents);
+  const nextMaterialComponentRefs = active.includes('material')
+   ? normalizeMaterialComponentRefs(materialComponentRefs)
+   : undefined;
+  const nextMaterialText = cleanField(active.includes('material'), rawMaterialText);
+  const nextVerbalText = cleanField(active.includes('verbal'), verbalText);
+  const nextSomaticText = cleanField(active.includes('somatic'), somaticText);
+
   const updated = {
-   components,
-   materialComponents,
-   materialText: materialText !== undefined ? materialText : spellComponents.materialText,
-   verbalText,
-   somaticText
+   components: active,
+   materialComponents: nextMaterialComponents ?? '',
+   materialComponentRefs: nextMaterialComponentRefs,
+   materialText: nextMaterialText ?? '',
+   verbalText: nextVerbalText ?? '',
+   somaticText: nextSomaticText ?? ''
   };
   setSpellComponents(updated);
 
   dispatch(actionCreators.updateResourceCost({
-   components,
-   materialComponents,
-   ...(updated.materialText !== undefined ? { materialText: updated.materialText } : {}),
-   verbalText,
-   somaticText
+   components: active,
+   materialComponents: nextMaterialComponents,
+   materialComponentRefs: nextMaterialComponentRefs,
+   materialText: nextMaterialText,
+   verbalText: nextVerbalText,
+   somaticText: nextSomaticText
   }));
  };
 
@@ -774,7 +855,8 @@ const Step5Resources = () => {
        <div className="resource-card-subtitle">Select resources for your spell (or none for free spells)</div>
       </div>
       <div className="resource-card-body">
-       <div className="resource-type-options">
+       <div className="resource-type-options" data-compat-anchor="resource-types" tabIndex={-1}>
+        {compatControlId === 'resource-types' && <StepCompatibilityNotice view={compat} />}
         {/* Basic Resources */}
         {basicResourceTypes.map(resource => (
          <div
@@ -832,9 +914,133 @@ const Step5Resources = () => {
         ))}
        </div>
 
+       {/* Generic 30-Class Resource Execution & Wizard Interface (A34) */}
+       <section className="class-resource-shared-section" data-compat-anchor="class-resource" tabIndex={-1} aria-label="Class Resource System (30-Class Shared Interface)" style={{ marginTop: 12, padding: 12, border: '1px solid #8a7456', borderRadius: 4 }}>
+        {compatControlId === 'class-resource' && <StepCompatibilityNotice view={compat} />}
+        <label style={{ display: 'grid', gap: 4, fontWeight: 600 }}>
+         <span>Class Resource System (30-Class Shared Interface)</span>
+         <select
+          aria-label="Class Resource System"
+          value={sharedClassConfig.classId}
+          onChange={(e) => updateSharedClassConfig({
+           classId: e.target.value,
+           cost: '',
+           gain: '',
+           required: '',
+           costsText: '',
+           gainsText: ''
+          })}
+         >
+          <option value="">None (standard AP / Mana only)</option>
+          {step5Descriptors.map(desc => (
+           <option key={desc.classId} value={desc.classId}>
+            {desc.className} — {desc.label} ({desc.signed ? 'Signed' : 'Cataloged / Manual'})
+           </option>
+          ))}
+         </select>
+        </label>
 
+        {activeClassDescriptor && (
+         <div style={{ display: 'grid', gap: 8, marginTop: 10 }}>
+          <div style={{ fontSize: '0.85rem' }}>
+           <strong>{activeClassDescriptor.label}</strong> ({activeClassDescriptor.domain}) · {activeClassDescriptor.signed ? 'Signed execution runtime' : 'Cataloged — manual pending A35–A37 sign-off'} · Bounds {activeClassDescriptor.floors?.min ?? 0}–{activeClassDescriptor.caps?.max ?? '?'}
+          </div>
+          <p style={{ margin: 0, fontSize: '0.85rem' }}>{activeClassDescriptor.note}</p>
+
+          {(activeClassDescriptor.step5.mode === 'gauge' || activeClassDescriptor.step5.mode === 'pool') && (
+           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+            {activeClassDescriptor.step5.supportsCost && (
+             <label style={{ display: 'grid', gap: 4 }}>
+              <span>Class Resource Cost</span>
+              <input
+               aria-label="Class Resource Cost"
+               type="number"
+               min={0}
+               max={activeClassDescriptor.caps?.max ?? 999}
+               value={sharedClassConfig.cost}
+               onChange={(e) => updateSharedClassConfig({ cost: e.target.value })}
+              />
+             </label>
+            )}
+            {activeClassDescriptor.step5.supportsGain && (
+             <label style={{ display: 'grid', gap: 4 }}>
+              <span>Class Resource Gain</span>
+              <input
+               aria-label="Class Resource Gain"
+               type="number"
+               min={0}
+               max={activeClassDescriptor.caps?.max ?? 999}
+               value={sharedClassConfig.gain}
+               onChange={(e) => updateSharedClassConfig({ gain: e.target.value })}
+              />
+             </label>
+            )}
+            {activeClassDescriptor.step5.supportsRequired && (
+             <label style={{ display: 'grid', gap: 4 }}>
+              <span>Class Resource Required</span>
+              <input
+               aria-label="Class Resource Required"
+               type="number"
+               min={0}
+               max={activeClassDescriptor.caps?.max ?? 999}
+               value={sharedClassConfig.required}
+               onChange={(e) => updateSharedClassConfig({ required: e.target.value })}
+              />
+             </label>
+            )}
+           </div>
+          )}
+
+          {(activeClassDescriptor.step5.mode === 'typed-pool' || activeClassDescriptor.step5.mode === 'typed-counts') && (
+           <div style={{ display: 'grid', gap: 8 }}>
+            {Array.isArray(activeClassDescriptor.step5.vocabulary) && activeClassDescriptor.step5.vocabulary.length > 0 && (
+             <div style={{ fontSize: '0.8rem', opacity: 0.85 }}>
+              Allowed tokens: {activeClassDescriptor.step5.vocabulary.join(', ')}
+             </div>
+            )}
+            <label style={{ display: 'grid', gap: 4 }}>
+             <span>Costs (comma-separated)</span>
+             <input
+              aria-label="Class Resource Costs"
+              type="text"
+              value={sharedClassConfig.costsText}
+              placeholder={activeClassDescriptor.step5.vocabulary?.slice(0, 2).join(', ') || ''}
+              onChange={(e) => updateSharedClassConfig({ costsText: e.target.value })}
+             />
+            </label>
+            <label style={{ display: 'grid', gap: 4 }}>
+             <span>Gains (comma-separated)</span>
+             <input
+              aria-label="Class Resource Gains"
+              type="text"
+              value={sharedClassConfig.gainsText}
+              placeholder={activeClassDescriptor.step5.vocabulary?.slice(2, 3).join(', ') || ''}
+              onChange={(e) => updateSharedClassConfig({ gainsText: e.target.value })}
+             />
+            </label>
+           </div>
+          )}
+
+          {sharedClassDisclosure && (
+           <div role="note" aria-label="Class resource disclosure" style={{ fontSize: '0.82rem', padding: 8, background: 'rgba(0,0,0,0.04)', borderRadius: 4 }}>
+            <div>{sharedClassDisclosure.playerDisclosure}</div>
+            <div>{sharedClassDisclosure.gmDisclosure}</div>
+            <div>{sharedClassDisclosure.privacySummary}</div>
+            <div>{sharedClassDisclosure.reason}</div>
+           </div>
+          )}
+         </div>
+        )}
+       </section>
 
        {/* Resource Cost Configuration */}
+       <div
+        data-compat-anchor={compatControlId === 'resource-formulas' ? 'resource-formulas' : 'ap-mana-cost'}
+        tabIndex={-1}
+       >
+       {(compatControlId === 'ap-mana-cost' || compatControlId === 'resource-formulas') && (
+        <StepCompatibilityNotice view={compat} />
+       )}
        {selectedResources.map(resourceType => {
         const resourceInfo = resourceTypes.find(r => r.id === resourceType);
         if (!resourceInfo) return null;
@@ -996,24 +1202,66 @@ const Step5Resources = () => {
          </div>
         );
        })}
+       </div>
       </div>
      </div>
 
      {/* Spell Components */}
-     <div className="resource-card">
+     <div className="resource-card" data-compat-anchor="components" tabIndex={-1}>
       <div className="resource-card-header">
        <h4>Spell Components</h4>
        <div className="resource-card-subtitle">Select physical requirements for casting this spell</div>
       </div>
       <div className="resource-card-body">
-       <SpellComponentsSelector
-        components={spellComponents.components}
-        materialComponents={spellComponents.materialComponents}
-        materialText={spellComponents.materialText}
-        verbalText={spellComponents.verbalText}
-        somaticText={spellComponents.somaticText}
-        onChange={handleComponentsChange}
-       />
+       {compatControlId === 'components' && <StepCompatibilityNotice view={compat} />}
+               {((Array.isArray(spellComponents.components) && spellComponents.components.length > 0) ||
+         Boolean(spellComponents.materialComponents && String(spellComponents.materialComponents).trim()) ||
+         Boolean(Array.isArray(spellComponents.materialComponentRefs) && spellComponents.materialComponentRefs.length > 0)) && (
+         <div
+          role="note"
+          className="vsm-material-resolution-notice"
+          data-testid="step5-material-rule-note"
+          style={{
+           marginBottom: '12px',
+           padding: '8px 12px',
+           borderRadius: '6px',
+           border: '1px solid rgba(139, 111, 71, 0.35)',
+           background: 'rgba(139, 111, 71, 0.08)',
+           fontSize: '12.5px',
+           lineHeight: 1.45
+          }}
+         >
+          <FontAwesomeIcon icon={faInfoCircle} />{' '}
+          <strong>Linked material rule (INT-40):</strong> a <strong>Reusable focus</strong> must be owned at approval and at cast and stays owned. A <strong>Consumed ingredient</strong> is checked at approval and deducted atomically with AP, mana, class payment, and effects. Owned counts and payment are server-authoritative.
+          {!state.catalogueSource && (
+           <div style={{ marginTop: '8px' }}>
+            <button
+             type="button"
+             className="spell-wizard-button secondary"
+             onClick={() => handleComponentsChange({
+              components: [],
+              materialComponents: '',
+              materialComponentRefs: undefined,
+              materialText: '',
+              verbalText: '',
+              somaticText: ''
+             })}
+            >
+             Clear all casting components &amp; notes from this copy
+            </button>
+           </div>
+          )}
+         </div>
+        )}
+        <SpellComponentsSelector
+         components={spellComponents.components}
+         materialComponents={spellComponents.materialComponents}
+         materialComponentRefs={spellComponents.materialComponentRefs}
+         materialText={spellComponents.materialText}
+         verbalText={spellComponents.verbalText}
+         somaticText={spellComponents.somaticText}
+         onChange={handleComponentsChange}
+        />
       </div>
      </div>
     </div>

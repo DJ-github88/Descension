@@ -67,7 +67,7 @@ export function getCompatibleSlots(item) {
             if (slot === 'ring1' || slot === 'ring2') return [slot];
             if (slot === 'trinket1' || slot === 'trinket2') return [slot];
             if (slot === 'trinket') return ['trinket1', 'trinket2'];
-            if (slot === 'ring') return ['ring1', 'ring2'];
+            if (slot === 'ring' || slot === 'finger') return ['ring1', 'ring2'];
             if (slot === 'hands' || slot === 'hand') return ['gloves'];
             return [slot];
         });
@@ -369,6 +369,18 @@ export function getSlotsToCleanForTwoHanded(slotName) {
 }
 
 /**
+ * Returns true if an item is broken (either flagged broken or at 'broken'/0 durability)
+ * and therefore cannot be re-equipped or grant bonuses until mended to at least d4.
+ */
+export function isItemBroken(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (item.broken === true) return true;
+    if (item.durability === 0) return true;
+    if (typeof item.durability === 'string' && item.durability.trim().toLowerCase() === 'broken') return true;
+    return false;
+}
+
+/**
  * Validates if an item can be equipped to a slot given current equipment
  * @param {Object} item - The item to equip
  * @param {string} slotName - The slot to equip to
@@ -376,6 +388,13 @@ export function getSlotsToCleanForTwoHanded(slotName) {
  * @returns {Object} Validation result with isValid and reason
  */
 export function validateEquipment(item, slotName, currentEquipment) {
+    if (isItemBroken(item)) {
+        return {
+            isValid: false,
+            reason: `${item.name || 'This item'} is broken and cannot be re-equipped until mended to at least d4`
+        };
+    }
+
     // Check if item is compatible with the slot
     if (!canEquipToSlot(item, slotName)) {
         return {
@@ -445,9 +464,20 @@ export function createEmptyEquipment() {
     };
 }
 
+function normalizeStoredEquipmentItem(item) {
+    const normalizedItem = createEquipmentItem(item);
+    if (normalizedItem && item && item.isEquipped === false) {
+        return {
+            ...normalizedItem,
+            isEquipped: false
+        };
+    }
+    return normalizedItem;
+}
+
 /**
  * Normalizes an equipment object to ensure all standard slots exist and migrates legacy slot keys
- * (e.g. weapon -> mainHand, armor -> chest, shield -> offHand).
+ * (e.g. weapon -> mainHand, armor -> chest, shield -> offHand, ring/finger -> ring1/ring2).
  * Strips legacy non-standard keys so phantom bonuses aren't calculated for unrendered slots.
  * @param {Object|Array} equipment - Raw equipment from store/persistence
  * @returns {Object} Normalized equipment object
@@ -459,28 +489,42 @@ export function normalizeEquipment(equipment) {
         return normalized;
     }
 
-    // 1. Migrate legacy slot keys if present
-    if (equipment.weapon && !equipment.mainHand) {
-        normalized.mainHand = createEquipmentItem(equipment.weapon);
-    }
-    if (equipment.armor && !equipment.chest) {
-        normalized.chest = createEquipmentItem(equipment.armor);
-    }
-    if (equipment.shield && !equipment.offHand) {
-        normalized.offHand = createEquipmentItem(equipment.shield);
-    }
-    if (equipment.main_hand && !equipment.mainHand) {
-        normalized.mainHand = createEquipmentItem(equipment.main_hand);
-    }
-    if (equipment.off_hand && !equipment.offHand) {
-        normalized.offHand = createEquipmentItem(equipment.off_hand);
-    }
+    const isValidEquipmentRecord = (item) =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item) && (item.id || item.name));
 
-    // 2. Copy standard slots (ensure valid item format)
+    // 1. Copy standard slots (ensure valid item format)
     EQUIPMENT_SLOT_KEYS.forEach(slot => {
         const item = equipment[slot];
-        if (item && typeof item === 'object' && !Array.isArray(item) && (item.id || item.name)) {
-            normalized[slot] = createEquipmentItem(item);
+        if (isValidEquipmentRecord(item)) {
+            normalized[slot] = normalizeStoredEquipmentItem(item);
+        }
+    });
+
+    // 2. Migrate legacy 1:1 slot keys when the canonical slot is empty
+    const legacyOneToOneSlots = [
+        ['weapon', 'mainHand'],
+        ['armor', 'chest'],
+        ['shield', 'offHand'],
+        ['main_hand', 'mainHand'],
+        ['off_hand', 'offHand'],
+        ['hands', 'gloves'],
+        ['hand', 'gloves']
+    ];
+    legacyOneToOneSlots.forEach(([legacySlot, targetSlot]) => {
+        const item = equipment[legacySlot];
+        if (!normalized[targetSlot] && isValidEquipmentRecord(item)) {
+            normalized[targetSlot] = normalizeStoredEquipmentItem(item);
+        }
+    });
+
+    // 3. Migrate legacy ring/finger slots into ring1 / ring2 without overwriting canonical slots
+    ['ring', 'finger'].forEach(legacySlot => {
+        const item = equipment[legacySlot];
+        if (!isValidEquipmentRecord(item)) return;
+        if (!normalized.ring1) {
+            normalized.ring1 = normalizeStoredEquipmentItem(item);
+        } else if (!normalized.ring2) {
+            normalized.ring2 = normalizeStoredEquipmentItem(item);
         }
     });
 

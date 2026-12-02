@@ -6,7 +6,11 @@
 
 import { getFullRaceData, getRacialBaseStats } from '../data/raceData';
 import { calculateEquipmentBonuses } from './characterUtils';
+import { collectEquippedAttributeModifiers } from '../services/equipmentEffectAdapter';
 import { resolveAttributeProfile } from './attributeProfile';
+import { getRacialPassiveAttributeBonuses, resolveAmbientTraitContext, resolveRacialPassiveEffects } from './racialDerivedStats';
+import { calculateEffectiveMovementSpeed } from './conditionUtils';
+import { damageReductionBreakdown } from '../services/sharedConditionProfile';
 
 const STAT_MAPPING = {
     str: 'strength',
@@ -52,27 +56,50 @@ export function getAttributeBreakdown(statKey, character = {}) {
     const {
         stats = {},
         equipment = {},
+        equipmentBonuses: providedEquipmentBonuses = null,
         race = null,
         subrace = null,
+        ancestry = null,
         levelUpHistory = {},
         activeEffects = {},
+        buffEffects = null,
+        debuffEffects = null,
         encumbranceState = 'normal',
+        includeEncumbrance = true,
         exhaustionLevel = 0,
-        talents = []
+        talents = [],
+        conditions = [],
+        activeTransformation = null
     } = character;
 
     // One shared composition (utils/attributeProfile.js): heritage and origin are applied
     // once, and earned level-up gains - already inside `stats` - are shown, not re-added.
     const profile = resolveAttributeProfile(character);
 
-    // 1. Racial (heritage) modifiers
+    // 1. Racial (heritage) modifiers + flat passive heritage traits (e.g. Desperate Will +2 Spirit)
     const racialBonus = profile.heritage[fullName] || 0;
+    const racialPassiveBonus = profile.passiveHeritage?.[fullName] || 0;
     let racialName = '';
+    let racialPassiveLabel = '';
     if (race && subrace) {
         try {
             const raceData = getFullRaceData(race, subrace);
             if (raceData) {
                 racialName = raceData.subrace?.name || raceData.race?.name || 'Racial';
+            }
+            if (racialPassiveBonus !== 0) {
+                const passiveAttrInfo = getRacialPassiveAttributeBonuses(
+                    race,
+                    subrace,
+                    ancestry,
+                    character?.traitContext || character?.traitConditions || {}
+                );
+                const traitNames = (passiveAttrInfo.sources[fullName] || [])
+                    .map(src => src.traitName)
+                    .filter(Boolean);
+                if (traitNames.length > 0) {
+                    racialPassiveLabel = [...new Set(traitNames)].join(', ');
+                }
             }
         } catch (e) {
             console.warn('Error fetching racial modifiers for', race, subrace, e);
@@ -95,9 +122,20 @@ export function getAttributeBreakdown(statKey, character = {}) {
     }
     const levelUpBonus = earnedInStats + legacyChoiceBonus;
 
-    // 3. Equipment Bonuses
-    const eqBonuses = calculateEquipmentBonuses(equipment);
-    const equipmentBonus = (eqBonuses && (eqBonuses[shortName] || eqBonuses[fullName])) || 0;
+    // 3. Equipment Bonuses (route primary attributes through equipmentEffectAdapter; fall back to precomputed equipmentBonuses when equipment slots are empty)
+    const hasEquippedItems = equipment && typeof equipment === 'object' &&
+        Object.values(equipment).some(item => item && typeof item === 'object' && !Array.isArray(item));
+    const eqAttr = hasEquippedItems
+        ? collectEquippedAttributeModifiers(equipment, { allowMinimalMock: true })
+        : null;
+    const eqBonuses = hasEquippedItems
+        ? calculateEquipmentBonuses(equipment)
+        : (providedEquipmentBonuses || calculateEquipmentBonuses(equipment));
+    const equipmentSources = eqAttr ? (eqAttr.sources[fullName] || []) : [];
+    const legacyEffectAttr = hasEquippedItems && eqBonuses ? (eqBonuses[fullName] || 0) : 0;
+    const equipmentBonus = eqAttr
+        ? ((eqAttr.totals[fullName] || 0) + legacyEffectAttr)
+        : ((eqBonuses && (eqBonuses[shortName] || eqBonuses[fullName])) || 0);
 
     // 4. Talents / Passives
     let talentBonus = 0;
@@ -108,24 +146,80 @@ export function getAttributeBreakdown(statKey, character = {}) {
         });
     }
 
-    // 5. Active Buffs & Debuffs
+    // 5. Active Buffs & Debuffs (normalized from buffEffects/debuffEffects, condition records, or legacy activeEffects; never double-counted)
     let buffBonus = 0;
-    let debuffBonus = 0;
-    if (activeEffects) {
+    let debuffDelta = 0;
+    const conditionSources = [];
+    const hasStoreMaps = (buffEffects && typeof buffEffects === 'object') || (debuffEffects && typeof debuffEffects === 'object');
+    const hasConditionRecords = Array.isArray(conditions) && conditions.length > 0;
+
+    if (hasStoreMaps) {
+        const readStoreList = (map) => {
+            if (!map || typeof map !== 'object') return [];
+            const fullList = Array.isArray(map[fullName]) ? map[fullName] : [];
+            const shortList = fullName !== shortName && Array.isArray(map[shortName]) ? map[shortName] : [];
+            return [...fullList, ...shortList];
+        };
+        readStoreList(buffEffects).forEach(entry => {
+            const val = Number(typeof entry === 'object' ? (entry.value ?? entry.amount ?? 0) : entry) || 0;
+            if (val !== 0) {
+                buffBonus += val;
+                conditionSources.push({ name: entry?.source || entry?.name || 'Buff', value: val, polarity: 'buff' });
+            }
+        });
+        readStoreList(debuffEffects).forEach(entry => {
+            const rawVal = Number(typeof entry === 'object' ? (entry.value ?? entry.amount ?? 0) : entry) || 0;
+            const signedVal = rawVal > 0 ? -rawVal : rawVal;
+            if (signedVal !== 0) {
+                debuffDelta += signedVal;
+                conditionSources.push({ name: entry?.source || entry?.name || 'Debuff', value: signedVal, polarity: 'debuff' });
+            }
+        });
+    } else if (hasConditionRecords) {
+        conditions.forEach(record => {
+            if (!record?.effects || typeof record.effects !== 'object') return;
+            const rawVal = typeof record.effects[fullName] === 'number'
+                ? record.effects[fullName]
+                : (typeof record.effects[shortName] === 'number' ? record.effects[shortName] : 0);
+            if (!rawVal) return;
+            if (record.type === 'debuff' || rawVal < 0) {
+                const signedVal = rawVal > 0 ? -rawVal : rawVal;
+                debuffDelta += signedVal;
+                conditionSources.push({ name: record.name || 'Debuff', value: signedVal, polarity: 'debuff' });
+            } else {
+                buffBonus += rawVal;
+                conditionSources.push({ name: record.name || 'Buff', value: rawVal, polarity: 'buff' });
+            }
+        });
+    } else if (activeEffects) {
         const buffs = activeEffects.buffs || activeEffects.buff || [];
         const debuffs = activeEffects.debuffs || activeEffects.debuff || [];
 
         if (Array.isArray(buffs)) {
             buffs.forEach(b => {
+                let val = 0;
                 if (b?.stat === fullName || b?.stat === shortName || b?.type === fullName) {
-                    buffBonus += (b.value || b.amount || 0);
+                    val = Number(b.value ?? b.amount ?? 0) || 0;
+                } else if (b?.effects && typeof b.effects === 'object') {
+                    val = Number(b.effects[fullName] ?? b.effects[shortName] ?? 0) || 0;
+                }
+                if (val !== 0) {
+                    buffBonus += val;
+                    conditionSources.push({ name: b?.name || b?.source || 'Buff', value: val, polarity: 'buff' });
                 }
             });
         }
         if (Array.isArray(debuffs)) {
             debuffs.forEach(d => {
+                let mag = 0;
                 if (d?.stat === fullName || d?.stat === shortName || d?.type === fullName) {
-                    debuffBonus += Math.abs(d.value || d.amount || 0);
+                    mag = Math.abs(Number(d.value ?? d.amount ?? 0) || 0);
+                } else if (d?.effects && typeof d.effects === 'object') {
+                    mag = Math.abs(Number(d.effects[fullName] ?? d.effects[shortName] ?? 0) || 0);
+                }
+                if (mag !== 0) {
+                    debuffDelta -= mag;
+                    conditionSources.push({ name: d?.name || d?.source || 'Debuff', value: -mag, polarity: 'debuff' });
                 }
             });
         }
@@ -138,44 +232,61 @@ export function getAttributeBreakdown(statKey, character = {}) {
     // 7. Encumbrance Effect
     let encumbranceMultiplier = 1.0;
     let encumbranceDesc = '';
-    if (encumbranceState === 'encumbered') {
-        if (fullName === 'strength' || fullName === 'constitution') {
-            encumbranceMultiplier = 1.05;
-            encumbranceDesc = 'Encumbered (+5%)';
-        } else {
-            encumbranceMultiplier = 0.95;
-            encumbranceDesc = 'Encumbered (-5%)';
-        }
-    } else if (encumbranceState === 'overencumbered') {
-        if (fullName === 'strength' || fullName === 'constitution') {
-            encumbranceMultiplier = 1.15;
-            encumbranceDesc = 'Overencumbered (+15%)';
-        } else {
-            encumbranceMultiplier = 0.85;
-            encumbranceDesc = 'Overencumbered (-15%)';
+    if (includeEncumbrance) {
+        if (encumbranceState === 'encumbered') {
+            if (fullName === 'strength' || fullName === 'constitution') {
+                encumbranceMultiplier = 1.05;
+                encumbranceDesc = 'Encumbered (+5%)';
+            } else {
+                encumbranceMultiplier = 0.95;
+                encumbranceDesc = 'Encumbered (-5%)';
+            }
+        } else if (encumbranceState === 'overencumbered') {
+            if (fullName === 'strength' || fullName === 'constitution') {
+                encumbranceMultiplier = 1.15;
+                encumbranceDesc = 'Overencumbered (+15%)';
+            } else {
+                encumbranceMultiplier = 0.85;
+                encumbranceDesc = 'Overencumbered (-15%)';
+            }
         }
     }
 
-    const preEncumbrance = computedBase + racialBonus + originBonus + levelUpBonus + equipmentBonus + talentBonus + buffBonus - debuffBonus;
-    const encumbranceEffect = Math.round(preEncumbrance * encumbranceMultiplier) - preEncumbrance;
+    const preEncumbrance = computedBase + racialBonus + racialPassiveBonus + originBonus + levelUpBonus + equipmentBonus + talentBonus + buffBonus + debuffDelta;
+    const encumbranceEffect = includeEncumbrance ? (Math.round(preEncumbrance * encumbranceMultiplier) - preEncumbrance) : 0;
 
     const finalValue = Math.max(1, preEncumbrance + encumbranceEffect);
     const modifier = Math.floor((finalValue - 10) / 2);
+
+    const formOverlay = activeTransformation?.active === true
+        ? {
+            formId: activeTransformation.formId || null,
+            formName: activeTransformation.formName || null,
+            formCategory: activeTransformation.formCategory || null,
+            statOverlay: activeTransformation.statOverlay ? { ...activeTransformation.statOverlay } : null,
+            primaryAttributeOverride: null
+        }
+        : null;
 
     return {
         stat: fullName,
         base: computedBase,
         racial: racialBonus,
         racialName: racialName,
+        racialPassiveBonus,
+        racialPassiveLabel,
         origin: originBonus,
         levelUp: levelUpBonus,
         equipment: equipmentBonus,
+        equipmentSources,
         talents: talentBonus,
         buffs: buffBonus,
-        debuffs: debuffBonus ? -debuffBonus : 0,
+        debuffs: debuffDelta,
+        conditionSources,
         encumbrance: encumbranceEffect,
         encumbranceDescription: encumbranceDesc,
         exhaustionLevel: exhaustionLevel,
+        formOverlay,
         finalValue,
         modifier
     };
@@ -190,11 +301,14 @@ export function getDerivedStatBreakdown(statName, character = {}) {
         equipment = {},
         race = null,
         subrace = null,
+        ancestry = null,
         levelUpHistory = {},
         activeEffects = {},
         encumbranceState = 'normal',
         exhaustionLevel = 0,
-        talents = []
+        talents = [],
+        conditions = [],
+        traitContext = null
     } = character;
 
     const strBreakdown = getAttributeBreakdown('strength', character);
@@ -210,6 +324,8 @@ export function getDerivedStatBreakdown(statName, character = {}) {
         hp: 0,
         mana: 0,
         passivePerception: 10,
+        swimSpeed: 0,
+        climbSpeed: 0,
         initiative: 0
     };
 
@@ -220,6 +336,11 @@ export function getDerivedStatBreakdown(statName, character = {}) {
             console.warn('Could not load racial base stats for derived breakdown:', e);
         }
     }
+
+    const resolvedTraitCtx = resolveAmbientTraitContext(character, traitContext);
+    const racialEffects = (race && subrace)
+        ? resolveRacialPassiveEffects(race, subrace, ancestry, { ...resolvedTraitCtx, health: character.health })
+        : null;
 
     switch (statName.toLowerCase()) {
         case 'max health':
@@ -304,48 +425,254 @@ export function getDerivedStatBreakdown(statName, character = {}) {
         case 'initiative': {
             const fromAgi = agiBreakdown.modifier;
             const eqInit = eqBonuses.initiative || 0;
-            const finalInit = fromAgi + racialBase.initiative + eqInit;
+            const racialFlat = racialEffects?.flatBonuses?.initiative || 0;
+            const racialInit = (racialBase.initiative || 0) + racialFlat;
+            const racialSources = (racialEffects?.flatSources?.initiative || []).map(src =>
+                src.conditional && src.conditionLabel ? `${src.traitName} (${src.conditionLabel})` : src.traitName
+            );
+            const rollModInfo = racialEffects?.rollModifiers?.initiative || null;
+            const rollMode = rollModInfo?.mode || 'normal';
+            const rollModeSources = rollModInfo?.sources || [];
+            const inactiveInit = (racialEffects?.inactiveModifiers || []).filter(m => m.stat === 'initiative');
+            const finalInit = fromAgi + racialInit + eqInit;
+
+            const details = [
+                `Agility modifier: ${fromAgi >= 0 ? `+${fromAgi}` : fromAgi}`
+            ];
+            (racialEffects?.flatSources?.initiative || []).forEach(src => {
+                details.push(`${src.traitName}: ${src.magnitude >= 0 ? `+${src.magnitude}` : src.magnitude}${src.conditional && src.conditionLabel ? ` (${src.conditionLabel})` : ''}`);
+            });
+            if (eqInit !== 0) details.push(`Equipment: ${eqInit >= 0 ? `+${eqInit}` : eqInit}`);
+            if (rollMode !== 'normal') {
+                const modeNames = rollModeSources.map(s => `${s.traitName}${s.conditional && s.conditionLabel ? ` (${s.conditionLabel})` : ''}`).join(', ');
+                details.push(`Roll mode: ${rollMode === 'disadvantage' ? 'Disadvantage (2d20 keep lowest)' : 'Advantage (2d20 keep highest)'}${modeNames ? ` — ${modeNames}` : ''}`);
+            }
+            inactiveInit.forEach(inactive => {
+                const effectText = inactive.magnitudeType === 'disadvantage'
+                    ? 'Disadvantage'
+                    : inactive.magnitudeType === 'advantage'
+                        ? 'Advantage'
+                        : `${inactive.magnitude >= 0 ? `+${inactive.magnitude}` : inactive.magnitude}`;
+                details.push(`Inactive (${inactive.conditionLabel || 'condition unmet'}): ${inactive.traitName} (${effectText})`);
+            });
 
             return {
                 stat: 'Initiative',
-                description: 'Determines turn order in combat. Driven primarily by Agility modifier.',
+                description: 'Determines turn order in combat. Driven primarily by Agility modifier and active heritage traits.',
                 baseValue: fromAgi,
-                baseLabel: `AGI Modifier (+${fromAgi >= 0 ? fromAgi : `-${Math.abs(fromAgi)}`})`,
-                racial: racialBase.initiative,
+                baseLabel: `AGI Modifier (${fromAgi >= 0 ? `+${fromAgi}` : `-${Math.abs(fromAgi)}`})`,
+                racial: racialInit,
+                racialLabel: racialSources.join(', ') || 'Racial trait',
                 equipment: eqInit,
+                rollMode,
+                rollModeSources,
+                inactiveModifiers: inactiveInit,
+                details,
                 finalValue: finalInit
             };
         }
 
         case 'movement':
+        case 'movement speed':
         case 'movementspeed':
         case 'speed': {
-            let baseSpeed = racialBase.speed || 30;
-            const eqSpeed = eqBonuses.movementSpeed || 0;
-            let encPenalty = 0;
-            if (encumbranceState === 'encumbered') encPenalty = -10;
-            else if (encumbranceState === 'overencumbered') encPenalty = -20;
+            const baseSpeed = racialBase.speed || 30;
+            const racialSpeedBonus = racialEffects?.flatBonuses?.movementSpeed || 0;
+            const racialSources = (racialEffects?.flatSources?.movementSpeed || []).map(src =>
+                src.conditional && src.conditionLabel ? `${src.traitName} (${src.conditionLabel})` : src.traitName
+            );
+            const inactiveMove = (racialEffects?.inactiveModifiers || []).filter(m => m.stat === 'movementSpeed');
+            const eqSpeed = (eqBonuses.moveSpeed || 0) + (eqBonuses.movementSpeed || 0);
 
-            let currentSpeed = baseSpeed + eqSpeed + encPenalty;
+            const speedKeys = new Set(['moveSpeed', 'movementSpeed', 'speed']);
+            let buffSpeed = 0;
+            let debuffSpeed = 0;
+            if (Array.isArray(activeEffects?.buffs)) {
+                activeEffects.buffs.forEach(b => {
+                    if (speedKeys.has(b?.stat) || speedKeys.has(b?.type)) buffSpeed += (b.value || b.amount || 0);
+                });
+            }
+            if (Array.isArray(activeEffects?.debuffs)) {
+                activeEffects.debuffs.forEach(d => {
+                    if (speedKeys.has(d?.stat) || speedKeys.has(d?.type)) debuffSpeed += (d.value || d.amount || 0);
+                });
+            }
+
+            const preEncumbrance = Math.max(0, baseSpeed + racialSpeedBonus + eqSpeed + buffSpeed + debuffSpeed);
+            let afterEncumbrance = preEncumbrance;
+            let encDesc = null;
+            if (encumbranceState === 'encumbered') {
+                afterEncumbrance = Math.floor(preEncumbrance * 0.75);
+                encDesc = 'Encumbered (-25%)';
+            } else if (encumbranceState === 'overencumbered') {
+                afterEncumbrance = Math.floor(preEncumbrance * 0.25);
+                encDesc = 'Overencumbered (-75%)';
+            }
+            const encPenalty = afterEncumbrance - preEncumbrance;
+
+            let currentSpeed = afterEncumbrance;
             let exhDesc = null;
             if (exhaustionLevel >= 5) {
                 currentSpeed = 0;
                 exhDesc = exhaustionLevel >= 6 ? 'Speed 0 (Exhaustion Lvl 6 - Death)' : 'Speed 0 (Exhaustion Lvl 5)';
             } else if (exhaustionLevel >= 2) {
-                currentSpeed = Math.floor(currentSpeed / 2);
+                currentSpeed = Math.floor(currentSpeed * 0.5);
                 exhDesc = 'Speed Halved (Exhaustion Lvl 2+)';
+            }
+
+            let conditionDelta = 0;
+            if (Array.isArray(conditions) && conditions.length > 0 && exhaustionLevel < 5) {
+                const afterConditions = calculateEffectiveMovementSpeed(currentSpeed, conditions);
+                conditionDelta = afterConditions - currentSpeed;
+                currentSpeed = afterConditions;
+            }
+
+            const finalSpeed = Math.round(currentSpeed);
+            const racialLabel = racialSources.join(', ') || 'Racial trait';
+            const details = inactiveMove.length > 0
+                ? inactiveMove.map(m => `Inactive (${m.conditionLabel || 'condition unmet'}): ${m.traitName} (${m.magnitude >= 0 ? `+${m.magnitude}` : m.magnitude} ft)`)
+                : undefined;
+
+            let customCalculation;
+            if (racialSpeedBonus < 0 || debuffSpeed < 0 || conditionDelta !== 0) {
+                const calcParts = [`${baseSpeed} (base)`];
+                if (racialSpeedBonus) calcParts.push(`${racialSpeedBonus > 0 ? '+' : ''}${Math.round(racialSpeedBonus)} (${racialLabel})`);
+                if (eqSpeed) calcParts.push(`${eqSpeed > 0 ? '+' : ''}${Math.round(eqSpeed)} (equipment)`);
+                if (buffSpeed) calcParts.push(`+${Math.round(buffSpeed)} (buffs)`);
+                if (debuffSpeed) calcParts.push(`${Math.round(debuffSpeed)} (debuffs)`);
+                if (encPenalty) calcParts.push(`${encPenalty} (${encDesc})`);
+                if (exhDesc) calcParts.push(`[${exhDesc}]`);
+                if (conditionDelta) calcParts.push(`${conditionDelta > 0 ? '+' : ''}${Math.round(conditionDelta)} (conditions)`);
+                customCalculation = `${calcParts.join(' ')} = ${finalSpeed} ft`;
             }
 
             return {
                 stat: 'Movement Speed',
                 description: 'Distance your character can travel per round in tactical grid combat.',
                 baseValue: baseSpeed,
-                baseLabel: 'Racial Base Speed',
+                racial: racialSpeedBonus,
+                racialLabel,
                 equipment: eqSpeed,
+                buffs: buffSpeed,
                 encumbrance: encPenalty,
-                encumbranceDescription: encPenalty ? `Encumbrance (${encPenalty} ft)` : null,
+                encumbranceDescription: encDesc,
                 exhaustionEffect: exhDesc,
-                finalValue: `${currentSpeed} ft`
+                ...(details ? { details } : {}),
+                ...(customCalculation ? { customCalculation } : {}),
+                finalValue: `${finalSpeed} ft`
+            };
+        }
+
+        case 'swim speed':
+        case 'swimspeed': {
+            const movement = getDerivedStatBreakdown('movement', character);
+            const moveFeet = parseInt(movement?.finalValue, 10) || 30;
+            const racialGrant = racialEffects?.flatBonuses?.swimSpeed || 0;
+            const swimOverride = racialEffects?.swimSpeedOverride;
+            const eqSwim = eqBonuses.swimSpeed || 0;
+            let finalSwim = racialBase.swimSpeed > 0
+                ? racialBase.swimSpeed + racialGrant + eqSwim
+                : racialGrant > 0
+                    ? racialGrant + eqSwim
+                    : Math.floor(moveFeet / 3) + eqSwim;
+            if (swimOverride !== null && swimOverride !== undefined) {
+                finalSwim = swimOverride;
+            }
+            if (exhaustionLevel >= 5) finalSwim = 0;
+
+            const racialLabel = (racialEffects?.flatSources?.swimSpeed || []).map(s => s.traitName).join(', ')
+                || (swimOverride === 0 ? 'Deep-Curse (Cannot swim)' : 'Racial trait');
+            return {
+                stat: 'Swim Speed',
+                description: 'Swimming speed in feet per turn.',
+                baseValue: racialBase.swimSpeed > 0 || racialGrant > 0 || swimOverride !== null ? 0 : Math.floor(moveFeet / 3),
+                baseLabel: racialBase.swimSpeed > 0 || racialGrant > 0 || swimOverride !== null ? '0' : `${Math.floor(moveFeet / 3)} (1/3 Move Speed)`,
+                racial: swimOverride === 0 ? 0 : racialBase.swimSpeed + racialGrant,
+                racialLabel,
+                equipment: eqSwim,
+                ...(swimOverride === 0 ? { details: ['Cannot swim: sinks in water (Deep-Curse).'] } : {}),
+                finalValue: `${Math.max(0, Math.round(finalSwim))} ft`
+            };
+        }
+
+        case 'climb speed':
+        case 'climbspeed': {
+            const movement = getDerivedStatBreakdown('movement', character);
+            const moveFeet = parseInt(movement?.finalValue, 10) || 30;
+            const racialGrant = racialEffects?.flatBonuses?.climbSpeed || 0;
+            const eqClimb = eqBonuses.climbSpeed || 0;
+            let finalClimb = racialBase.climbSpeed > 0
+                ? racialBase.climbSpeed + racialGrant + eqClimb
+                : racialGrant > 0
+                    ? racialGrant + eqClimb
+                    : Math.floor(moveFeet / 2) + eqClimb;
+            if (exhaustionLevel >= 5) finalClimb = 0;
+
+            const racialLabel = (racialEffects?.flatSources?.climbSpeed || []).map(s => s.traitName).join(', ') || 'Racial trait';
+            return {
+                stat: 'Climb Speed',
+                description: 'Climbing speed in feet per turn.',
+                baseValue: racialBase.climbSpeed > 0 || racialGrant > 0 ? 0 : Math.floor(moveFeet / 2),
+                baseLabel: racialBase.climbSpeed > 0 || racialGrant > 0 ? '0' : `${Math.floor(moveFeet / 2)} (1/2 Move Speed)`,
+                racial: racialBase.climbSpeed + racialGrant,
+                racialLabel,
+                equipment: eqClimb,
+                finalValue: `${Math.max(0, Math.round(finalClimb))} ft`
+            };
+        }
+
+        case 'durability': {
+            const racialDur = racialEffects?.flatBonuses?.durability || 0;
+            const eqDur = eqBonuses.durability || 0;
+            const racialLabel = (racialEffects?.flatSources?.durability || []).map(s => s.traitName).join(', ') || 'Racial trait';
+            const totalDur = Math.round(racialDur + eqDur);
+            return {
+                stat: 'Durability',
+                description: 'Flat physical damage reduction subtracted before resistance/vulnerability tiers.',
+                baseValue: 0,
+                racial: racialDur,
+                racialLabel,
+                equipment: eqDur,
+                finalValue: totalDur
+            };
+        }
+
+        case 'damage reduction':
+        case 'damage reduction (dr)':
+        case 'damagereduction': {
+            const racialDR = racialEffects?.flatBonuses?.damageReduction || 0;
+            const eqDR = eqBonuses.damageReduction || 0;
+            const racialLabel = (racialEffects?.flatSources?.damageReduction || []).map(s => s.traitName).join(', ') || 'Racial trait';
+            const conditionList = Array.isArray(conditions) ? conditions : [];
+            const drBreakdown = damageReductionBreakdown(0, conditionList);
+            let conditionDR = drBreakdown.total || 0;
+            const details = drBreakdown.effects.map((eff) => `Active flat DR: ${eff.name} (+${eff.amount})`);
+
+            // Fall back to local activeEffects flat DR buffs only when validated condition records did not already contribute DR
+            if (conditionDR === 0 && activeEffects && Array.isArray(activeEffects.buffs)) {
+                activeEffects.buffs.forEach((b) => {
+                    const statKey = b?.stat || b?.type;
+                    const rawVal = statKey === 'damageReduction' || statKey === 'damage_reduction'
+                        ? (Number(b.value ?? b.amount ?? 0) || 0)
+                        : (Number(b?.effects?.damageReduction ?? 0) || 0);
+                    if (rawVal > 0) {
+                        conditionDR += rawVal;
+                        details.push(`Active flat DR: ${b.name || b.source || 'Buff'} (+${rawVal})`);
+                    }
+                });
+            }
+
+            const totalDR = Math.round(racialDR + eqDR + conditionDR);
+            return {
+                stat: 'Damage Reduction (DR)',
+                description: 'Flat DR from gear and active protection effects, subtracted once per incoming hit (never auto-subtracted inside equipment afterBlock).',
+                baseValue: 0,
+                racial: racialDR,
+                racialLabel,
+                equipment: eqDR,
+                buffs: conditionDR,
+                details: details.length > 0 ? details : undefined,
+                finalValue: totalDR
             };
         }
 

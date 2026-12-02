@@ -24,23 +24,36 @@ import ExperienceBar from './ExperienceBar';
 import { getIconUrl, getCustomIconUrl, getAbilityIconUrl } from '../../utils/assetManager';
 import EquipmentActionSlot from './EquipmentActionSlot';
 import { getActionsForSlot } from '../../data/weaponActionSpells';
-import { normalizeEquipment, isOffHandDisabled as checkOffHandDisabled } from '../../utils/equipmentUtils';
+import { normalizeEquipment, isOffHandDisabled as checkOffHandDisabled, getSlotDisplayName } from '../../utils/equipmentUtils';
+import { getSpellDisplayName } from '../../utils/spellDisplayNames';
 import { normalizeManagedClassResource, getManagedSpellResourcePlan } from '../../data/classResourceContracts';
 import { migrateBlockId } from '../../utils/arcanoneerMigration';
-import { routeSpellCast, isP9Routed } from '../../services/spellConsequenceService';
+import { routeSpellCast, isP9Routed, useSpellConsequenceStore } from '../../services/spellConsequenceService';
+import { actionBarAdmissionState, admissionAttentionText, slotWithAdmission } from '../../services/actionBarAdmission';
+import { EQUIPMENT_SLOT_KEYS, buildItemGrantForEquipped, evaluateEquippedItemEligibility, isItemBroken } from '../../services/itemAbilityEligibility';
+import { itemAbilitySupport, matchingItemVersions } from '../../services/itemAuthoredAbility';
+import { actionId } from '../../services/authoredAbility';
+import useNotificationStore from '../../store/notificationStore';
 import { applyItemConditions, postInventoryNotice, consumableNotUsedText, consumeKey, withConsumeLock, settleEarlierUse, sendRemainingRecords, markUseCompleted, isHeld, markHeld, releaseHeld, findActor, preserveAcceptedForReconciliation, planConsumableResources } from '../../services/consumableCondition';
 import { routeWeaponStrike } from '../../services/weaponStrikeService';
 import { postManualNotice } from '../../services/manualActionGate';
+import { isSignedGrantId } from '../../services/grantAbilityRuntime';
+import { useCharacterSpells } from '../../hooks/useCharacterSpells';
 import UnifiedSpellCard from '../spellcrafting-wizard/components/common/UnifiedSpellCard';
 import WeaponSkillTable from '../character-sheet/WeaponSkillTable';
 import './ActionBar.css';
 
 // Spell damage types constant - used for consumable effects
 const SPELL_DAMAGE_TYPES = ['smashing', 'stabbing', 'slicing', 'ember', 'rime', 'storm', 'arcane', 'primal', 'blight', 'wyrd', 'sacred'];
+const useSafeSpellConsequenceStore = typeof useSpellConsequenceStore === 'function' ? useSpellConsequenceStore : (() => null);
 
 const ActionBar = () => {
     // Get current room context for persistence
-    const { currentRoomId } = useRoomContext();
+    const { currentRoomId: roomContextId } = useRoomContext();
+    const multiplayerRoomId = useGameStore(state =>
+        state.isInMultiplayer ? (state.multiplayerRoom?.persistentRoomId || state.multiplayerRoom?.id || null) : null
+    );
+    const currentRoomId = multiplayerRoomId || roomContextId || 'global';
 
     // Process Actionbar.PNG through chroma key for background
     const actionBarBg = useActionBarAsset();
@@ -118,6 +131,7 @@ const ActionBar = () => {
 
     // Get spell library for spell tooltips (hooks must be called unconditionally)
     const spellLibrary = useSpellLibrary();
+    const characterSpellsData = useCharacterSpells();
 
     // Get inventory items to track quantities
     const inventoryItems = useInventoryStore(state => state.items);
@@ -143,6 +157,7 @@ const ActionBar = () => {
     // Get combat store for turn restrictions and cooldown progression
     const { isInCombat, getCurrentCombatant, round, currentTurnIndex, turnOrder } = useCombatStore();
     const currentCharacterId = useCharacterStore(state => state.currentCharacterId);
+    const characterClass = useCharacterStore(state => state.class);
     const rawEquipment = useCharacterStore(state => state.equipment) || {};
     const equipment = useMemo(() => normalizeEquipment(rawEquipment), [rawEquipment]);
 
@@ -154,6 +169,77 @@ const ActionBar = () => {
     const ohActions = useMemo(() => getActionsForSlot('offHand', equipment), [equipment]);
     const rangedActions = useMemo(() => getActionsForSlot('ranged', equipment), [equipment]);
     const isOffHandDisabled = useMemo(() => checkOffHandDisabled(equipment), [equipment]);
+    const gameRoomId = useGameStore(state => state.multiplayerRoom?.id) || null;
+    const authoredRoomId = useSafeSpellConsequenceStore(state => state.authoredRoomId) || null;
+    const authoredEntries = useSafeSpellConsequenceStore(state => state.authoredEntries) || [];
+
+    const equippedItemAbilities = useMemo(() => {
+        const effectiveRoomId = gameRoomId || (currentRoomId !== 'global' ? currentRoomId : null);
+        const roomEntries = effectiveRoomId && authoredRoomId === effectiveRoomId && Array.isArray(authoredEntries)
+            ? authoredEntries
+            : [];
+        const abilities = [];
+        for (const slotName of EQUIPMENT_SLOT_KEYS) {
+            const item = equipment?.[slotName];
+            if (!item || item.isEquipped === false || isItemBroken(item) || !item.authoredAbility) continue;
+            if (slotName === 'offHand' && isOffHandDisabled) continue;
+            const support = itemAbilitySupport(item.authoredAbility);
+            if (!support?.ok) continue;
+            const itemGrant = buildItemGrantForEquipped(item, slotName);
+            if (!itemGrant) continue;
+            const matches = roomEntries.length > 0 ? matchingItemVersions(item.authoredAbility, roomEntries, effectiveRoomId) : [];
+            const activeEntry = matches.find(e => !e.revoked) || null;
+            const allRevoked = matches.length > 0 && !activeEntry;
+            const spellId = activeEntry ? actionId(activeEntry.definitionRef) : itemGrant.definitionId;
+            const rec = item.authoredAbility.record || {};
+            abilities.push({
+                id: spellId,
+                name: rec.name || item.authoredAbility.label || itemGrant.itemName || 'Item Ability',
+                description: rec.description || item.authoredAbility.description || '',
+                icon: rec.icon || item.icon || 'Arcane/Spellcasting Aura',
+                slotName,
+                slotLabel: getSlotDisplayName(slotName),
+                itemId: item.id,
+                itemName: item.customName || item.name || itemGrant.itemName,
+                itemGrant,
+                revoked: allRevoked
+            });
+        }
+        return abilities;
+    }, [equipment, isOffHandDisabled, gameRoomId, currentRoomId, authoredRoomId, authoredEntries]);
+
+    useEffect(() => {
+        const handleAssignActionSlot = (event) => {
+            const detail = event?.detail;
+            if (!detail || typeof detail !== 'object') return;
+            const targetIndex = Number.isInteger(detail.slotIndex)
+                ? detail.slotIndex
+                : actionSlots.findIndex(slot => !slot);
+            if (targetIndex < 0 || targetIndex >= actionSlots.length) {
+                useNotificationStore.getState()?.showWarning?.('No empty Action Bar slot available.', {
+                    title: 'Action Bar Full',
+                    duration: 3500
+                });
+                return;
+            }
+            const nextSlot = {
+                type: 'spell',
+                id: detail.id || detail.itemGrant?.definitionId,
+                name: detail.name || detail.itemGrant?.itemName || 'Item Ability',
+                icon: detail.icon || null,
+                description: detail.description || '',
+                ...(detail.itemId ? { itemId: detail.itemId } : {}),
+                ...(detail.itemGrant ? { itemGrant: detail.itemGrant } : {}),
+                ...(detail.source ? { source: detail.source } : {}),
+                ...(detail.slotName ? { slotName: detail.slotName } : {})
+            };
+            const effectiveRoomId = gameRoomId || (currentRoomId !== 'global' ? currentRoomId : null);
+            const admission = actionBarAdmissionState(nextSlot, authoredEntries, effectiveRoomId, { className: characterClass });
+            updateSlot(targetIndex, admission?.current ? slotWithAdmission(nextSlot, admission.current) : nextSlot);
+        };
+        window.addEventListener('mythrill:assign-action-slot', handleAssignActionSlot);
+        return () => window.removeEventListener('mythrill:assign-action-slot', handleAssignActionSlot);
+    }, [actionSlots, updateSlot, gameRoomId, currentRoomId, authoredEntries, characterClass]);
 
     // Close fan on click outside
     useEffect(() => {
@@ -999,6 +1085,33 @@ const ActionBar = () => {
             }
         }
 
+        if (action?.itemGrant) {
+            const liveEquipment = normalizeEquipment(useCharacterStore.getState().equipment || rawEquipment);
+            const itemCheck = evaluateEquippedItemEligibility({
+                equipment: liveEquipment,
+                grant: action.itemGrant
+            });
+            if (!itemCheck.eligible) {
+                useNotificationStore.getState()?.showWarning?.(itemCheck.reason, {
+                    title: 'Item Ability Unavailable',
+                    duration: 4000
+                });
+                return;
+            }
+            if (routeSpellCast(action, {
+                producer: 'hud-equipment',
+                itemId: action.itemId || action.itemGrant.itemId,
+                itemGrant: action.itemGrant
+            })) return;
+            if (useGameStore.getState()?.isInMultiplayer) {
+                useNotificationStore.getState()?.showWarning?.('Item ability unavailable: verify room admission and primary character attachment.', {
+                    title: 'Item Ability Unavailable',
+                    duration: 4000
+                });
+                return;
+            }
+        }
+
         if (routeWeaponStrike(action, { producer: 'hud-equipment' })) return;
         if (routeSpellCast(action, { producer: 'hud-equipment' })) return;
         setSpellToCast(action);
@@ -1032,13 +1145,46 @@ const ActionBar = () => {
         }
 
         if (item.type === 'spell') {
-            // Try to find the spell in the library first for the most up-to-date data
+            // Try to find the live grant spell or library spell first for the most up-to-date data
+            const liveGrantSpell = isSignedGrantId(item.id)
+                ? characterSpellsData?.allSpells?.find(s => s.id === item.id)
+                : null;
             const librarySpell = spellLibrary?.spells?.find(s => s.id === item.id);
-            const spellToDisplay = librarySpell || item;
+            const spellToDisplay = liveGrantSpell || librarySpell || item;
+            const itemGrant = item.itemGrant || spellToDisplay?.itemGrant || null;
+
+            if (itemGrant) {
+                const liveEquipment = normalizeEquipment(useCharacterStore.getState().equipment || rawEquipment);
+                const itemCheck = evaluateEquippedItemEligibility({
+                    equipment: liveEquipment,
+                    grant: itemGrant
+                });
+                if (!itemCheck.eligible) {
+                    useNotificationStore.getState()?.showWarning?.(itemCheck.reason, {
+                        title: 'Item Ability Unavailable',
+                        duration: 4000
+                    });
+                    return;
+                }
+                if (routeSpellCast(spellToDisplay, {
+                    producer: 'hud',
+                    slotIndex,
+                    itemId: item.itemId || itemGrant.itemId,
+                    itemGrant
+                })) return;
+                if (useGameStore.getState()?.isInMultiplayer) {
+                    useNotificationStore.getState()?.showWarning?.('Item ability unavailable: verify room admission and primary character attachment.', {
+                        title: 'Item Ability Unavailable',
+                        duration: 4000
+                    });
+                    return;
+                }
+            }
 
             // P9: supported spells in a shared room go to the owner approval panel.
             if (routeWeaponStrike(spellToDisplay, { producer: 'hud', slotIndex })) return;
             if (routeSpellCast(spellToDisplay, { producer: 'hud', slotIndex })) return;
+            if (isSignedGrantId(spellToDisplay?.id) && postManualNotice(spellToDisplay, useCharacterStore.getState().name || 'Player')) return;
 
             // Show confirmation popup
             setSpellToCast(spellToDisplay);
@@ -1246,13 +1392,13 @@ const ActionBar = () => {
                 // Effects applied (instant and buff effects handled internally)
             }
         }
-    }, [actionSlots, isInCombat, getCurrentCombatant, spellLibrary, getItemQuantity, applyConsumableEffects, inventoryItems, removeItem]);
+    }, [actionSlots, isInCombat, getCurrentCombatant, characterSpellsData, spellLibrary, getItemQuantity, applyConsumableEffects, inventoryItems, removeItem]);
 
     // Keyboard event listener for hotkey activation
     useEffect(() => {
         const handleKeyDown = (e) => {
-            // Don't handle if user is typing in an input field
-            if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) {
+            // Don't handle if already handled or user is typing in an input field
+            if (e.defaultPrevented || e.target?.tagName === 'INPUT' || e.target?.tagName === 'TEXTAREA' || e.target?.tagName === 'SELECT' || e.target?.isContentEditable) {
                 return;
             }
 
@@ -1334,7 +1480,9 @@ const ActionBar = () => {
                     cooldownType: cooldownType !== 'none' ? cooldownType : undefined, // Store cooldown type
                     type: 'spell' // Ensure action bar identifies this as a spell
                 };
-                updateSlot(slotIndex, newSpellSlot);
+                const effectiveRoomId = gameRoomId || (currentRoomId !== 'global' ? currentRoomId : null);
+                const admission = actionBarAdmissionState(newSpellSlot, authoredEntries, effectiveRoomId, { className: characterClass });
+                updateSlot(slotIndex, admission?.current ? slotWithAdmission(newSpellSlot, admission.current) : newSpellSlot);
                 return;
             }
 
@@ -1813,11 +1961,14 @@ const ActionBar = () => {
             spellHideTimeoutRef.current = null;
         }
 
-        // Try to find the spell in the library first for the most up-to-date data
+        // Try to find the live grant spell or library spell first for the most up-to-date data
+        const liveGrantSpell = isSignedGrantId(item.id)
+            ? characterSpellsData?.allSpells?.find(s => s.id === item.id)
+            : null;
         const librarySpell = spellLibrary?.spells?.find(s => s.id === item.id);
 
-        // Use library spell if found, otherwise use the complete spell data stored in the action slot
-        const spellToDisplay = librarySpell || item;
+        // Use live grant / library spell if found, otherwise use the complete spell data stored in the action slot
+        const spellToDisplay = liveGrantSpell || librarySpell || item;
 
         // Ensure we have valid spell data
         if (!spellToDisplay || !spellToDisplay.id) {
@@ -1849,7 +2000,7 @@ const ActionBar = () => {
         spellHoverTimeoutRef.current = setTimeout(() => {
             setIsEquipmentActionTooltip(isWeaponAction);
             setSpellTooltipPosition({ x: targetX, y: targetY });
-            setTooltipSpell(spellToDisplay);
+            setTooltipSpell(health ? { ...spellToDisplay, casterHealth: { current: health.current, max: health.max } } : spellToDisplay);
             setShowSpellTooltip(true);
             spellHoverTimeoutRef.current = null;
         }, isWeaponAction ? 60 : 200);
@@ -2496,12 +2647,62 @@ const ActionBar = () => {
                     backgroundRepeat: 'no-repeat',
                     backgroundPosition: 'center',
                 } : undefined}>
+                {equippedItemAbilities.length > 0 && (
+                    <div className="action-bar-item-abilities" role="region" aria-label="Equipped item abilities">
+                        {equippedItemAbilities.map(ability => (
+                            <button
+                                key={`${ability.slotName}:${ability.itemId}:${ability.id}`}
+                                type="button"
+                                className={`action-bar-item-ability-btn ${ability.revoked ? 'revoked' : ''}`}
+                                disabled={ability.revoked}
+                                title={`${ability.name} — ${ability.itemName} (${ability.slotLabel})`}
+                                onClick={() => {
+                                    const liveEquipment = normalizeEquipment(useCharacterStore.getState().equipment || rawEquipment);
+                                    const itemCheck = evaluateEquippedItemEligibility({
+                                        equipment: liveEquipment,
+                                        grant: ability.itemGrant
+                                    });
+                                    if (!itemCheck.eligible) {
+                                        useNotificationStore.getState()?.showWarning?.(itemCheck.reason, {
+                                            title: 'Item Ability Unavailable',
+                                            duration: 4000
+                                        });
+                                        return;
+                                    }
+                                    if (!routeSpellCast({ id: ability.id, name: ability.name }, {
+                                        producer: 'hud-item',
+                                        itemId: ability.itemId,
+                                        itemGrant: ability.itemGrant
+                                    })) {
+                                        useNotificationStore.getState()?.showWarning?.(`${ability.name} is unavailable (check room admission and primary character attachment).`, {
+                                            title: 'Item Ability Unavailable',
+                                            duration: 4000
+                                        });
+                                    }
+                                }}
+                            >
+                                <span className="item-ability-name">{ability.name}</span>
+                                <span className="item-ability-source">{ability.slotLabel}: {ability.itemName}</span>
+                            </button>
+                        ))}
+                    </div>
+                )}
                 <div className="action-bar">
                 {actionSlots.map((item, index) => {
                     const isConsumable = item && item.type === 'consumable';
                     const quantity = isConsumable ? getItemQuantity(item.originalItemId) : 0;
                     const isOutOfStock = isConsumable && quantity === 0;
                     const rarityBorderColor = getRarityBorderColor(item);
+                    const itemGrantCheck = item?.itemGrant
+                        ? evaluateEquippedItemEligibility({ equipment, grant: item.itemGrant })
+                        : null;
+                    const isItemGrantIneligible = Boolean(itemGrantCheck && !itemGrantCheck.eligible);
+                    const effectiveRoomId = gameRoomId || (currentRoomId !== 'global' ? currentRoomId : null);
+                    const admission = item?.type === 'spell'
+                        ? actionBarAdmissionState(item, authoredEntries, effectiveRoomId, { className: characterClass })
+                        : null;
+                    const admissionText = admissionAttentionText(admission);
+                    const displayItemName = item ? (item.type === 'spell' ? getSpellDisplayName(item) : item.name) : null;
 
                     // Check if action is restricted due to combat
                     const isRestricted = isInCombat && item && (() => {
@@ -2515,11 +2716,14 @@ const ActionBar = () => {
                             data-slot-index={index}
                             role="button"
                             tabIndex={0}
-                            aria-label={item?.name || `Empty action slot ${index + 1}`}
+                            aria-label={displayItemName || `Empty action slot ${index + 1}`}
+                            data-item-grant-ineligible={isItemGrantIneligible ? 'true' : undefined}
                             className={`action-slot ${item ? 'filled' : 'empty'} ${
                                 item && item.cooldown > 0 ? 'on-cooldown' : ''
                             } ${isOutOfStock ? 'out-of-stock' : ''} ${
                                 isRestricted ? 'combat-restricted' : ''
+                            } ${isItemGrantIneligible ? 'item-grant-ineligible' : ''} ${
+                                admission?.needsAttention ? 'needs-admission' : ''
                             } ${
                                 dragOverSlot === index ? 'drag-over' : ''
                             }`}
@@ -2567,7 +2771,7 @@ const ActionBar = () => {
                                     <div className="action-bar-icon">
                                         <img
                                             src={getSlotIcon(item)}
-                                            alt={item.name || 'Action Item'}
+                                            alt={displayItemName || 'Action Item'}
                                             onLoad={() => {}}
                                             onError={(e) => {
                                                 // Fallback to a default icon if the icon fails to load
@@ -2605,6 +2809,47 @@ const ActionBar = () => {
                                 {isConsumable && (
                                     <div className="quantity-display">
                                         {quantity}
+                                    </div>
+                                )}
+
+                                {/* Saved admitted revision vs. the room's current one */}
+                                {admission?.needsAttention && (
+                                    <div
+                                        className="action-slot-admission-attention"
+                                        role="status"
+                                        title={admissionText}
+                                        aria-label={admissionText}
+                                        data-admission-state={admission.reason || 'unavailable'}
+                                    >
+                                        <span className="action-slot-admission-sr">{admissionText}</span>
+                                        <span className="action-slot-admission-mark" aria-hidden="true">!</span>
+                                        {admission.current ? (
+                                            <button
+                                                type="button"
+                                                className="action-slot-admission-select"
+                                                aria-label={`Select currently admitted version ${admission.latestVersion} of ${displayItemName}`}
+                                                onClick={(event) => {
+                                                    event.preventDefault();
+                                                    event.stopPropagation();
+                                                    updateSlot(index, slotWithAdmission(item, admission.current));
+                                                }}
+                                            >
+                                                v{admission.latestVersion}
+                                            </button>
+                                        ) : (
+                                            <span className="action-slot-admission-withdrawn">Withdrawn</span>
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* Stale / Ineligible item-grant indicator */}
+                                {isItemGrantIneligible && (
+                                    <div
+                                        className="item-grant-ineligible-badge"
+                                        title={itemGrantCheck?.reason || 'Item unavailable'}
+                                        aria-label="Item unavailable"
+                                    >
+                                        !
                                     </div>
                                 )}
                             </>

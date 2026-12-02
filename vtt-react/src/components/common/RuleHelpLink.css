@@ -1,0 +1,52 @@
+/* Compact Laws guide deep link, matching the app's existing codex deep-link treatment. */
+.rule-help-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dotted rgba(102, 60, 50, 0.45);
+  background: none;
+  color: #663c32;
+  font-family: var(--my-font-ui, 'Cinzel', Georgia, serif);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.4px;
+  text-decoration: none;
+  text-transform: uppercase;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+
+.rule-help-link:hover {
+  color: #34251a;
+  border-bottom-style: solid;
+}
+
+.rule-help-link:focus-visible {
+  outline: 2px solid #71421e;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.rule-help-link i {
+  font-size: 9px;
+}
+
+.rule-help-link-arrow {
+  font-size: 10px;
+}
+
+.rule-help-link-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}

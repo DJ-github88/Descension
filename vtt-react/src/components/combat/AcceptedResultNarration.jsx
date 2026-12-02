@@ -49,7 +49,7 @@ export default function AcceptedResultNarration() {
       </article>}
       {history.length > 0 && <details className="arn-history" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
         <summary>Result history ({history.length})</summary>
-        <ol>{history.map(item => <li key={item.id}>{item.text}</li>)}</ol>
+        <ol>{history.map(item => <li key={item.id}><span>{item.text}</span>{item.arithmetic ? <div className="arn-history-arithmetic" style={{ fontSize: '12px', color: '#5b4632', marginTop: '2px' }}>{item.arithmetic}</div> : null}</li>)}</ol>
       </details>}
     </section>, document.body);
 }

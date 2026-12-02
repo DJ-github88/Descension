@@ -18,6 +18,7 @@ import {
   isSupportedCombatCooldown
 } from './spellTimingPresentation';
 import { extractFlowAuthoringFromRecord, describeFlowMechanics } from '../../../../services/hunterFlow';
+import { readTickFormulas } from '../../utils/channelTickFormulas';
 import { getP9MinstrelPairSpec } from '../../../../data/classes/minstrel/p9MinstrelPair';
 
 const SUPPORT_BADGES = {
@@ -63,7 +64,9 @@ function formatTargetSummary(draft, def) {
   if (t?.kind === 'area') {
     return t.aoeShape === 'line'
       ? `${t.lengthFeet}×${t.widthFeet} ft line from the caster`
-      : `Placed ${t.radiusFeet} ft circle, ${t.rangeFeet} ft range`;
+      : t.aoeShape === 'cone'
+        ? `90° cone from the caster’s centre, ${t.rangeFeet} ft reach`
+        : `Placed ${t.radiusFeet} ft circle, ${t.rangeFeet} ft range`;
   }
   if (t) {
     const scope = t.restriction === 'self'
@@ -105,9 +108,10 @@ function formatImmediateSummary(draft, def) {
   return items.join('; ');
 }
 
-function formatRiderSummary(authored, cond) {
+function formatRiderSummary(authored, cond, draft) {
   const effectKind = authored?.effect || cond?.kind;
   const label = authored?.label || cond?.label;
+  const cap = (s) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : '');
   if (effectKind === 'stunned') {
     return 'Canonical Stunned: target cannot act or move';
   }
@@ -120,16 +124,39 @@ function formatRiderSummary(authored, cond) {
     const attr = authored?.attribute || cond?.attribute || 'Attribute';
     const amt = authored?.attributeAmount ?? cond?.amount ?? 0;
     const signed = `${amt > 0 ? '+' : '−'}${Math.abs(amt)}`;
-    return `${label || attr}: ${attr} ${signed}`;
+    return `${label || cap(attr)}: ${cap(attr)} ${signed}`;
   }
   if (effectKind === 'damageReduction') {
     const amt = authored?.drAmount ?? authored?.damageReduction ?? cond?.amount ?? 0;
-    return `${label || 'Damage reduction'}: +${Math.abs(amt)} DR`;
+    return `${label || 'Flat Damage Reduction'}: Flat Damage Reduction +${Math.abs(amt)}`;
+  }
+  if (draft?.buffConfig) {
+    const mod = Array.isArray(draft.buffConfig.statModifiers) ? draft.buffConfig.statModifiers[0] : null;
+    const buffLabel = draft.buffConfig.label || mod?.name || 'Buff';
+    if (mod?.id === 'damage_reduction' && Number.isFinite(mod.magnitude)) {
+      return `${buffLabel}: Flat Damage Reduction +${Math.abs(mod.magnitude)}`;
+    }
+    if (mod?.id === 'movement_speed' && Number.isFinite(mod.magnitude)) {
+      return `${buffLabel}: Movement ${mod.magnitude >= 0 ? '+' : '−'}${Math.abs(mod.magnitude)} ft`;
+    }
+    if (mod?.id && Number.isFinite(mod.magnitude)) {
+      return `${buffLabel}: ${cap(mod.name || mod.id)} ${mod.magnitude >= 0 ? '+' : '−'}${Math.abs(mod.magnitude)}`;
+    }
+  }
+  if (draft?.debuffConfig) {
+    const pen = Array.isArray(draft.debuffConfig.statPenalties) ? draft.debuffConfig.statPenalties[0] : null;
+    const debuffLabel = draft.debuffConfig.label || pen?.name || 'Debuff';
+    if (pen?.id === 'movement_speed' && Number.isFinite(pen.magnitude)) {
+      return `${debuffLabel}: Movement −${Math.abs(pen.magnitude)} ft`;
+    }
+    if (pen?.id && Number.isFinite(pen.magnitude)) {
+      return `${debuffLabel}: ${cap(pen.name || pen.id)} −${Math.abs(pen.magnitude)}`;
+    }
   }
   return '';
 }
 
-export function buildSpellBehaviorModel(record, context = {}) {
+export function buildSpellBehaviorModel(record, context = {}, options = {}) {
   if (!record || typeof record !== 'object') return null;
   const hasStructuredFields = Boolean(
     record.authoredDraft ||
@@ -138,6 +165,8 @@ export function buildSpellBehaviorModel(record, context = {}) {
     (Array.isArray(record.effectTypes) && record.effectTypes.length > 0) ||
     record.damageConfig ||
     record.healingConfig ||
+    record.buffConfig ||
+    record.debuffConfig ||
     record.controlConfig ||
     record.triggerConfig ||
     record.mechanicsConfig?.hunterFlow?.enabled ||
@@ -151,7 +180,7 @@ export function buildSpellBehaviorModel(record, context = {}) {
   if (!subject) return null;
   const draft = subject.authoredDraft || subject;
 
-  const compat = explainExecution(subject, context);
+  const compat = options?.compatibility || explainExecution(subject, context);
   const compiled = definitionFromWizard(subject, {
     roomId: context.roomId,
     classId: reviewClassId(subject, context),
@@ -186,11 +215,22 @@ export function buildSpellBehaviorModel(record, context = {}) {
     const dcType = ch.dcType ?? draft.channelingConfig?.dcType;
     const te = def?.tickEffect;
     const rawTickKind = te?.kind || (Array.isArray(draft.effectTypes) && draft.effectTypes[0]);
+    const prf = draft.channelingConfig?.perRoundFormulas;
     const tickFormula = te?.formula || (rawTickKind === 'damage' ? draft.damageConfig?.formula : draft.healingConfig?.formula) || '';
+    const draftTickRead = readTickFormulas(
+      prf,
+      maxDur,
+      rawTickKind === 'healing' ? 'healing' : 'damage',
+      tickFormula
+    );
+    const tickFormulas = Array.isArray(te?.formulas) && te.formulas.length > 1
+      ? te.formulas
+      : (draftTickRead.ok && !draftTickRead.absent && draftTickRead.formulas.length > 1 ? draftTickRead.formulas : null);
+    const tickFormulaDisplay = tickFormulas ? tickFormulas.join(' → ') : tickFormula;
     const tickElem = te?.damageTypes?.[0] || draft.damageConfig?.elementType || draft.typeConfig?.school || '';
     const tickEffectText = rawTickKind === 'healing'
-      ? `Restore ${tickFormula} HP per tick`
-      : `Deal ${tickFormula}${tickElem ? ` ${tickElem}` : ''} damage per tick`;
+      ? `Restore ${tickFormulaDisplay} HP ${tickFormulas && tickFormulas.length > 1 ? 'across ticks' : 'per tick'}`
+      : `Deal ${tickFormulaDisplay}${tickElem ? ` ${tickElem}` : ''} damage ${tickFormulas && tickFormulas.length > 1 ? 'across ticks' : 'per tick'}`;
 
     steps.push({
       id: 'channel-start',
@@ -282,7 +322,7 @@ export function buildSpellBehaviorModel(record, context = {}) {
     const authored = draft.controlConfig?.authoredCondition;
     const riderName = authored?.effect === 'stunned'
       ? 'Canonical Stunned'
-      : (authored?.label || authored?.effect || 'the rider');
+      : (authored?.label || draft.debuffConfig?.label || def?.effects?.condition?.label || authored?.effect || 'the rider');
     if (saveInfo.executable && saveInfo.component === 'direct-damage') {
       const halves = saveInfo.save?.outcome === 'halves';
       steps.push({
@@ -394,6 +434,7 @@ export function buildSpellBehaviorModel(record, context = {}) {
   // 4. Persistent / Periodic / Rider effects
   const authoredCond = draft.controlConfig?.authoredCondition;
   const compiledCond = def?.effects?.condition;
+  const nativeCondCfg = draft.buffConfig || draft.debuffConfig;
   if (periodicInfo) {
     const boundaryText = periodicInfo.boundary === 'start' ? 'target turn start' : 'target turn end';
     steps.push({
@@ -405,8 +446,8 @@ export function buildSpellBehaviorModel(record, context = {}) {
         'Cast cost is paid once at activation; scheduled ticks have no extra cost.'
       ]
     });
-  } else if (authoredCond || compiledCond) {
-    const riderSummary = formatRiderSummary(authoredCond, compiledCond);
+  } else if (authoredCond || compiledCond || nativeCondCfg) {
+    const riderSummary = formatRiderSummary(authoredCond, compiledCond, draft);
     if (riderSummary) {
       steps.push({
         id: 'persistent',
@@ -428,18 +469,24 @@ export function buildSpellBehaviorModel(record, context = {}) {
       summary: expiry || (periodicInfo.durationText || 'GM removes effect'),
       details: periodicInfo.durationText && expiry ? [`Authored duration: ${periodicInfo.durationText}`] : []
     });
-  } else if (authoredCond || compiledCond) {
+  } else if (authoredCond || compiledCond || nativeCondCfg) {
     const policy = authoredCond?.expiryPolicy ?? def?.timing?.expiryPolicy;
     const occ = authoredCond?.occurrences ?? def?.timing?.occurrences;
     const expiry = formatAuthoredExpiry(policy, occ);
-    const durText = authoredCond?.durationText || def?.timing?.durationText || '';
+    const nativeDurText = nativeCondCfg && nativeCondCfg.durationValue && nativeCondCfg.durationUnit
+      ? `${nativeCondCfg.durationValue} ${nativeCondCfg.durationUnit}`
+      : '';
+    const durText = authoredCond?.durationText || def?.timing?.durationText || nativeDurText;
+    const details = [];
+    if (durText) details.push(`Authored duration: ${durText}`);
+    if (expiry && !isRecordManual) details.push('Early removal: the GM can also remove this exact instance manually.');
     steps.push({
       id: 'expiry',
       label: isRecordManual ? 'UNTIL (MANUAL)' : 'UNTIL',
       summary: isRecordManual
-        ? (expiry ? `${expiry} (not auto-tracked while whole ability is manual; GM tracks and removes at the table)` : 'GM removes effect')
+        ? (expiry ? `${expiry} (not auto-tracked while whole ability is manual; GM tracks and removes at the table)` : (nativeDurText ? `GM removes (${nativeDurText})` : 'GM removes effect'))
         : (expiry || 'GM removes effect'),
-      details: durText ? [`Authored duration: ${durText}`] : []
+      details
     });
   }
 

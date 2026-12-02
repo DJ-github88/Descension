@@ -555,12 +555,6 @@ export default function Navigation({ onReturnToLanding }) {
     // Level editor store
     const { isEditorMode, setEditorMode } = useLevelEditorStore();
 
-    // Window manager store to check for open windows/modals.
-    // Subscribe to a derived boolean (not the whole `windows` Map) so we only
-    // re-render when a window is actually added/removed, not on every
-    // z-index bump (bringToFront) which would cause excessive re-renders.
-    const hasRegisteredWindows = useWindowManagerStore(state => state.windows.size > 0);
-
     // Game store for GM mode and camera position - granular selectors to prevent excessive re-renders
     const isGMMode = useGameStore(state => state.isGMMode);
     const activeSceneMode = useGameStore(state => state.activeSceneMode);
@@ -973,7 +967,7 @@ export default function Navigation({ onReturnToLanding }) {
     }, [openWindows, librarySection, isEditorMode, setEditorMode, isGMMode, isSelectionMode, isInCombat, startSelectionMode, cancelSelectionMode, isCommunityWindowOpen, setCommunityWindowOpen]);
 
     const handleKeyPress = useCallback((e) => {
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
+        if (e.defaultPrevented || e.target?.tagName === 'INPUT' || e.target?.tagName === 'TEXTAREA' || e.target?.tagName === 'SELECT' || e.target?.isContentEditable) return;
 
         if (e.key === '`' || e.key === '~') {
             e.preventDefault();
@@ -1003,7 +997,13 @@ export default function Navigation({ onReturnToLanding }) {
             return;
         }
 
-        if (e.code === 'Space' && !e.target.classList.contains('wow-nav-button')) {
+        if (e.code === 'Space') {
+            if (
+                e.target?.classList?.contains?.('wow-nav-button') ||
+                e.target?.closest?.('button, a, select, summary, [role="button"], [role="checkbox"], [role="menuitem"], [role="tab"], [role="dialog"], .rw-overlay, .actor-consequence-layer, .combat-timeline-window-compact, .p9-overlay, .p12-panel, .tpo-bar, .b2-panel, .peo-bar')
+            ) {
+                return;
+            }
             e.preventDefault();
             const chatButton = buttons.find(b => b.id === 'chat');
             if (chatButton) handleButtonClick('chat');
@@ -1032,8 +1032,11 @@ export default function Navigation({ onReturnToLanding }) {
                 return;
             }
 
-            if (hasRegisteredWindows) {
-                // Let registered windows (modals/wizards) handle their own escape
+            if (
+                useWindowManagerStore.getState().windows.size > 0 ||
+                document.querySelector('.p9-overlay, .rw-overlay, .unified-context-menu, .context-menu-container, .tpo-catcher, .b2-catcher, .peo-catcher, dialog[open]')
+            ) {
+                // Let registered windows (modals/wizards) or active overlays/menus handle their own escape
                 // They have their own escape handlers that will close them
                 // Don't preventDefault so their handlers can run
                 // After they close, user can press escape again to show confirmation

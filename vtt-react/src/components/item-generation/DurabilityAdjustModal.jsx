@@ -71,12 +71,12 @@ const DurabilityAdjustModal = ({ visible, item, onClose, onDurabilityChange }) =
 
     const handleSelectStep = (step) => {
         setCurDurStr(step);
-        if (item) {
-            item.durability = step;
-            item.broken = (step === 'broken');
-        }
         if (onDurabilityChange) {
-            onDurabilityChange(item.id || item._id, step, item);
+            onDurabilityChange(item.id || item._id, step, {
+                ...item,
+                durability: step,
+                broken: step === 'broken'
+            });
         }
     };
 

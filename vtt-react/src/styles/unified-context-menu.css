@@ -15,6 +15,7 @@
   color: #382414;
   font-family: 'Bookman Old Style', 'Garamond', serif;
   overflow: visible;
+  pointer-events: auto;
   user-select: none;
   animation: contextMenuFadeIn 0.15s ease-out;
   backdrop-filter: blur(8px);
@@ -208,6 +209,7 @@
   font-family: 'Bookman Old Style', 'Garamond', serif;
   font-weight: 500;
   cursor: pointer;
+  pointer-events: auto;
   transition: background-color 0.15s ease, color 0.15s ease;
   line-height: 1.35;
   position: relative;
@@ -261,6 +263,14 @@
 }
 
 /* Enhanced Submenu - default state for nested submenus (hidden) */
+.context-menu-group.has-submenu {
+  pointer-events: auto;
+}
+
+.unified-context-menu .submenu {
+  pointer-events: auto;
+}
+
 .context-menu-group.has-submenu .submenu {
   position: absolute;
   left: calc(100% + 4px);

@@ -15,10 +15,11 @@ const HUDContainer = () => {
 
     // Store data
     const currentTarget = useTargetingStore(state => state.currentTarget);
-    const { restOverlayOpen, restOverlayType, restOverlayText, hideRestOverlay } = useGameStore(useShallow((state) => ({
+    const { restOverlayOpen, restOverlayType, restOverlayText, restOverlayPreview, hideRestOverlay } = useGameStore(useShallow((state) => ({
         restOverlayOpen: state.restOverlayOpen,
         restOverlayType: state.restOverlayType,
         restOverlayText: state.restOverlayText,
+        restOverlayPreview: state.restOverlayPreview,
         hideRestOverlay: state.hideRestOverlay
     })));
 
@@ -93,6 +94,7 @@ const HUDContainer = () => {
                 isOpen={restOverlayOpen}
                 restType={restOverlayType}
                 customText={restOverlayText}
+                preview={restOverlayPreview}
                 onClose={hideRestOverlay}
             />
 

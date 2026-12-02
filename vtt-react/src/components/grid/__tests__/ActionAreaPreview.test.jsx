@@ -140,6 +140,32 @@ test('line AoE placement initializes origin at caster, aims direction with point
   expect(confirmed.target.y).toBe(25);
 });
 
+test('X04 cone preview anchors at the caster centre, aims a 90° sector and confirms origin + aim', () => {
+  const onConfirmArea = jest.fn();
+  const coneAction = {
+    id: 'cone-def-1', name: 'Caster Cone', capability: 'authored-area:v1', kind: 'damage', definitionHash: 'authored-area:v1/' + 'e'.repeat(64),
+    areaTerms: { kind: 'area', aoeShape: 'cone', rangeFeet: 15, maxTargets: 8, restriction: 'enemy' }
+  };
+  useSpellAoEStore.getState().startActionPreview({
+    action: coneAction, profile: radiantPreviewProfile(coneAction, 'damage'), sourceRef: mockSourceRef,
+    context: { uid: 'u', roomId: 'r', socket: useGameStore.getState().multiplayerSocket }, onReturn, onConfirmArea,
+    initialOrigin: { x: 125, y: 25 }
+  });
+  render(<WithTarget />);
+  expect(document.querySelector('.b2-range')).toBeNull();
+  expect(screen.getAllByText(/90° cone|90-degree|90°/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/starts at the caster|from the caster/i).length).toBeGreaterThan(0);
+  const app = screen.getByRole('application');
+  fireEvent.keyDown(app, { key: 'ArrowRight' });
+  expect(useSpellAoEStore.getState().actionPreview.origin).toEqual({ x: 25, y: 25 });
+  expect(screen.getByRole('note', { name: /Visible goblin: Centre inside or on the 90° cone only/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Use placed area in cast panel' }));
+  expect(onConfirmArea).toHaveBeenCalledTimes(1);
+  const confirmed = onConfirmArea.mock.calls[0][0];
+  expect(confirmed.origin).toEqual({ x: 25, y: 25 });
+  expect(confirmed.target.x).toBeGreaterThan(25);
+});
+
 test('D-LINE-1: a Line keeps its origin at the caster; no control, key or pointer moves it, and no origin range is offered', () => {
   const onConfirmArea = jest.fn();
   const lineAction = {

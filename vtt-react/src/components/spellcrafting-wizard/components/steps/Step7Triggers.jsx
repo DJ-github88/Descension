@@ -1,8 +1,8 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import ResourceThresholdSlider from '../common/ResourceThresholdSlider';
 import { useSpellWizardState } from '../../context/spellWizardContext';
-import useGameStore from '../../../../store/gameStore';
-import { draftSubject, explainExecution, STATES } from '../../utils/executionCompatibility';
+import { STATES } from '../../utils/executionCompatibility';
+import { useWizardCompatibility } from '../../utils/useWizardCompatibility';
 import { hasStoredTriggers } from '../common/spellTriggerPresentation';
 import StepCompatibilityNotice from '../common/StepCompatibilityNotice';
 import WizardStep from '../common/WizardStep';
@@ -14,19 +14,17 @@ import Step7ConditionalFormulas from '../common/Step7ConditionalFormulas';
 import useTriggerConfig from '../common/useTriggerConfig';
 import EffectConfigPanel from '../common/EffectConfigPanel';
 
-const Step7Triggers = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
+const Step7Triggers = ({ stepNumber, totalSteps, onNext, onPrevious, compatibilityView, compatibilitySubject }) => {
   const state = useSpellWizardState();
-  const storeShared = useGameStore(s => s.isInMultiplayer);
-  const storeGm = useGameStore(s => s.isGMMode);
-  const storeRoom = useGameStore(s => s.multiplayerRoom?.id);
-  const draft = useMemo(() => draftSubject(state), [state]);
-  const compat = useMemo(
-    () => explainExecution(draft, { roomId: storeRoom, shared: storeShared === true, gm: storeGm === true }),
-    [draft, storeRoom, storeShared, storeGm]
+  const { view: compat } = useWizardCompatibility(
+    state,
+    compatibilityView ? { subject: compatibilitySubject, view: compatibilityView } : null
   );
   const isTriggerBlocker = (compat.state === STATES.UNSUPPORTED || compat.state === STATES.BLOCKED) && compat.stepGuidance?.stepId === 'triggers';
   const isTriggerReady = (compat.state === STATES.EXECUTABLE || compat.state === STATES.PARTIAL) && hasStoredTriggers(state.triggerConfig);
-  const showModeNotice = isTriggerBlocker && (compat.stepGuidance?.controlId === 'required-state' || compat.stepGuidance?.controlId === 'trigger-logic');
+  const showRequiredStateNotice = isTriggerBlocker && compat.stepGuidance?.controlId === 'required-state';
+  const showTriggerLogicNotice = isTriggerBlocker && compat.stepGuidance?.controlId === 'trigger-logic';
+  const showModeNotice = showRequiredStateNotice || showTriggerLogicNotice;
   const showSelectedNotice = (isTriggerBlocker && !showModeNotice) || isTriggerReady;
 
   // Generate trigger recommendations based on spell type and effects
@@ -210,7 +208,11 @@ const Step7Triggers = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
           </div>
 
           {/* Trigger/Required State Selection - Integrated into Trigger Mode section */}
-          <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid rgba(139, 115, 85, 0.2)' }}>
+          <div
+            data-compat-anchor="required-state"
+            tabIndex={-1}
+            style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid rgba(139, 115, 85, 0.2)' }}
+          >
             <p className="mb-sm" style={{ fontSize: '14px', color: 'rgba(139, 115, 85, 0.8)' }}>
               {editingMode === 'global' 
                 ? 'Choose how triggers work for the entire spell:' 
@@ -260,12 +262,19 @@ const Step7Triggers = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
                 </div>
               </button>
             </div>
+            {(showRequiredStateNotice || (showTriggerLogicNotice && !((editingMode === 'global' && triggerMode === 'required') || (editingMode === 'global' && triggerMode === 'trigger' && triggerConfig?.enabled !== false) || (editingMode === 'effect' && selectedEffect)))) && (
+              <StepCompatibilityNotice view={compat} />
+            )}
 
             {/* Logic Type Selection - Show for Required State (global) or Triggers (both modes) */}
             {((editingMode === 'global' && triggerMode === 'required') || 
               (editingMode === 'global' && triggerMode === 'trigger' && triggerConfig?.enabled !== false) ||
               (editingMode === 'effect' && selectedEffect)) && (
-              <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid rgba(139, 115, 85, 0.2)' }}>
+              <div
+                data-compat-anchor="trigger-logic"
+                tabIndex={-1}
+                style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid rgba(139, 115, 85, 0.2)' }}
+              >
                 <p className="mb-sm" style={{ fontSize: '14px', color: 'rgba(139, 115, 85, 0.8)' }}>
                   {editingMode === 'global' && triggerMode === 'required'
                     ? 'How should multiple required conditions be combined?'
@@ -357,10 +366,10 @@ const Step7Triggers = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
                     </>
                   ) : null}
                 </div>
+                {showTriggerLogicNotice && <StepCompatibilityNotice view={compat} />}
               </div>
             )}
           </div>
-          {showModeNotice && <StepCompatibilityNotice view={compat} />}
         </div>
 
         <EffectConfigPanel
@@ -434,7 +443,7 @@ const Step7Triggers = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
         )}
 
         {/* Selected Triggers/Conditions */}
-        <div className="pf-config-group mb-md">
+        <div className="pf-config-group mb-md" data-compat-anchor="triggers" tabIndex={-1}>
           <h4 className="pf-config-label">
             {editingMode === 'global' 
               ? (triggerMode === 'required' ? 'Selected Required Conditions' : 'Selected Global Trigger Conditions')

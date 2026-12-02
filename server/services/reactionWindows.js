@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const { performance } = require('perf_hooks');
 const actors = require('./actorConsequences');
 const MOMENTS = ['targeting', 'before_roll', 'after_roll', 'on_hit', 'after_damage', 'follow_up'];
+const HOLD_MOMENTS = ['targeting', 'before_roll', 'after_roll', 'on_hit'];
 const EVENTS = ['reaction_window_open', 'reaction_window_list', 'reaction_window_change', 'reaction_window_interrupt'];
 const DURATION = 8000, OWNER_BYTES = 32768;
 const fail = code => actors.fail(code);
@@ -50,8 +51,12 @@ function createCollector({ now = Date.now, elapsed = () => performance.now() } =
     if (viewer.gm) {
       Object.assign(view, { trigger: clone(w.trigger), source: clone(w.source), invited: clone(w.invited),
         parentWindowId: w.parentWindowId, openRequestId: w.openRequestId, gmCommit: clone(w.gmCommit) });
-      if (w.status === 'closed') { view.review = [...w.owners.values()].flatMap(o => [...o.intents.values()].map(intent => clone(intent)))
-        .sort((a, b) => refKey([a.reactor, a.cardKey]).localeCompare(refKey([b.reactor, b.cardKey]))); }
+      if (w.status === 'closed') {
+        view.review = [...w.owners.values()].flatMap(o => [...o.intents.values()].map(intent => clone(intent)))
+          .sort((a, b) => refKey([a.reactor, a.cardKey]).localeCompare(refKey([b.reactor, b.cardKey])));
+        view.orderingMode = 'gm-manual';
+        view.competingCount = view.review.filter(intent => !intent.withdrawn).length;
+      }
       // Even interrupted windows do not reveal incomplete private choices.
     } else {
       view.reactor = clone(own);
@@ -165,7 +170,35 @@ function createCollector({ now = Date.now, elapsed = () => performance.now() } =
     return { windowId: w.id, causeId: w.trigger.causeId, status: w.status, openedAt: w.openedAt, deadlineAt: w.deadlineAt,
       intent: intent ? clone(intent) : null, epoch: s.epoch };
   }
-  return { open, change, interrupt, snapshot, followup };
+  function epochOf(room) { return state(room).epoch; }
+  function activeHoldForCauses(room, causeIds) {
+    const ids = new Set((Array.isArray(causeIds) ? causeIds : [causeIds]).filter(value => typeof value === 'string' && value.length > 0));
+    if (!ids.size) { return null; }
+    const s = rooms.get(room);
+    if (!s || s.identity !== `${actors.epoch(room)}:${room.gmId}`) { return null; }
+    for (const w of s.windows.values()) {
+      if (!HOLD_MOMENTS.includes(w.moment) || !ids.has(w.trigger.causeId)) { continue; }
+      touch(room, w);
+      if (w.status === 'open') {
+        return { windowId: w.id, moment: w.moment, causeId: w.trigger.causeId, deadlineAt: w.deadlineAt, remainingMs: Math.max(0, Math.ceil(w.cutoff - elapsed())) };
+      }
+    }
+    return null;
+  }
+  function interruptByCauses(room, causeIds) {
+    const ids = new Set((Array.isArray(causeIds) ? causeIds : [causeIds]).filter(value => typeof value === 'string' && value.length > 0));
+    if (!ids.size) { return []; }
+    const s = rooms.get(room);
+    if (!s || s.identity !== `${actors.epoch(room)}:${room.gmId}`) { return []; }
+    const interrupted = [];
+    for (const w of s.windows.values()) {
+      if (!HOLD_MOMENTS.includes(w.moment) || !ids.has(w.trigger.causeId) || w.status !== 'open') { continue; }
+      touch(room, w);
+      if (w.status === 'open') { w.status = 'interrupted'; interrupted.push(w); }
+    }
+    return interrupted;
+  }
+  return { open, change, interrupt, snapshot, followup, epochOf, activeHoldForCauses, interruptByCauses };
 }
 const collector = createCollector();
-module.exports = { collector, createCollector, MOMENTS, EVENTS, DURATION };
+module.exports = { collector, createCollector, MOMENTS, HOLD_MOMENTS, EVENTS, DURATION };

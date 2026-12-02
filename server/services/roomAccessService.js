@@ -17,6 +17,7 @@
 
 const { DEFAULT_MAX_PLAYERS } = require('../utils/constants');
 const { roomAuthorityDenial } = require('./roomAuthorityService');
+const classResourceRuntime = require('../shared/services/classResourceRuntime');
 
 const DENIAL_CODES = Object.freeze({
   NOT_AUTHENTICATED: 'not_authenticated',
@@ -581,7 +582,8 @@ const SHARED_CHARACTER_FIELDS = Object.freeze([
   'tempHealth', 'tempMana', 'tempActionPoints', 'exhaustionLevel',
   'classResource', 'stats', 'skillRanks', 'equipment', 'alignment', 'background',
   'damageReduction', 'durability', 'movementSpeed', 'resistances', 'immunities',
-  'racialTraits', 'tokenSettings', 'isPlayerToken', 'playerId'
+  'racialTraits', 'ancestry', 'talents', 'primarySpecialization',
+  'tokenSettings', 'isPlayerToken', 'playerId'
 ]);
 
 // Shared scalar fields are copied only when they hold a scalar value.
@@ -628,6 +630,8 @@ const CLASS_RESOURCE_SCALAR_KEYS = Object.freeze([
 const CLASS_RESOURCE_PRIMITIVE_ARRAY_KEYS = Object.freeze(['stacks', 'slots', 'spheres', 'activeEffects']);
 
 const RESISTANCE_DAMAGE_TYPES = Object.freeze([
+  'smashing', 'stabbing', 'slicing', 'ember', 'rime', 'storm',
+  'arcane', 'primal', 'blight', 'wyrd', 'sacred',
   'fire', 'frost', 'lightning', 'force', 'necrotic', 'radiant', 'poison',
   'psychic', 'bludgeoning', 'piercing', 'slashing'
 ]);
@@ -687,14 +691,15 @@ const EQUIPMENT_SLOT_KEYS = Object.freeze([
 const EQUIPMENT_LEGACY_ITEM_KEYS = Object.freeze(['weapon', 'armor', 'shield']);
 const EQUIPMENT_ITEM_SCALAR_KEYS = Object.freeze([
   'id', 'name', 'type', 'slot', 'description', 'quantity', 'weight', 'value',
-  'rarity', 'equipped', 'attuned', 'charges', 'maxCharges', 'armorClass',
+  'rarity', 'equipped', 'isEquipped', 'attuned', 'charges', 'maxCharges', 'armorClass',
   'armor', 'damage', 'twoHanded', 'versatile', 'category', 'subtype',
-  'material', 'quality', 'proficiency', 'isConsumable', 'isStackable', 'level', 'school'
+  'material', 'quality', 'proficiency', 'isConsumable', 'isStackable', 'level', 'school',
+  'durability', 'maxDurability', 'broken', 'weaponSlot', 'hand'
 ]);
 const EQUIPMENT_ITEM_ASSET_KEYS = Object.freeze([
   'image', 'imageUrl', 'icon', 'avatar', 'portrait', 'customIcon'
 ]);
-const EQUIPMENT_ITEM_PRIMITIVE_ARRAY_KEYS = Object.freeze(['properties', 'tags', 'keywords', 'effects']);
+const EQUIPMENT_ITEM_PRIMITIVE_ARRAY_KEYS = Object.freeze(['properties', 'tags', 'keywords', 'effects', 'slots']);
 const EQUIPMENT_ITEM_RECORD_KEYS = Object.freeze(['damage', 'armor']);
 
 // C4A: explicit positive schemas for the nested damage/armor records the
@@ -748,6 +753,10 @@ function projectEquipmentItem(item) {
       );
       if (record !== null) {out[key] = record;}
     }
+  }
+  if ('authoredAbility' in item && item.authoredAbility) {
+    const projectedAbility = require('../shared/services/itemAbilityEligibility').projectItemAuthoredAbility(item.authoredAbility);
+    if (projectedAbility !== null) {out.authoredAbility = projectedAbility;}
   }
   return out;
 }
@@ -808,6 +817,87 @@ function projectResourcePair(value) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+function deriveMusicalNotesPublicTotal(notes) {
+  if (!Array.isArray(notes) || notes.length !== 7) {return null;}
+  let total = 0;
+  for (const count of notes) {
+    if (!Number.isSafeInteger(count) || count < 0 || count > 5) {return null;}
+    total += count;
+  }
+  return { current: total, max: 35 };
+}
+
+function deriveElementalSpheresPublicTotal(value) {
+  if (!value || value.type !== 'elementalSpheres' || !Array.isArray(value.spheres)) {return null;}
+  const max = Number.isSafeInteger(value.max) && value.max > 0 ? value.max : 12;
+  return { current: value.spheres.length, max };
+}
+
+const MARTYR_DEVOTION_THRESHOLDS = Object.freeze([0, 10, 20, 40, 60, 80, 100]);
+
+function martyrLevelForDamage(damage) {
+  return MARTYR_DEVOTION_THRESHOLDS.reduce(
+    (level, threshold, index) => (damage >= threshold ? index : level),
+    0
+  );
+}
+
+function deriveDevotionGaugePublicTotal(value, { requireMatchingCurrent = false } = {}) {
+  if (!value || value.type !== 'devotionGauge') {return null;}
+  if (requireMatchingCurrent ? value.max !== 6 : (value.max !== undefined && value.max !== 6)) {return null;}
+  const { damage, earnedLevels, spentLevels, bonusLevels } = value;
+  if (typeof damage !== 'number' || !Number.isFinite(damage) || damage < 0 || damage > 150) {return null;}
+  if (!Number.isSafeInteger(earnedLevels) || earnedLevels !== martyrLevelForDamage(damage)) {return null;}
+  if (!Number.isSafeInteger(bonusLevels) || bonusLevels < 0 || bonusLevels > 6) {return null;}
+  if (!Number.isSafeInteger(spentLevels) || spentLevels < 0 || spentLevels > earnedLevels + bonusLevels) {return null;}
+  const derivedCurrent = earnedLevels + bonusLevels - spentLevels;
+  if (!Number.isSafeInteger(derivedCurrent) || derivedCurrent < 0 || derivedCurrent > 6) {return null;}
+  if (requireMatchingCurrent && value.current !== derivedCurrent) {return null;}
+  return { current: derivedCurrent, max: 6 };
+}
+
+const PYRO_VEIL_MAX = 9;
+const PYRO_DEBT_CALL_TURNS = 3;
+function clampPyroInteger(value, max, fallback = 0) {
+  if (value === null || value === undefined || value === '') {return fallback;}
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.max(0, Math.min(max, Math.trunc(num))) : fallback;
+}
+
+function deriveInfernoVeilPublicProjection(value) {
+  if (!value || typeof value !== 'object') {return null;}
+  if (!['infernoVeil', 'inferno_veil', 'inferno-veil'].includes(value.type)) {return null;}
+  const current = clampPyroInteger(value.current ?? value.infernoLevel ?? value.level, PYRO_VEIL_MAX, 0);
+  const ring = current === 0 ? 0 : current <= 3 ? 1 : current <= 6 ? 2 : 3;
+  const call = value.debtCall && typeof value.debtCall === 'object' ? value.debtCall : {};
+  const processedCount = Array.isArray(call.processedOwnTurns)
+    ? new Set(call.processedOwnTurns.filter(id => typeof id === 'string' && id.trim())).size
+    : 0;
+  const latched = current === PYRO_VEIL_MAX || call.latched === true || call.expired === true ||
+    ['called', 'expired'].includes(call.status) || processedCount > 0;
+  const turnsRemaining = !latched
+    ? PYRO_DEBT_CALL_TURNS
+    : (call.expired === true || call.status === 'expired')
+      ? 0
+      : Math.min(
+        clampPyroInteger(call.turnsRemaining, PYRO_DEBT_CALL_TURNS, PYRO_DEBT_CALL_TURNS),
+        Math.max(0, PYRO_DEBT_CALL_TURNS - processedCount)
+      );
+  const expired = latched && turnsRemaining === 0;
+  return {
+    type: 'infernoVeil',
+    current,
+    max: PYRO_VEIL_MAX,
+    ring,
+    debtCall: {
+      latched,
+      turnsRemaining,
+      expired,
+      status: !latched ? 'inactive' : expired ? 'expired' : 'called'
+    }
+  };
+}
+
 function projectClassResource(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {return null;}
   const out = {};
@@ -819,6 +909,7 @@ function projectClassResource(value) {
     const filtered = value[key].filter(isScalarValue);
     if (filtered.length > 0) {out[key] = filtered;}
   }
+  classResourceRuntime.projectCharacterClassResource(value, out);
   return out;
 }
 
@@ -845,6 +936,68 @@ function projectResistancesForClient(resistances) {
 function projectPrimitiveArray(value) {
   if (!Array.isArray(value)) {return null;}
   return value.filter(isScalarValue);
+}
+
+const ANCESTRY_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const ANCESTRY_TIMESTAMP_RE = /^[0-9TZ:.+-]{1,64}$/;
+const TALENT_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const SPEC_ID_RE = /^[A-Za-z0-9_-]{0,64}$/;
+
+/**
+ * Positive allowlist projection for learned talent ranks (`{ [talentId]: rank }`).
+ * Rejects non-plain objects, arrays, oversized maps, URLs, and invalid ranks.
+ */
+function projectTalentsForClient(talents) {
+  if (!talents || typeof talents !== 'object' || Array.isArray(talents)) {return null;}
+  const entries = Object.entries(talents);
+  if (entries.length > 128) {return null;}
+  const out = {};
+  for (const [talentId, rank] of entries) {
+    if (!TALENT_ID_RE.test(talentId)) {continue;}
+    if (Number.isSafeInteger(rank) && rank >= 1 && rank <= 10) {
+      out[talentId] = rank;
+    }
+  }
+  return out;
+}
+
+/**
+ * Positive allowlist projection for sealed/draft Ancestral Gifts loadout.
+ * Rejects arbitrary nested blobs, URLs, oversized keys, or invalid shapes.
+ */
+function projectAncestryForClient(ancestry) {
+  if (!ancestry || typeof ancestry !== 'object' || Array.isArray(ancestry)) {return null;}
+  if (typeof ancestry.heritageId !== 'string' || !ANCESTRY_ID_RE.test(ancestry.heritageId)) {return null;}
+  const out = { heritageId: ancestry.heritageId };
+  if (typeof ancestry.core === 'string' && ANCESTRY_ID_RE.test(ancestry.core)) {
+    out.core = ancestry.core;
+  }
+  if (Number.isSafeInteger(ancestry.catalogVersion) && ancestry.catalogVersion >= 0) {
+    out.catalogVersion = ancestry.catalogVersion;
+  }
+  if ('finalizedAt' in ancestry) {
+    if (ancestry.finalizedAt === null) {
+      out.finalizedAt = null;
+    } else if (typeof ancestry.finalizedAt === 'string' && ANCESTRY_TIMESTAMP_RE.test(ancestry.finalizedAt)) {
+      out.finalizedAt = ancestry.finalizedAt;
+    }
+  }
+  if (ancestry.picks && typeof ancestry.picks === 'object' && !Array.isArray(ancestry.picks)) {
+    const entries = Object.entries(ancestry.picks);
+    if (entries.length <= 16) {
+      const picks = {};
+      for (const [key, val] of entries) {
+        if (!ANCESTRY_ID_RE.test(key)) {continue;}
+        if (val === null) {
+          picks[key] = null;
+        } else if (typeof val === 'string' && ANCESTRY_ID_RE.test(val)) {
+          picks[key] = val;
+        }
+      }
+      out.picks = picks;
+    }
+  }
+  return out;
 }
 
 function projectCharacterForClient(character) {
@@ -897,6 +1050,26 @@ function projectCharacterForClient(character) {
       if (projected !== null) {out[key] = projected;}
       continue;
     }
+    if (key === 'ancestry') {
+      if (value === null) {
+        out[key] = null;
+      } else {
+        const projected = projectAncestryForClient(value);
+        if (projected !== null) {out[key] = projected;}
+      }
+      continue;
+    }
+    if (key === 'talents') {
+      const projected = projectTalentsForClient(value);
+      if (projected !== null) {out[key] = projected;}
+      continue;
+    }
+    if (key === 'primarySpecialization') {
+      if (typeof value === 'string' && SPEC_ID_RE.test(value)) {
+        out[key] = value;
+      }
+      continue;
+    }
     // No other structured shared field is supported: drop it.
   }
   return out;
@@ -931,7 +1104,7 @@ const SUPPORTED_TOKEN_KEYS = Object.freeze([
   'id', 'name', 'size', 'position', 'velocity', 'lastMoved', 'updatedAt', 'createdAt', 'addedAt',
   'state', 'character', 'creatureId', 'targetMapId', 'mapId', 'isPlayerToken',
   'ownerUserId', 'ownerId', 'ownerPlayerId', 'playerId',
-  'conditions', 'customName', 'x', 'y'
+  'conditions', 'customName', 'hiddenFromPlayers', 'x', 'y'
 ]);
 const SUPPORTED_TOKEN_SIZES = Object.freeze([
   'tiny', 'small', 'medium', 'large', 'huge', 'gargantuan', 'colossal'
@@ -942,7 +1115,7 @@ const SUPPORTED_STATE_SCALAR_KEYS = Object.freeze([
   'maxHp', 'maxMana', 'maxAP', 'maxActionPoints',
   'currentHp', 'currentMana', 'currentActionPoints',
   'tempHealth', 'tempMana', 'tempActionPoints',
-  'hp', 'customName', 'iconScale', 'lastModified', 'isHidden', 'locked', 'elevation', 'rotation'
+  'hp', 'customName', 'iconScale', 'lastModified', 'isHidden', 'hiddenFromPlayers', 'locked', 'elevation', 'rotation'
 ]);
 
 // Supported condition fields; condition icons route through the asset projector.
@@ -982,12 +1155,63 @@ function projectConditions(value) {
   return value.map(projectCondition).filter((entry) => entry !== null);
 }
 
+function isHiddenToken(token) {
+  return Boolean(
+    token?.state?.hiddenFromPlayers === true ||
+    token?.hiddenFromPlayers === true ||
+    token?.state?.isHidden === true ||
+    token?.isHidden === true
+  );
+}
+
+function isHiddenFromViewer(token, viewer = null) {
+  return Boolean(isHiddenToken(token) && !isAuthorizedTokenViewer(token, viewer));
+}
+
+function ownRecordEntry(record, key) {
+  return Boolean(record && typeof key === 'string' && Object.prototype.hasOwnProperty.call(record, key));
+}
+
+function locateTokenForRef(gameState, ref) {
+  if (!gameState?.maps || !ref || typeof ref !== 'object' || typeof ref.mapId !== 'string' || typeof ref.tokenId !== 'string') {
+    return null;
+  }
+  if (!ownRecordEntry(gameState.maps, ref.mapId)) {return null;}
+  const map = gameState.maps[ref.mapId];
+  if (!map || typeof map !== 'object') {return null;}
+  if (ref.kind === 'character') {
+    return ownRecordEntry(map.characterTokens, ref.tokenId) ? map.characterTokens[ref.tokenId] : null;
+  }
+  if (ref.kind === 'creature') {
+    if (ownRecordEntry(map.tokens, ref.tokenId)) {return map.tokens[ref.tokenId];}
+    if (ownRecordEntry(map.creatures, ref.tokenId)) {return map.creatures[ref.tokenId];}
+  }
+  return null;
+}
+
+function isAuthorizedTokenViewer(token, viewer) {
+  if (!viewer || typeof viewer !== 'object') {return false;}
+  if (viewer.isGM === true) {return true;}
+  if (typeof viewer.uid === 'string' && viewer.uid.length > 0) {
+    if (token?.ownerUserId === viewer.uid || token?.state?.actorContract?.ownerUid === viewer.uid) {return true;}
+    if (viewer.room && token?.id) {
+      const mapId = viewer.mapId || token.mapId || token.state?.actorContract?.mapId || viewer.room.gameState?.defaultMapId || 'default';
+      try {
+        if (require('../handlers/tokenHandlers').hasDelegation(viewer.room, token.id, mapId, null, viewer.uid)) {
+          return true;
+        }
+      } catch (_) { /* circular guard */ }
+    }
+  }
+  return false;
+}
+
 /**
  * R8.4/R10: positive outbound projection for state updates. Only explicitly
  * supported state fields pass. Unknown nested blobs (inventory, currency,
  * account/profile data, private asset references, secret markers) disappear.
  */
-function projectStateUpdates(updates) {
+function projectStateUpdates(updates, options = {}) {
   if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {return {};}
   const out = {};
   if (updates.actorContract) {
@@ -1026,9 +1250,10 @@ function projectStateUpdates(updates) {
  * routed through the canonical asset projector and private bearer URLs fall
  * back to null. Raw stored tokens are never mutated.
  */
-function projectTokenCharacter(token) {
+function projectTokenCharacter(token, viewer = null) {
   if (!token || typeof token !== 'object' || Array.isArray(token)) {return null;}
   const out = {};
+  const authorizedViewer = isAuthorizedTokenViewer(token, viewer);
   // A4 placed custom creatures must remain inspectable after library-less reload.
   // Public numeric display bounds only; raw associated drafts still use GM-only lookup.
   if (Object.prototype.hasOwnProperty.call(token, 'authoredAbility') && token.stats && !token.character) {
@@ -1043,7 +1268,7 @@ function projectTokenCharacter(token) {
       continue;
     }
     if (key === 'state') {
-      out.state = projectStateUpdates(value);
+      out.state = projectStateUpdates(value, { authorizedViewer });
       continue;
     }
     if (key === 'conditions') {
@@ -1066,9 +1291,19 @@ function projectTokenCharacter(token) {
         const current = !home ? flow.FLOW_START : home.version === 1 && home.domain === flow.FLOW_DOMAIN && home.value?.type === flow.FLOW_DOMAIN ? home.value.flow : null;
         if (Number.isSafeInteger(current) && current >= flow.FLOW_MIN && current <= flow.FLOW_MAX) out.committedHunterFlow = current;
       }
+      if (out.character && binding?.version === 1 && binding.kind === 'character' && binding.primary === true) {
+        const home = token.state?.classPayment;
+        const projectedHome = classResourceRuntime.projectTokenClassPayment(home, out.character);
+        if (projectedHome) {
+          out.character.classResource = projectedHome;
+        }
+      }
       continue;
     }
     if (isScalarValue(value)) {out[key] = value;}
+  }
+  if (out.character?.classResource?.type === 'infernoVeil' && isHiddenToken(token) && !authorizedViewer) {
+    delete out.character.classResource;
   }
   for (const assetKey of ASSET_KEYS) {
     if (!(assetKey in token)) {continue;}
@@ -1084,21 +1319,21 @@ function projectTokenCharacter(token) {
  * legitimate state deltas (currentHp, conditions, ...) survive while unknown
  * nested blobs and private asset references are dropped.
  */
-function projectTokenUpdateForClient(updates) {
+function projectTokenUpdateForClient(updates, viewer = null) {
   if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {return {};}
-  const out = { ...projectTokenCharacter(updates) };
-  const stateShape = projectStateUpdates(updates);
+  const out = { ...projectTokenCharacter(updates, viewer) };
+  const stateShape = projectStateUpdates(updates, { authorizedViewer: isAuthorizedTokenViewer(updates, viewer) });
   for (const [key, value] of Object.entries(stateShape)) {
     if (!(key in out)) {out[key] = value;}
   }
   return out;
 }
 
-function projectTokenDictionary(tokens) {
+function projectTokenDictionary(tokens, viewer = null) {
   if (!tokens || typeof tokens !== 'object') {return tokens;}
   const out = {};
   for (const [tokenId, token] of Object.entries(tokens)) {
-    out[tokenId] = projectTokenCharacter(token);
+    out[tokenId] = projectTokenCharacter(token, viewer);
   }
   return out;
 }
@@ -1115,11 +1350,122 @@ function projectRelationshipForClient(room, a, b) {
   return require('./actorRelationships').get(room, a, b);
 }
 
+function projectReceiptForClient(rawReceipt, viewer = null, gameState = null) {
+  const base = require('./actorConsequences').publicReceipt(rawReceipt);
+  if (!base || base.version !== 1 || base.readOnly === true || !Array.isArray(base.actors)) {return base;}
+  if (viewer?.isGM === true || !gameState || typeof gameState !== 'object') {return base;}
+
+  const isRefVisible = (ref) => {
+    if (!ref || typeof ref !== 'object') {return false;}
+    const token = locateTokenForRef(gameState, ref);
+    if (token) {return !isHiddenFromViewer(token, viewer);}
+    return true;
+  };
+
+  const visibleActors = base.actors.filter((actor) => actor && actor.readOnly !== true && isRefVisible(actor.ref));
+  if (visibleActors.length === base.actors.length) {return base;}
+
+  if (visibleActors.length === 0) {
+    return {
+      version: base.version,
+      ...(typeof base.roomId === 'string' ? { roomId: base.roomId } : {}),
+      ...(typeof base.commandId === 'string' ? { commandId: base.commandId } : {}),
+      ...(typeof base.admissionEpoch === 'string' ? { admissionEpoch: base.admissionEpoch } : {}),
+      ...(Number.isSafeInteger(base.commitSequence) ? { commitSequence: base.commitSequence } : {}),
+      checkpointRevision: base.checkpointRevision ?? null,
+      ...(Number.isSafeInteger(base.acceptedAt) ? { acceptedAt: base.acceptedAt } : {}),
+      readOnly: true
+    };
+  }
+
+  const filtered = { ...base, actors: visibleActors };
+  if (filtered.source && !isRefVisible(filtered.source)) {delete filtered.source;}
+  if (filtered.target && !isRefVisible(filtered.target)) {delete filtered.target;}
+  if (Array.isArray(filtered.targets)) {
+    filtered.targets = filtered.targets.filter((ref) => isRefVisible(ref));
+  }
+
+  const defVersion = String(filtered.adjudication?.definitionVersionOrHash || '');
+  const isTwoTarget = defVersion.startsWith('authored-two-target:v1/');
+  const isMultiTarget = defVersion.startsWith('authored-area:v1/') || defVersion.startsWith('authored-multi-target:v1/') || defVersion.startsWith('authored-chain:v1/');
+  if (filtered.adjudication && Array.isArray(base.targets) && (isTwoTarget || isMultiTarget)) {
+    if (base.source && !isRefVisible(base.source)) {
+      delete filtered.adjudication;
+      delete filtered.contentHash;
+      if (filtered.authorization) {delete filtered.authorization.approvalHash;}
+      return filtered;
+    }
+    try {
+      const chosen = JSON.parse(filtered.adjudication.chosenResult || '{}');
+      if (isTwoTarget) {
+        const dmgVisible = base.targets[0] ? isRefVisible(base.targets[0]) : false;
+        const healVisible = base.targets[1] ? isRefVisible(base.targets[1]) : false;
+        if (!dmgVisible && !healVisible) {
+          delete filtered.adjudication;
+        } else {
+          let recomputedFinal = 0;
+          const reasons = [];
+          if (dmgVisible) {
+            recomputedFinal += Number.isFinite(chosen.damage?.finalAmount) ? chosen.damage.finalAmount : 0;
+            if (chosen.damage?.adjustmentReason) {reasons.push(`Damage: ${chosen.damage.adjustmentReason}`);}
+          } else {
+            delete chosen.damage;
+            delete chosen.occurrences;
+            delete chosen.resolution;
+            delete chosen.combination;
+            if (chosen.twoTargetTerms && typeof chosen.twoTargetTerms === 'object') {
+              delete chosen.twoTargetTerms.damage;
+              delete chosen.twoTargetTerms.condition;
+              delete chosen.twoTargetTerms.timing;
+            }
+            if (chosen.rolls && typeof chosen.rolls === 'object') {delete chosen.rolls.damage;}
+          }
+          if (healVisible) {
+            recomputedFinal += Number.isFinite(chosen.healing?.finalAmount) ? chosen.healing.finalAmount : 0;
+            if (chosen.healing?.adjustmentReason) {reasons.push(`Healing: ${chosen.healing.adjustmentReason}`);}
+          } else {
+            delete chosen.healing;
+            if (chosen.twoTargetTerms && typeof chosen.twoTargetTerms === 'object') {
+              delete chosen.twoTargetTerms.healing;
+            }
+            if (chosen.rolls && typeof chosen.rolls === 'object') {delete chosen.rolls.healing;}
+          }
+          filtered.adjudication.finalAmount = recomputedFinal;
+          filtered.adjudication.adjustmentReason = reasons.join('; ').slice(0, 2000);
+          filtered.adjudication.chosenResult = JSON.stringify(chosen);
+        }
+      } else {
+        const keptTargets = Array.isArray(chosen.targets)
+          ? chosen.targets.filter((entry) => entry?.ref && isRefVisible(entry.ref))
+          : [];
+        if (keptTargets.length === 0) {
+          delete filtered.adjudication;
+        } else {
+          chosen.targets = keptTargets;
+          filtered.adjudication.finalAmount = keptTargets.reduce((sum, entry) => sum + (Number.isFinite(entry.finalAmount) ? entry.finalAmount : 0), 0);
+          filtered.adjudication.adjustmentReason = keptTargets.map((entry) => entry.adjustmentReason).filter(Boolean).join('; ').slice(0, 2000);
+          filtered.adjudication.chosenResult = JSON.stringify(chosen);
+        }
+      }
+    } catch (_) {
+      delete filtered.adjudication;
+    }
+    delete filtered.contentHash;
+    if (filtered.authorization) {delete filtered.authorization.approvalHash;}
+    return filtered;
+  }
+
+  delete filtered.adjudication;
+  delete filtered.contentHash;
+  if (filtered.authorization) {delete filtered.authorization.approvalHash;}
+  return filtered;
+}
+
 /**
  * Redact private player/character data from an outbound shared game-state
  * projection. Raw stored/checkpoint data is never mutated.
  */
-function projectGameStateForClient(gameState) {
+function projectGameStateForClient(gameState, viewer = null) {
   if (!gameState || typeof gameState !== 'object') {return gameState === undefined ? null : gameState;}
   const out = { ...gameState };
   delete out.actorConsequenceRecovery; // Preserved private import evidence, never a public receipt lane.
@@ -1129,11 +1475,12 @@ function projectGameStateForClient(gameState) {
   delete out.placedEffectLedger; // Shared placed-effect foundation v1: explicit viewer projection only (actor_placed_effect_list).
   delete out.actorRelationships; // Recruitment relationship store: explicit viewer projection only.
   delete out.companionRoster; // Recruitment roster store: explicit safe projection only.
+  delete out.privateHoldings; // B42: owner-private inventory holdings, projected only via actor_inventory_view / actor_inventory_updated.
   if (out.actorConsequences) {
     const ledger = out.actorConsequences;
     out.actorConsequences = ledger.version === 1 ? {
       version: 1, admissionEpoch: ledger.admissionEpoch, commitSequence: ledger.commitSequence,
-      replayFloor: ledger.replayFloor, receipts: (ledger.receipts || []).map(require('./actorConsequences').publicReceipt)
+      replayFloor: ledger.replayFloor, receipts: (ledger.receipts || []).map((receipt) => projectReceiptForClient(receipt, viewer, gameState)).filter(Boolean)
     } : { version: ledger.version, readOnly: true };
   }
 
@@ -1146,19 +1493,19 @@ function projectGameStateForClient(gameState) {
   }
 
   if (out.characterTokens && typeof out.characterTokens === 'object') {
-    out.characterTokens = projectTokenDictionary(out.characterTokens);
+    out.characterTokens = projectTokenDictionary(out.characterTokens, viewer);
   }
   if (out.tokens && typeof out.tokens === 'object') {
-    out.tokens = projectTokenDictionary(out.tokens);
+    out.tokens = projectTokenDictionary(out.tokens, viewer);
   }
   if (out.creatures && typeof out.creatures === 'object') {
-    out.creatures = projectTokenDictionary(out.creatures);
+    out.creatures = projectTokenDictionary(out.creatures, viewer);
   }
 
   if (out.maps && typeof out.maps === 'object') {
     const maps = {};
     for (const [mapId, map] of Object.entries(out.maps)) {
-      maps[mapId] = projectMapDataForClient(map);
+      maps[mapId] = projectMapDataForClient(map, viewer);
     }
     out.maps = maps;
   }
@@ -1202,13 +1549,14 @@ const SUPPORTED_MAP_KEYS = Object.freeze([
   'dndElements', 'createdAt'
 ]);
 
-function projectMapDataForClient(mapData) {
+function projectMapDataForClient(mapData, viewer = null) {
   if (!mapData || typeof mapData !== 'object' || Array.isArray(mapData)) {return null;}
   const out = {};
+  const mapViewer = viewer && typeof viewer === 'object' && mapData.id ? { ...viewer, mapId: mapData.id } : viewer;
   for (const key of SUPPORTED_MAP_KEYS) {
     if (!(key in mapData)) {continue;}
     if (key === 'tokens' || key === 'characterTokens' || key === 'creatures') {
-      out[key] = projectTokenDictionary(mapData[key]);
+      out[key] = projectTokenDictionary(mapData[key], mapViewer);
     } else if (key === 'backgrounds') {
       // C4B: per-map backgrounds use the SAME positive projector as the root
       // mapData backgrounds; private bearer assets and unknown nested fields
@@ -1294,7 +1642,8 @@ function buildRoomProjection(room, options = {}) {
   };
   if (includeGameState) {
     const actorProjection = require('./actorProjection').current(room);
-    out.gameState = projectGameStateForClient(room.gameState);
+    const viewer = options.viewer || null;
+    out.gameState = projectGameStateForClient(room.gameState, viewer);
     out.gameState.actorProjection = actorProjection;
     for (const map of Object.values(out.gameState.maps || {})) {map.actorProjection = actorProjection;}
   }
@@ -1838,6 +2187,8 @@ module.exports = {
   grantMembership,
   revokeMembership,
   projectCharacterForClient,
+  projectAncestryForClient,
+  projectTalentsForClient,
   projectEquipmentForClient,
   projectPlayerForClient,
   projectPlayersForClient,
@@ -1855,6 +2206,9 @@ module.exports = {
   mergeMyRooms,
   projectTokenForClient: projectTokenCharacter,
   projectTokenUpdateForClient,
+  isHiddenToken,
+  isHiddenFromViewer,
+  projectReceiptForClient,
   revalidateAdmission,
   revokeMembershipUnlocked,
   retryMembershipCompensations,

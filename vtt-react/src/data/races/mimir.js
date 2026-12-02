@@ -322,6 +322,7 @@ The name "Sereth" is invoked in every prayer and carved into every threshold. It
         id: 'veiled_mimir',
         name: 'Arch Mimir',
         crest: '/assets/images/crests/mimir_arch_crest.png',
+        portrait: '/assets/images/races/mimir_arch_portrait_noble.jpg',
         illustration: '/assets/images/races/mimir_arch_city_valcaelis.jpg',
         illustrationCaption: '“Suspended in the highest ironwood crowns, Val-Caelis looks down upon the mist; behind our masks, no mortal tremor is ever revealed.” — Courtier of the High Canopy',
         illustrations: [
@@ -564,6 +565,7 @@ The name "Sereth" is invoked in every prayer and carved into every threshold. It
         id: 'tethered_mimir',
         name: 'Broken Mimir',
         crest: '/assets/images/crests/mimir_broken_crest.png',
+        portrait: '/assets/images/races/mimir_broken_portrait_bust.jpg',
         illustration: '/assets/images/races/mimir_broken_city_riverreach.jpg',
         illustrationCaption: '“Along the willow-lined riverbanks of Oakhaven, the lanterns glow for all who have set aside their masks to live unburdened.” — Sylvan Chronicler',
         illustrations: [

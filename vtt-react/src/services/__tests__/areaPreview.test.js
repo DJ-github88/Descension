@@ -1,5 +1,5 @@
 import { MARTYR_DATA } from '../../data/classes/martyrData';
-import { radiantPreviewProfile, circleCellOverlap, lineCellOverlap, occupiedPreviewCells, visibleAreaCandidates } from '../areaPreview';
+import { radiantPreviewProfile, circleCellOverlap, lineCellOverlap, conePointOverlap, occupiedPreviewCells, visibleAreaCandidates } from '../areaPreview';
 
 const original = () => JSON.parse(JSON.stringify(MARTYR_DATA.spells.find(s => s.id === 'martyr_radiant_burst')));
 test('only the exact original circle/channel is modeled; no defaults for missing, malformed or changed data', () => {
@@ -50,6 +50,18 @@ test('Large overlap counts once, not centre membership; visibility precedes name
   expect(visibleAreaCandidates([large, large, hidden], opts)).toEqual(expected);
   expect(visibleAreaCandidates([large], { ...opts, visible: () => false })).toEqual([]);
   expect(visibleAreaCandidates([large], { ...opts, mapId: 'other' })).toEqual([]);
+});
+
+test('X04 cone profile uses authored reach and target-centre geometry; boundary is included and beyond-range is outside', () => {
+  const coneAction = { id: 'cone-def', name: 'Caster Cone', capability: 'authored-area:v1', kind: 'damage',
+    areaTerms: { kind: 'area', aoeShape: 'cone', rangeFeet: 15, maxTargets: 8, restriction: 'enemy' } };
+  expect(radiantPreviewProfile(coneAction, 'damage')).toMatchObject({ aoeShape: 'cone', rangeFeet: 15, angleDegrees: 90 });
+  expect(radiantPreviewProfile({ ...coneAction, areaTerms: { ...coneAction.areaTerms, rangeFeet: 0 } }, 'damage').error).toMatch(/cone range/);
+  const origin = { x: 25, y: 25 }, aim = { x: 225, y: 25 };
+  expect(conePointOverlap(origin, aim, 150, 90, { x: 75, y: 25 }, 1e-8)).toBe('candidate');
+  expect(conePointOverlap(origin, aim, 150, 90, { x: 125, y: 125 }, 1e-8)).toBe('candidate'); // exact 45° boundary
+  expect(conePointOverlap(origin, aim, 150, 90, { x: 100, y: 125 }, 1e-8)).toBe('outside'); // outside ray, inside reach
+  expect(conePointOverlap(origin, aim, 150, 90, { x: 225, y: 25 }, 1e-8)).toBe('outside'); // beyond authored reach
 });
 
 test('lineCellOverlap: G3/G3a positive-area SAT overlap, edge contact exclusion, rotation, scale and offset invariance', () => {

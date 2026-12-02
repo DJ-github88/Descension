@@ -10,8 +10,13 @@ import { getSkillAbilitiesForSpellbook } from '../../../../utils/skillAbilitiesI
 import { getAbilityIconUrl, getCustomIconUrl } from '../../../../utils/assetManager';
 
 import { filterSpells, sortSpells, exportLibrary, importLibrary } from '../../core/utils/libraryManager';
+import { getSpellDisplayName } from '../../../../utils/spellDisplayNames';
 import { loadCustomSpells, saveCustomSpells, loadDeletedSpellIds, saveDeletedSpellIds } from '../../../../persistence/spellLibraryScopedStorage';
 import { getSpellRollableTable } from '../../core/utils/spellCardTransformer';
+import {
+  normalizePropagationConfig,
+  normalizeEffectTargetingPropagation
+} from '../../utils/canonicalSpellContract';
 import { GENERAL_CATEGORIES } from '../../../../data/generalSpellsData';
 import { getRacialSpells, getDisciplineSpells, isPassiveStatModifier } from '../../../../utils/raceDisciplineSpellUtils';
 import { TALENT_TREES } from '../../../../data/talentTreeData';
@@ -857,7 +862,13 @@ const SpellLibrary = ({ onLoadSpell, hideHeader = false }) => {
    movementBehavior: spell.targetingConfig?.movementBehavior || 'static',
    targetingConfig: spell.targetingConfig || {},
    targetingMode: spell.targetingMode || 'unified',
-   effectTargeting: spell.effectTargeting || {},
+   effectTargeting: spell.effectTargeting
+     ? normalizeEffectTargetingPropagation(spell.effectTargeting)
+     : {},
+   propagation: normalizePropagationConfig(
+     spell.propagation ?? spell.authoredDraft?.propagation ?? spell.targetingConfig?.propagation ?? null,
+     { defaultEmpty: true }
+   ),
 
    // Damage/Healing information
     primaryDamage: spell.damageConfig ? {
@@ -2256,7 +2267,7 @@ const SpellLibrary = ({ onLoadSpell, hideHeader = false }) => {
               className={`wow-spell-row class-spell-entry ${selectedSpell?.id === spell.id ? 'selected' : ''}`}
               role="button"
               tabIndex={0}
-              aria-label={`${spell.name} details`}
+              aria-label={`${getSpellDisplayName(spell)} details`}
               onKeyDown={e => {
                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); isShowingPopupRef.current = true; setSelectedSpell(spell); }
               }}
@@ -2341,7 +2352,7 @@ const SpellLibrary = ({ onLoadSpell, hideHeader = false }) => {
              </div>
              <div className="wow-spell-info class-spell-entry-details">
               <div className="class-spell-entry-header">
-               <span className="wow-spell-name class-spell-entry-name">{spell.name}</span>
+               <span className="wow-spell-name class-spell-entry-name">{getSpellDisplayName(spell)}</span>
                <span className="class-spell-entry-cadence">
                 {apCost != null && apCost > 0 && <span className="cadence-ap">{apCost} AP</span>}
                 {apCost != null && apCost > 0 && <span className="cadence-sep" aria-hidden="true">•</span>}
@@ -2725,7 +2736,7 @@ const SpellLibrary = ({ onLoadSpell, hideHeader = false }) => {
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      zIndex: 9999,
+      zIndex: 10040,
       cursor: 'pointer',
       animation: 'spellOverlayFadeIn 0.4s ease-out'
      }}

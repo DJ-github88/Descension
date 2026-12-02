@@ -11,7 +11,14 @@ import useConditionStore from '../store/conditionStore';
 import useCreatureStore from '../store/creatureStore';
 import useCharacterStore from '../store/characterStore';
 import useChatStore from '../store/chatStore';
+import { getStore } from '../store/storeRegistry';
 import { getAssistanceDecisionForTarget } from './inquisitorAssistanceService';
+import {
+  applyIncomingDamageMitigation,
+  resolveDamageMultiplierFromMap,
+  resolveRacialPassiveEffects,
+  resolveAmbientTraitContext
+} from '../utils/racialDerivedStats';
 
 /**
  * Simple dice roller for formulas like "1d6", "2d4 + 2", etc.
@@ -59,86 +66,120 @@ const rollDice = (formula) => {
   return Math.max(0, total);
 };
 
-/**
- * Get resistance value for a damage type
- * Returns a multiplier (1.0 = no resistance, 0.5 = 50% resistance, 0 = immune)
- */
-const getResistanceMultiplier = (targetId, targetType, damageElement) => {
-  if (!damageElement || damageElement === 'healing') return 1.0;
-  
-  // Map element types to resistance stat names
-  const resistanceMap = {
-    'smashing': 'smashing_resistance',
-    'bludgeoning': 'smashing_resistance',
-    'physical': 'smashing_resistance',
-    'stabbing': 'stabbing_resistance',
-    'piercing': 'stabbing_resistance',
-    'ranged': 'stabbing_resistance',
-    'slicing': 'slicing_resistance',
-    'slashing': 'slicing_resistance',
-    'ember': 'ember_resistance',
-    'fire': 'ember_resistance',
-    'rime': 'rime_resistance',
-    'cold': 'rime_resistance',
-    'frost': 'rime_resistance',
-    'storm': 'storm_resistance',
-    'lightning': 'storm_resistance',
-    'thunder': 'storm_resistance',
-    'primal': 'primal_resistance',
-    'nature': 'primal_resistance',
-    'arcane': 'arcane_resistance',
-    'force': 'arcane_resistance',
-    'blight': 'blight_resistance',
-    'necrotic': 'blight_resistance',
-    'poison': 'blight_resistance',
-    'acid': 'blight_resistance',
-    'shadow': 'blight_resistance',
-    'wyrd': 'wyrd_resistance',
-    'psychic': 'wyrd_resistance',
-    'sacred': 'sacred_resistance',
-    'radiant': 'sacred_resistance',
-    'holy': 'sacred_resistance'
-  };
-  
-  const resistanceStat = resistanceMap[damageElement.toLowerCase()];
-  if (!resistanceStat) return 1.0;
-  
-  let resistanceValue = 0;
-  
-  if (targetType === 'player' || targetId === 'player') {
-    // Get player resistances
-    const characterStore = useCharacterStore.getState();
-    const resistances = characterStore.resistances || {};
-    resistanceValue = resistances[damageElement.toLowerCase()] || resistances[resistanceStat] || 0;
-  } else {
-    // Get creature resistances
-    const creatureStore = useCreatureStore.getState();
-    const token = creatureStore.tokens.find(t => t.id === targetId);
-    if (token) {
-      const creature = creatureStore.creatures.find(c => c.id === token.creatureId);
-      if (creature) {
-        const resistances = creature.resistances || creature.stats?.resistances || {};
-        resistanceValue = resistances[damageElement.toLowerCase()] || resistances[resistanceStat] || 0;
-        
-        // Check for immunities
-        const immunities = creature.immunities || [];
-        if (immunities.includes(damageElement.toLowerCase())) {
-          return 0; // Immune = no damage
-        }
-      }
+const resolveTargetDefenses = (targetId, targetType, options = {}) => {
+  const characterFromOption = options.character;
+  let targetCharacter = characterFromOption || null;
+
+  if (!targetCharacter && (targetType === 'player' || targetId === 'player')) {
+    targetCharacter = useCharacterStore.getState();
+  } else if (!targetCharacter && targetId) {
+    const tokenStore = getStore('characterTokenStore');
+    const matchedCharToken = tokenStore?.getState?.()?.characterTokens?.find(t => t.id === targetId);
+    if (matchedCharToken?.character) {
+      targetCharacter = matchedCharToken.character;
+    } else if (matchedCharToken) {
+      targetCharacter = useCharacterStore.getState();
     }
   }
-  
-  // Convert resistance percentage to multiplier (e.g., 50% resistance = 0.5 multiplier)
-  // Resistance values are stored as percentages (0-100)
-  const multiplier = Math.max(0, 1 - (resistanceValue / 100));
-  return multiplier;
+
+  if (targetCharacter) {
+    const mergedResistances = { ...(targetCharacter.resistances || {}) };
+    let mergedImmunities = [...(targetCharacter.immunities || [])];
+    let racialResolved = null;
+
+    if (targetCharacter.race && targetCharacter.subrace) {
+      const traitCtx = resolveAmbientTraitContext(targetCharacter, options.traitContext || null);
+      racialResolved = resolveRacialPassiveEffects(
+        targetCharacter.race,
+        targetCharacter.subrace,
+        targetCharacter.ancestry ?? null,
+        traitCtx
+      );
+      for (const [key, val] of Object.entries(racialResolved.resistances || {})) {
+        if (!mergedResistances[key] || mergedResistances[key].level === 100) {
+          mergedResistances[key] = val;
+        }
+      }
+      mergedImmunities = [...new Set([...mergedImmunities, ...(racialResolved.immunities || [])])];
+    }
+
+    const durability = Number.isFinite(targetCharacter.derivedStats?.durability)
+      ? targetCharacter.derivedStats.durability
+      : (Number.isFinite(targetCharacter.durability) ? targetCharacter.durability : (racialResolved?.flatBonuses?.durability || 0));
+    const damageReduction = Number.isFinite(targetCharacter.derivedStats?.damageReduction)
+      ? targetCharacter.derivedStats.damageReduction
+      : (Number.isFinite(targetCharacter.damageReduction) ? targetCharacter.damageReduction : (racialResolved?.flatBonuses?.damageReduction || 0));
+
+    return {
+      resistances: mergedResistances,
+      immunities: mergedImmunities,
+      durability,
+      damageReduction
+    };
+  }
+
+  const creatureStore = useCreatureStore.getState();
+  const token = (creatureStore.tokens || []).find(t => t.id === targetId);
+  if (token) {
+    const creature = (creatureStore.creatures || []).find(c => c.id === token.creatureId);
+    if (creature) {
+      return {
+        resistances: creature.resistances || creature.stats?.resistances || {},
+        immunities: creature.immunities || [],
+        durability: creature.durability || creature.stats?.durability || 0,
+        damageReduction: creature.damageReduction || creature.stats?.damageReduction || 0
+      };
+    }
+  }
+
+  return { resistances: {}, immunities: [], durability: 0, damageReduction: 0 };
+};
+
+/**
+ * Get resistance multiplier for a damage type
+ * Returns a multiplier (1.0 = normal, 0.5 = 50% resistance, 2.0 = +100% vulnerability, 0 = immune)
+ */
+export const getResistanceMultiplier = (targetId, targetType, damageElement, options = {}) => {
+  if (!damageElement || damageElement === 'healing') return 1.0;
+  const defenses = resolveTargetDefenses(targetId, targetType, options);
+  return resolveDamageMultiplierFromMap({
+    damageType: damageElement,
+    resistances: defenses.resistances,
+    immunities: defenses.immunities
+  });
+};
+
+/**
+ * Apply canonical physical Durability + DR, then resistance/immunity/vulnerability multiplier to incoming damage.
+ */
+export const resolveTargetDamageMitigation = (targetId, targetType, rawAmount, damageElement, options = {}) => {
+  if (!damageElement || damageElement === 'healing') {
+    const amount = Math.max(0, Number(rawAmount) || 0);
+    return {
+      rawAmount: amount,
+      canonicalType: damageElement || 'healing',
+      flatApplied: 0,
+      afterFlat: amount,
+      multiplier: 1.0,
+      immune: false,
+      finalAmount: amount
+    };
+  }
+  const defenses = resolveTargetDefenses(targetId, targetType, options);
+  return applyIncomingDamageMitigation({
+    rawAmount,
+    damageType: damageElement,
+    resistances: defenses.resistances,
+    immunities: defenses.immunities,
+    durability: defenses.durability,
+    damageReduction: defenses.damageReduction
+  });
 };
 
 /**
  * Process a single over-time effect tick
  */
-const processEffectTick = (effect, targetId, targetType) => {
+export const processEffectTick = (effect, targetId, targetType, options = {}) => {
   if (effect.sharedTiming === 'manual' || require('./actorConsequenceService').inSharedRoom()) return null;
   if (!effect.hasOverTimeEffect) return null;
   const assistance = getAssistanceDecisionForTarget({ ...effect, kind: effect.overTimeType }, targetId);
@@ -148,12 +189,13 @@ const processEffectTick = (effect, targetId, targetType) => {
   let amount = rollDice(effect.overTimeFormula);
   if (amount === 0) return null;
   
-  // Apply resistance for damage effects
+  // Apply Durability + DR + resistance/immunity/vulnerability for damage effects
   let resistanceMultiplier = 1.0;
   let resistanceText = '';
   if (effect.overTimeType === 'damage') {
-    resistanceMultiplier = getResistanceMultiplier(targetId, targetType, effect.overTimeElement);
-    if (resistanceMultiplier === 0) {
+    const mitigation = resolveTargetDamageMitigation(targetId, targetType, amount, effect.overTimeElement, options);
+    resistanceMultiplier = mitigation.multiplier;
+    if (mitigation.immune || resistanceMultiplier === 0) {
       // Target is immune
       const result = {
         effectName: effect.name,
@@ -161,6 +203,7 @@ const processEffectTick = (effect, targetId, targetType) => {
         targetType,
         amount: 0,
         originalAmount: amount,
+        flatApplied: mitigation.flatApplied,
         type: effect.overTimeType,
         element: effect.overTimeElement,
         immune: true,
@@ -181,11 +224,17 @@ const processEffectTick = (effect, targetId, targetType) => {
       return result;
     }
     
-    amount = Math.floor(amount * resistanceMultiplier);
+    amount = mitigation.finalAmount;
     
     if (resistanceMultiplier < 1.0) {
       const resistancePercent = Math.round((1 - resistanceMultiplier) * 100);
       resistanceText = ` (${resistancePercent}% resisted)`;
+    } else if (resistanceMultiplier > 1.0) {
+      const vulnPercent = Math.round((resistanceMultiplier - 1) * 100);
+      resistanceText = ` (+${vulnPercent}% vulnerable)`;
+    }
+    if (mitigation.flatApplied > 0) {
+      resistanceText += ` (-${mitigation.flatApplied} flat DR)`;
     }
   }
   
@@ -546,6 +595,9 @@ export const cleanupEffectTracking = (effectId) => {
 const effectProcessingService = {
   processOverTimeEffectsForTarget,
   processRealtimeEffects,
+  processEffectTick,
+  getResistanceMultiplier,
+  resolveTargetDamageMitigation,
   getStatModifiersForTarget,
   getCreatureEffectiveStats,
   rollDice,

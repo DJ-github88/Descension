@@ -37,7 +37,6 @@ import BladedancerResourceDisplay from './BladedancerResourceDisplay';
 import InscriptorResourceDisplay from './InscriptorResourceDisplay';
 import TotemistResourceDisplay from './TotemistResourceDisplay';
 import WitchDoctorResourceDisplay from './WitchDoctorResourceDisplay';
-import { BRICK, INK, PAPER } from './calmBarPalette';
 import PropheticVisionsResourceBar from './PropheticVisionsResourceBar';
 import DominanceDieResourceBar from './DominanceDieResourceBar';
 import ApexResourceBar from '../../data/classes/apex/components/ApexResourceBar';
@@ -78,7 +77,11 @@ const ClassResourceBar = ({
     onClassResourceUpdate = null, // Callback to update class resource in store
     size = 'normal', // 'small', 'normal', 'large'
     context = 'hud', // 'hud' or 'account' - controls whether to show interactive elements
-    showcase = false // Rules-page showcase mode: collapses verbose sections (formulations, etc.)
+    showcase = false, // Rules-page showcase mode: collapses verbose sections (formulations, etc.)
+    ownerUid = undefined,
+    characterId = undefined,
+    tokenId = undefined,
+    instanceId = undefined
 }) => {
     // Consolidated state for better performance
     const [uiState, setUiState] = useState({
@@ -922,7 +925,29 @@ const ClassResourceBar = ({
         }
     };
 
-    const finalClassResource = classResource || { current: 0, max: 0 };
+    const finalClassResource = (classResource && typeof classResource === 'object')
+        ? classResource
+        : (typeof classResource === 'number' && Number.isFinite(classResource)
+            ? { current: classResource, max: 0 }
+            : { current: 0, max: 0 });
+
+    const normalizedClassSlug = String(characterClass || '')
+        .replace(/\s*\([^)]*\)\s*$/, '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_-]+/g, ' ');
+
+    const resolvedVisualType = (() => {
+        const resType = finalClassResource?.type;
+        if (resType === 'witch-doctor-juju' || resType === 'juju') return resType;
+        if (resType === 'chaos-weaver-mayhem' || resType === 'chaos-weaver-tiles') return resType;
+        if (resType === 'inscriptor-slots' || resType === 'inscription-slots') return resType;
+        if (resType === 'totemist-vessels' || resType === 'totem-vessels') return resType;
+        if (resType === 'gambler-wager' || resType === 'gambler-hand') return resType;
+        if (normalizedClassSlug === 'witch doctor' || normalizedClassSlug === 'witchdoctor') return 'witch-doctor-juju';
+        if (normalizedClassSlug === 'chaos weaver' || normalizedClassSlug === 'chaosweaver') return 'chaos-weaver-tiles';
+        return finalConfig.visual?.type;
+    })();
 
     // Calculate and store menu positions
     const updateMinstrelPositions = useCallback(() => {
@@ -1101,7 +1126,11 @@ const ClassResourceBar = ({
     }
 
     // Calculate percentage for progress bars
-    const percentage = finalClassResource.max > 0 ? (finalClassResource.current / finalClassResource.max) * 100 : 0;
+    const numericMax = Number(finalClassResource?.max);
+    const numericCurrent = Number(finalClassResource?.current);
+    const percentage = (Number.isFinite(numericMax) && numericMax > 0 && Number.isFinite(numericCurrent))
+        ? (numericCurrent / numericMax) * 100
+        : 0;
 
     const isAnyMenuOpen = Boolean(
         uiState.showRageMenu ||
@@ -1219,41 +1248,28 @@ const ClassResourceBar = ({
         );
     };
 
-    // Chaos Weaver: read-only Possibility Tile display. Tile state is manual
-    // tabletop state; the HUD never draws, refills or moves tiles on its own.
-    // An empty/uninitialized resource must show an explicit notice instead of
-    // the read-only display's invalid box (which would misreport as corruption,
-    // not "not set up yet").
+    const sharedForwardProps = {
+        character,
+        size,
+        context,
+        showcase,
+        isOwner,
+        ownerUid,
+        characterId,
+        tokenId,
+        instanceId,
+        onClassResourceUpdate,
+    };
+
+    // Chaos Weaver: delegate to calm ChaosWeaverResourceDisplay (Mayhem outcome HUD +
+    // room-admitted fair-die/fair-coin spells + read-only legacy 6-tile rehearsal).
     const renderChaosWeaverTiles = () => {
         const resource = finalClassResource || {};
-        const tiles = resource.tiles ?? null;
-        const initialized = resource.initialized === true && tiles !== null;
-
-        if (!initialized) {
-            return (
-                <div
-                    className="chaos-weaver-resource-display chaos-weaver-resource-uninitialized"
-                    data-cw-uninitialized="true"
-                    role="note"
-                    style={{
-                        border: `1px solid ${BRICK}`,
-                        borderRadius: 4,
-                        padding: '8px 10px',
-                        background: PAPER,
-                        color: INK,
-                        fontSize: '0.78rem',
-                        maxWidth: '360px'
-                    }}
-                >
-                    <strong>Possibility Tiles</strong> — no rehearsal session set up. The six tiles start
-                    where they physically are; open a rehearsal session at the table to track zones.
-                </div>
-            );
-        }
-
         return (
             <ChaosWeaverResourceDisplay
-                tiles={tiles}
+                resource={resource}
+                classResource={resource}
+                tiles={resource.tiles ?? null}
                 pending={resource.pending ?? null}
                 anomaly={resource.anomaly ?? null}
                 disabledReason={
@@ -1262,15 +1278,17 @@ const ClassResourceBar = ({
                         : 'Manual tabletop only — tile moves are not automated in the HUD.'
                 }
                 onInspect={null}
+                {...sharedForwardProps}
             />
         );
     };
 
     // Render different resource types
     const renderResourceDisplay = () => {
-        switch (finalConfig.visual.type) {
+        switch (resolvedVisualType) {
             case 'gambler-hand':
-                return <GamblerResourceDisplay resource={finalClassResource} isOwner={isOwner} />;
+            case 'gambler-wager':
+                return <GamblerResourceDisplay resource={finalClassResource} classResource={finalClassResource} {...sharedForwardProps} />;
             case 'fate-links':
                 return <FateWeaverResourceDisplay resource={finalClassResource} isOwner={isOwner} />;
             case 'dead_muster':
@@ -1299,14 +1317,21 @@ const ClassResourceBar = ({
                 return <BladedancerResourceDisplay resource={finalClassResource} isOwner={isOwner} />;
             case 'runic_resonance':
             case 'inscriptor-resonance':
-                return <InscriptorResourceDisplay resource={finalClassResource} isOwner={isOwner} />;
+            case 'inscriptor-slots':
+            case 'inscription-slots':
+                return <InscriptorResourceDisplay resource={finalClassResource} classResource={finalClassResource} {...sharedForwardProps} />;
             case 'totemic_attunement':
             case 'totemist-attunement':
-                return <TotemistResourceDisplay resource={finalClassResource} isOwner={isOwner} />;
+            case 'totemist-vessels':
+            case 'totem-vessels':
+                return <TotemistResourceDisplay resource={finalClassResource} classResource={finalClassResource} {...sharedForwardProps} />;
+            case 'witch-doctor-juju':
+            case 'juju':
             case 'bog_tallow':
             case 'witch-doctor-tallow':
-                return <WitchDoctorResourceDisplay resource={finalClassResource} isOwner={isOwner} />;
+                return <WitchDoctorResourceDisplay resource={finalClassResource} classResource={finalClassResource} {...sharedForwardProps} />;
             case 'chaos-weaver-tiles':
+            case 'chaos-weaver-mayhem':
                 return renderChaosWeaverTiles();
             case 'orbs':
                 return renderOrbs();
@@ -1594,16 +1619,16 @@ const ClassResourceBar = ({
                     logClassResourceChange={logClassResourceChange}
                 />;
             case 'virulence-bar':
-                return <PlaguebringerResourceBar classResource={finalClassResource} size={size} config={finalConfig} context={context} isOwner={isOwner} onClassResourceUpdate={onClassResourceUpdate} />;
+                return <PlaguebringerResourceBar classResource={finalClassResource} config={finalConfig} {...sharedForwardProps} />;
             case 'inferno-veil':
-                return <PyrofiendResourceBar classResource={finalClassResource} size={size} config={finalConfig} context={context} isOwner={isOwner} onClassResourceUpdate={onClassResourceUpdate} />;
+                return <PyrofiendResourceBar classResource={finalClassResource} config={finalConfig} {...sharedForwardProps} />;
             case 'arcane-absorption':
-                return <SpellguardResourceBar classResource={finalClassResource} size={size} config={finalConfig} context={context} isOwner={isOwner} onClassResourceUpdate={onClassResourceUpdate} />;
+                return <SpellguardResourceBar classResource={finalClassResource} config={finalConfig} {...sharedForwardProps} />;
             case 'fervor-gauge':
             case 'celestial-devotion':
                 return <CrusaderResourceBar classResource={finalClassResource} size={size} config={finalConfig} context={context} isOwner={isOwner} onClassResourceUpdate={onClassResourceUpdate} />;
             case 'alchemical-arsenal':
-                return <ToxicologistResourceBar classResource={finalClassResource} size={size} config={finalConfig} context={context} isOwner={isOwner} onClassResourceUpdate={onClassResourceUpdate} />;
+                return <ToxicologistResourceBar classResource={finalClassResource} config={finalConfig} {...sharedForwardProps} />;
             case 'inquisitor-authority':
             case 'hexbreaker-charges':
                 return <InquisitorResourceBar classResource={finalClassResource} size={size} config={finalConfig} context={context} isOwner={isOwner} onClassResourceUpdate={onClassResourceUpdate} />;
@@ -1996,41 +2021,78 @@ const ClassResourceBar = ({
         'dual-omen',             // Augur
         'fervor-gauge',          // Crusader
         'chaos-weaver-tiles',    // Chaos Weaver
-        'gambler-hand',         // Gambler: separate from legacy Gambit/Fate Weaver
-        'fate-links',           // Fate Weaver: finite consented links
-        'dead_muster',          // Deathcaller: manual prepared muster
-        'lich_anchor',          // Lichborne: manual anchor record
-        'doom-calamities',      // Doomsayer: public calamities and Havoc
-        'oracle-forecasts',     // Oracle: two prepared forecast slots
-        'druid-body',           // Druid: two active anatomical slots and transitions
-        'hunter-evidence',      // Hunter: one quarry and three evidence tags
-        'covenbane-charges',    // Covenbane: hexbreaker charges
+        'chaos-weaver-mayhem',   // Chaos Weaver outcome/Mayhem
+        'gambler-hand',          // Gambler: separate from legacy Gambit/Fate Weaver
+        'gambler-wager',         // Gambler coin/wager alias
+        'fate-links',            // Fate Weaver: finite consented links
+        'dead_muster',           // Deathcaller: manual prepared muster
+        'lich_anchor',           // Lichborne: manual anchor record
+        'doom-calamities',       // Doomsayer: public calamities and Havoc
+        'oracle-forecasts',      // Oracle: two prepared forecast slots
+        'druid-body',            // Druid: two active anatomical slots and transitions
+        'hunter-evidence',       // Hunter: one quarry and three evidence tags
+        'covenbane-charges',     // Covenbane: hexbreaker charges
         'purification_sanctity', // Exorcist: purification sanctity
         'exorcist-sanctity',
-        'furnace_pressure',     // Dreadnaught: furnace pressure
+        'furnace_pressure',      // Dreadnaught: furnace pressure
         'dreadnaught-pressure',
-        'momentum',             // Bladedancer: kinetic momentum
+        'momentum',              // Bladedancer: kinetic momentum
         'bladedancer-momentum',
-        'runic_resonance',      // Inscriptor: runic resonance
+        'runic_resonance',       // Inscriptor: runic resonance
         'inscriptor-resonance',
-        'totemic_attunement',   // Totemist: totemic attunement
+        'inscriptor-slots',
+        'inscription-slots',
+        'totemic_attunement',    // Totemist: totemic attunement
         'totemist-attunement',
-        'bog_tallow',           // Witch Doctor: bog tallow
-        'witch-doctor-tallow'
+        'totemist-vessels',
+        'totem-vessels',
+        'bog_tallow',            // Witch Doctor: bog tallow
+        'witch-doctor-tallow',
+        'witch-doctor-juju',
+        'juju'
     ]);
     if (characterClass === 'Hunter' && isFlowResourceRecord(finalClassResource)) {
         // A stage is inspected, never adjusted through the generic resource menu.
         return <HunterResourceDisplay resource={{ ...finalClassResource, type: FLOW_RESOURCE_TYPE }} isOwner={isOwner} />;
     }
-    const hasDedicatedBar = DEDICATED_BAR_TYPES.has(finalConfig.visual?.type);
+    const hasDedicatedBar = DEDICATED_BAR_TYPES.has(resolvedVisualType);
 
     // Hide CR bar if class has no resource system (max === 0)
     // This prevents showing "0/0" bars for GMs or characters without class resources
-    // Exception: Chaos Weaver tiles must still render their explicit
-    // "no rehearsal session set up" notice while uninitialized (max === 0).
+    // while keeping explicit uninitialized/canonical HUD bars visible.
     if (
         (!finalClassResource.max || finalClassResource.max === 0) &&
-        !['chaos-weaver-tiles', 'gambler-hand', 'dead_muster', 'lich_anchor', 'doom-calamities', 'oracle-forecasts', 'druid-body', 'hunter-evidence', 'covenbane-charges', 'purification_sanctity', 'exorcist-sanctity', 'furnace_pressure', 'dreadnaught-pressure', 'momentum', 'bladedancer-momentum', 'runic_resonance', 'inscriptor-resonance', 'totemic_attunement', 'totemist-attunement', 'bog_tallow', 'witch-doctor-tallow'].includes(finalConfig.visual?.type)
+        ![
+            'chaos-weaver-tiles',
+            'chaos-weaver-mayhem',
+            'gambler-hand',
+            'gambler-wager',
+            'dead_muster',
+            'lich_anchor',
+            'doom-calamities',
+            'oracle-forecasts',
+            'druid-body',
+            'hunter-evidence',
+            'covenbane-charges',
+            'purification_sanctity',
+            'exorcist-sanctity',
+            'furnace_pressure',
+            'dreadnaught-pressure',
+            'momentum',
+            'bladedancer-momentum',
+            'runic_resonance',
+            'inscriptor-resonance',
+            'inscriptor-slots',
+            'inscription-slots',
+            'totemic_attunement',
+            'totemist-attunement',
+            'totemist-vessels',
+            'totem-vessels',
+            'bog_tallow',
+            'witch-doctor-tallow',
+            'witch-doctor-juju',
+            'juju'
+        ].includes(resolvedVisualType)
     ) {
         return null;
     }

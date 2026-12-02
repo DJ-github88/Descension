@@ -13,6 +13,7 @@ const CreatureContextMenu = ({
   onDelete,
   onAddToCategory,
   onInspect,
+  onPlaceOnMap,
   onShareToCommunity,
   user
 }) => {
@@ -25,6 +26,15 @@ const CreatureContextMenu = ({
     onInspect(creatureId);
 
     // Close the context menu
+    onClose();
+  };
+
+  // Handle place on map button click
+  const handlePlaceOnMap = (e) => {
+    e.stopPropagation();
+    if (onPlaceOnMap) {
+      onPlaceOnMap(creatureId);
+    }
     onClose();
   };
 
@@ -65,6 +75,11 @@ const CreatureContextMenu = ({
       label: 'Inspect',
       onClick: handleInspect
     },
+    ...(onPlaceOnMap ? [{
+      icon: <i className="fas fa-map-marker-alt"></i>,
+      label: 'Place on Map',
+      onClick: handlePlaceOnMap
+    }] : []),
     {
       icon: <i className="fas fa-edit"></i>,
       label: 'Edit',

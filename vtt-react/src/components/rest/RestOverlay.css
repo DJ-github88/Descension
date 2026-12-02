@@ -60,6 +60,94 @@
     font-weight: 400;
 }
 
+.rest-resource-preview {
+    margin: 28px auto 0;
+    max-width: 520px;
+    padding: 16px 18px;
+    border: 1px solid rgba(212, 175, 55, 0.35);
+    border-radius: 10px;
+    background: linear-gradient(180deg, rgba(24, 20, 14, 0.72), rgba(12, 10, 8, 0.78));
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    text-align: left;
+    cursor: default;
+}
+
+.rest-resource-preview__title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    color: #d4af37;
+    font-family: 'Cinzel', 'Bookman Old Style', 'Garamond', serif;
+    font-size: 13px;
+    letter-spacing: 1.6px;
+    text-transform: uppercase;
+}
+
+.rest-resource-preview__list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.rest-resource-preview__row {
+    display: grid;
+    grid-template-columns: minmax(110px, 1fr) auto auto;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    background: rgba(241, 236, 225, 0.05);
+    color: #f1ece1;
+    font-size: 14px;
+}
+
+.rest-resource-preview__row.is-reset {
+    border-left: 3px solid #c99a3a;
+    background: rgba(201, 154, 58, 0.12);
+}
+
+.rest-resource-preview__row.is-unchanged {
+    border-left: 3px solid rgba(241, 236, 225, 0.28);
+}
+
+.rest-resource-preview__name {
+    font-family: 'Cinzel', 'Bookman Old Style', 'Garamond', serif;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+}
+
+.rest-resource-preview__value {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: rgba(241, 236, 225, 0.82);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.rest-resource-preview__arrow {
+    color: #d4af37;
+}
+
+.rest-resource-preview__status {
+    justify-self: end;
+    padding: 2px 8px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    color: rgba(241, 236, 225, 0.68);
+    font-size: 11px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+}
+
+.rest-resource-preview__row.is-reset .rest-resource-preview__status {
+    color: #e7c66b;
+}
+
 .typing-cursor {
     display: inline-block;
     width: 2px;
@@ -88,6 +176,22 @@
     
     .rest-text {
         font-size: 22px;
+    }
+
+    .rest-resource-preview {
+        margin-top: 20px;
+        padding: 12px;
+    }
+
+    .rest-resource-preview__row {
+        grid-template-columns: 1fr auto;
+        gap: 8px 10px;
+        font-size: 13px;
+    }
+
+    .rest-resource-preview__status {
+        grid-column: 1 / -1;
+        justify-self: start;
     }
 }
 

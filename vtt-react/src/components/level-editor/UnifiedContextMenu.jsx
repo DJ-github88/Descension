@@ -16,6 +16,7 @@ const UnifiedContextMenu = ({
     const [position, setPosition] = useState({ left: -9999, top: -9999 });
     const [isPositioned, setIsPositioned] = useState(false);
     const [flipSubmenuLeft, setFlipSubmenuLeft] = useState(false);
+    const [needsScroll, setNeedsScroll] = useState(false);
 
     // Calculate position after DOM mount but before paint to prevent "jump"
     useLayoutEffect(() => {
@@ -23,6 +24,7 @@ const UnifiedContextMenu = ({
             setIsPositioned(false);
             setPosition({ left: -9999, top: -9999 });
             setFlipSubmenuLeft(false);
+            setNeedsScroll(false);
             return;
         }
 
@@ -30,20 +32,26 @@ const UnifiedContextMenu = ({
             const menuRect = menuRef.current.getBoundingClientRect();
             const viewportWidth = window.innerWidth;
             const viewportHeight = window.innerHeight;
+            const shouldScroll = menuRect.height > viewportHeight - 16;
+            setNeedsScroll(shouldScroll);
+
+            const effectiveHeight = shouldScroll ? Math.max(0, viewportHeight - 16) : menuRect.height;
 
             let left = x;
             let top = y;
 
-            if (left + menuRect.width > viewportWidth) {
-                left = Math.max(10, x - menuRect.width);
+            if (left + menuRect.width > viewportWidth - 8) {
+                left = x - menuRect.width;
             }
+            left = Math.max(8, Math.min(left, Math.max(8, viewportWidth - menuRect.width - 8)));
 
-            if (top + menuRect.height > viewportHeight) {
-                top = Math.max(10, y - menuRect.height);
+            if (top + effectiveHeight > viewportHeight - 8) {
+                top = y - effectiveHeight;
             }
+            top = Math.max(8, Math.min(top, Math.max(8, viewportHeight - effectiveHeight - 8)));
 
-            // Flip submenus to the left if there's not enough room on the right
-            const shouldFlip = (left + menuRect.width + 200) > viewportWidth;
+            // Flip submenus to the left if there's not enough room on the right and room on the left
+            const shouldFlip = (left + menuRect.width + 200 > viewportWidth - 8) && (left - 200 >= 8);
             setFlipSubmenuLeft(shouldFlip);
 
             setPosition({ left, top });
@@ -51,11 +59,32 @@ const UnifiedContextMenu = ({
         }
     }, [visible, x, y]);
 
+    // Clamp open nested submenu vertically within the viewport
+    useLayoutEffect(() => {
+        if (!menuRef.current) return;
+        const submenus = menuRef.current.querySelectorAll('.context-menu-group.has-submenu > .submenu');
+        submenus.forEach((sub) => {
+            sub.style.top = '';
+        });
+        if (!visible || hoveredSubmenuIndex === null) return;
+        const activeSubmenu = menuRef.current.querySelector('.context-menu-group.has-submenu.hovered > .submenu');
+        if (!activeSubmenu) return;
+        const rect = activeSubmenu.getBoundingClientRect();
+        const maxBottom = window.innerHeight - 8;
+        if (rect.bottom > maxBottom) {
+            const maxShiftUp = Math.max(0, rect.top - 8);
+            const shiftUp = Math.min(rect.bottom - maxBottom, maxShiftUp);
+            activeSubmenu.style.top = `${-4 - shiftUp}px`;
+        }
+    }, [visible, hoveredSubmenuIndex, position]);
+
     // Reset position when hidden
     useEffect(() => {
         if (!visible) {
             setIsPositioned(false);
             setFlipSubmenuLeft(false);
+            setHoveredSubmenuIndex(null);
+            setNeedsScroll(false);
         }
     }, [visible]);
 
@@ -72,6 +101,9 @@ const UnifiedContextMenu = ({
 
         const handleEscapeKey = (event) => {
             if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                event.stopImmediatePropagation?.();
                 onClose?.();
             }
         };
@@ -84,7 +116,7 @@ const UnifiedContextMenu = ({
 
         if (visible) {
             document.addEventListener('mousedown', handleClickOutside);
-            document.addEventListener('keydown', handleEscapeKey);
+            document.addEventListener('keydown', handleEscapeKey, true);
             const refAtMount = menuRef.current;
             if (refAtMount) {
                 refAtMount.addEventListener('wheel', handleWheel, { passive: false });
@@ -92,7 +124,7 @@ const UnifiedContextMenu = ({
 
             return () => {
                 document.removeEventListener('mousedown', handleClickOutside);
-                document.removeEventListener('keydown', handleEscapeKey);
+                document.removeEventListener('keydown', handleEscapeKey, true);
                 if (refAtMount) {
                     refAtMount.removeEventListener('wheel', handleWheel);
                 }
@@ -109,6 +141,7 @@ const UnifiedContextMenu = ({
             style={{
                 left: position.left,
                 top: position.top,
+                overflow: 'visible',
                 visibility: isPositioned ? 'visible' : 'hidden'
             }}
             onMouseDown={(e) => {
@@ -127,7 +160,10 @@ const UnifiedContextMenu = ({
                     <span className="context-menu-title">{title}</span>
                 </div>
             )}
-            <div className="context-menu-main">
+            <div
+                className="context-menu-main"
+                style={needsScroll ? { maxHeight: title ? 'calc(100vh - 56px)' : 'calc(100vh - 16px)', overflowY: 'auto' } : undefined}
+            >
                 <div className="context-menu-group">
                     <div className="submenu">
                         {items.map((item, index) => (

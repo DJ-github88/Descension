@@ -29,9 +29,22 @@ export const usePlacedEffectStore = create(() => ({
   placementDraft: null
 }));
 
-const fail = (code, message = '') => {
+export function resetPlacedEffects() {
+  usePlacedEffectStore.setState({
+    projection: null,
+    roomId: null,
+    loading: false,
+    error: null,
+    message: '',
+    placementDraft: null
+  });
+}
+
+const fail = (code, message = '', { clearDraft = false } = {}) => {
   const text = message || String(code || 'placed_effect_error').replace(/_/g, ' ');
-  usePlacedEffectStore.setState({ loading: false, error: code, message: text });
+  usePlacedEffectStore.setState(clearDraft
+    ? { loading: false, error: code, message: text, placementDraft: null }
+    : { loading: false, error: code, message: text });
   return { success: false, code, error: text };
 };
 
@@ -78,13 +91,16 @@ export function primaryPcOwners() {
 
 export function startMapPlacement(draft) {
   if (!draft || !draft.owner || !draft.definitionRef) return;
+  const id = roomId();
   usePlacedEffectStore.setState({
     placementDraft: {
+      ...(id ? { roomId: id } : {}),
       owner: draft.owner,
       ownerLabel: draft.ownerLabel || '',
       definitionRef: draft.definitionRef,
       abilityName: draft.abilityName || 'Ability',
       family: FAMILIES.includes(draft.family) ? draft.family : 'placed',
+      armed: Boolean(draft.armed),
       radiusFeet: Number.isSafeInteger(draft.radiusFeet) ? draft.radiusFeet : 10,
       mapId: draft.mapId || currentMapId()
     },
@@ -109,14 +125,14 @@ export async function placeEffectAt({
   const id = roomId();
   if (!id || !owner || !definitionRef || !mapId || !position ||
       !Number.isFinite(position.x) || !Number.isFinite(position.y)) {
-    return fail('invalid_placed_effect', 'Select an owner, admitted ability, and valid map coordinates.');
+    return fail('invalid_placed_effect', 'Select an owner, admitted ability, and valid map coordinates.', { clearDraft: true });
   }
   const current = usePlacedEffectStore.getState().projection;
   const revision = current?.roomId === id
     ? current.revision
     : (await refreshPlacedEffects())?.revision;
   if (!Number.isSafeInteger(revision)) {
-    return fail('placed_list_unavailable', 'Could not read current placed-effect ledger revision.');
+    return fail('placed_list_unavailable', 'Could not read current placed-effect ledger revision.', { clearDraft: true });
   }
   const result = await requestActorEvent('actor_placed_effect_place', {
     version: 1,
@@ -134,14 +150,69 @@ export async function placeEffectAt({
     }
   });
   if (!result || typeof result !== 'object') {
-    return fail('placed_place_unavailable');
+    return fail('placed_place_unavailable', '', { clearDraft: true });
   }
   if (result.success) {
     usePlacedEffectStore.setState({ placementDraft: null, error: null, message: '' });
     await refreshPlacedEffects();
     return result;
   }
-  return fail(result.code || 'placed_place_refused', result.error);
+  return fail(result.code || 'placed_place_refused', result.error, { clearDraft: true });
+}
+
+export async function disarmPlacedEffect(placementId) {
+  const id = roomId();
+  if (!id || !placementId) return fail('invalid_placed_effect');
+  const current = usePlacedEffectStore.getState().projection;
+  const revision = current?.roomId === id
+    ? current.revision
+    : (await refreshPlacedEffects())?.revision;
+  if (!Number.isSafeInteger(revision)) {
+    return fail('placed_list_unavailable', 'Could not read current placed-effect ledger revision.');
+  }
+  const result = await requestActorEvent('actor_placed_effect_disarm', {
+    version: 1,
+    roomId: id,
+    requestId: crypto.randomUUID(),
+    expectedRevision: revision,
+    placementId
+  });
+  if (!result || typeof result !== 'object') {
+    return fail('placed_disarm_unavailable');
+  }
+  if (result.success) {
+    await refreshPlacedEffects();
+    return result;
+  }
+  return fail(result.code || 'placed_disarm_refused', result.error);
+}
+
+export async function revealPlacedEffect(placementId, targetUid) {
+  const id = roomId();
+  if (!id || !placementId || !targetUid) return fail('invalid_placed_effect');
+  const current = usePlacedEffectStore.getState().projection;
+  const revision = current?.roomId === id
+    ? current.revision
+    : (await refreshPlacedEffects())?.revision;
+  if (!Number.isSafeInteger(revision)) {
+    return fail('placed_list_unavailable', 'Could not read current placed-effect ledger revision.');
+  }
+  const result = await requestActorEvent('actor_placed_effect_reveal', {
+    version: 1,
+    roomId: id,
+    requestId: crypto.randomUUID(),
+    expectedRevision: revision,
+    placementId,
+    targetUid
+  });
+  if (!result || typeof result !== 'object') {
+    return fail('placed_reveal_unavailable');
+  }
+  if (result.success) {
+    await refreshPlacedEffects();
+    return result;
+  }
+  return fail(result.code || 'placed_reveal_refused', result.error);
 }
 
 export async function removePlacedEffect(placementId) {

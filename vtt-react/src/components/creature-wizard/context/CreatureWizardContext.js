@@ -63,6 +63,78 @@ const DEFAULT_STATS = {
   criticalMultiplier: 2,
 };
 
+const RESOURCE_STAT_PAIRS = [
+  ['maxHp', 'currentHp'],
+  ['maxMana', 'currentMana'],
+  ['maxActionPoints', 'currentActionPoints']
+];
+
+const MAX_TO_CURRENT_KEY = {
+  maxHp: 'currentHp',
+  maxMana: 'currentMana',
+  maxActionPoints: 'currentActionPoints'
+};
+
+const CURRENT_TO_MAX_KEY = {
+  currentHp: 'maxHp',
+  currentMana: 'maxMana',
+  currentActionPoints: 'maxActionPoints'
+};
+
+const toNonNegativeInt = (value, fallback = 0) => {
+  if (value === undefined || value === null || value === '') return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.max(0, parsed) : fallback;
+};
+
+/**
+ * Clamp creature current resource stats so current never exceeds max or drops below 0.
+ */
+export const clampCreatureResourceStats = (stats = {}) => {
+  const next = { ...(stats || {}) };
+  for (const [maxKey, currentKey] of RESOURCE_STAT_PAIRS) {
+    const maxVal = toNonNegativeInt(next[maxKey], 0);
+    next[maxKey] = maxVal;
+    const rawCurrent = next[currentKey];
+    next[currentKey] = (rawCurrent === undefined || rawCurrent === null || rawCurrent === '')
+      ? maxVal
+      : Math.min(toNonNegativeInt(rawCurrent, maxVal), maxVal);
+  }
+  return next;
+};
+
+/**
+ * Compute synchronized stat updates when changing max or current HP/Mana/AP in Step 2.
+ */
+export const syncCreatureResourceStat = (stats = {}, statName, rawValue, { syncCurrent = false } = {}) => {
+  const numValue = toNonNegativeInt(rawValue, 0);
+  if (Object.prototype.hasOwnProperty.call(MAX_TO_CURRENT_KEY, statName)) {
+    const currentKey = MAX_TO_CURRENT_KEY[statName];
+    const prevMax = toNonNegativeInt(stats?.[statName], 0);
+    const prevCurrent = stats?.[currentKey];
+    const shouldSync =
+      syncCurrent ||
+      prevCurrent === undefined ||
+      prevCurrent === null ||
+      toNonNegativeInt(prevCurrent, prevMax) === prevMax;
+    const nextCurrent = shouldSync
+      ? numValue
+      : Math.min(toNonNegativeInt(prevCurrent, numValue), numValue);
+    return {
+      [statName]: numValue,
+      [currentKey]: nextCurrent
+    };
+  }
+  if (Object.prototype.hasOwnProperty.call(CURRENT_TO_MAX_KEY, statName)) {
+    const maxKey = CURRENT_TO_MAX_KEY[statName];
+    const maxVal = toNonNegativeInt(stats?.[maxKey], 0);
+    return {
+      [statName]: Math.min(numValue, maxVal)
+    };
+  }
+  return { [statName]: Number(rawValue) || 0 };
+};
+
 // Initial state for the wizard
 const initialState = {
   abilityEdit: null,
@@ -222,22 +294,44 @@ function creatureWizardReducer(state, action) {
 
       // Always validate the name based on the current state
       const currentName = newState.name || '';
+      const hasValidName = currentName.trim().length > 0;
       newState.validationErrors = {
         ...state.validationErrors,
-        name: currentName.trim().length > 0 ? null : 'Name is required'
+        name: hasValidName ? null : 'Name is required'
       };
+      if (Object.prototype.hasOwnProperty.call(action.payload || {}, 'name')) {
+        newState.isValid = hasValidName;
+      }
 
       return newState;
       
-    case ACTION_TYPES.SET_STATS:
+    case ACTION_TYPES.SET_STATS: {
+      const prevStats = state.stats || {};
+      const payload = action.payload || {};
+      const nextStats = {
+        ...prevStats,
+        ...payload
+      };
+
+      for (const [maxKey, currentKey] of RESOURCE_STAT_PAIRS) {
+        if (
+          Object.prototype.hasOwnProperty.call(payload, maxKey) &&
+          !Object.prototype.hasOwnProperty.call(payload, currentKey)
+        ) {
+          const synced = syncCreatureResourceStat(prevStats, maxKey, payload[maxKey], {
+            syncCurrent: !state.editMode
+          });
+          nextStats[maxKey] = synced[maxKey];
+          nextStats[currentKey] = synced[currentKey];
+        }
+      }
+
       return {
         ...state,
-        stats: {
-          ...state.stats,
-          ...action.payload
-        },
+        stats: clampCreatureResourceStats(nextStats),
         lastModified: new Date()
       };
+    }
       
     case ACTION_TYPES.SET_RESISTANCES:
       return {
@@ -389,6 +483,7 @@ function creatureWizardReducer(state, action) {
       
       switch (action.payload) {
         case 1: // Basic info
+        case 5: // Save readiness (requires creature name)
           if (!state.name || state.name.trim().length === 0) {
             validationErrors.name = 'Name is required';
             isValid = false;
@@ -409,10 +504,6 @@ function creatureWizardReducer(state, action) {
           // Add validation for loot table if needed
           break;
 
-        case 5: // Shop configuration
-          // Shop configuration is always valid (optional feature)
-          break;
-
         default:
           break;
       }
@@ -428,14 +519,30 @@ function creatureWizardReducer(state, action) {
         ...initialState
       };
       
-    case ACTION_TYPES.LOAD_CREATURE:
-      return {
+    case ACTION_TYPES.LOAD_CREATURE: {
+      const payload = action.payload || {};
+      const hasValidName = !!(payload.name && payload.name.trim().length > 0);
+      const loaded = {
         ...initialState,
-        ...action.payload,
-        _authoringKey: `edit_${action.payload.id}`,
-        originalCreatureId: action.payload.id,
-        currentStep: 1
+        ...payload,
+        stats: clampCreatureResourceStats({
+          ...DEFAULT_STATS,
+          ...(payload.stats || {})
+        }),
+        _authoringKey: `edit_${payload.id}`,
+        originalCreatureId: payload.id,
+        currentStep: 1,
+        isValid: hasValidName,
+        validationErrors: {
+          ...initialState.validationErrors,
+          name: hasValidName ? null : 'Name is required'
+        }
       };
+      if (loaded.authoredAbility == null) {
+        delete loaded.authoredAbility;
+      }
+      return loaded;
+    }
     case ACTION_TYPES.RESUME_DRAFT:
       return action.payload;
       

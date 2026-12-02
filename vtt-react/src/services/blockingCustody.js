@@ -213,13 +213,29 @@ export function resolveConflict(state, ref, conflictIndex, choice) {
   if (!conflict) {return { state, outcome: 'noop' };}
   if (conflict.slot === null) {return realign(state, ref, conflictIndex, conflict);}
   let next = state;
+  let brokenEquipmentPiece = null;
+  let brokenLocation = null;
   if (choice === 'room' && conflict.slot && conflict.roomDie) {
     const piece = entry.pieces.find(value => value.slot === conflict.slot);
     const location = piece ? locateItem(state, piece) : null;
     if (!location || location === 'ambiguous') {return { state, outcome: 'not-locatable' };}
     next = writeDie(state, location, conflict.roomDie);
+    if (conflict.roomDie === 'broken' && location.where === 'equipment') {
+      brokenEquipmentPiece = piece;
+      brokenLocation = location;
+    }
   } else if (choice !== 'private') {return { state, outcome: 'noop' };}
-  const { custody } = withEntry(next, ref, current => {current.conflicts.splice(conflictIndex, 1);});
+  const { custody } = withEntry(next, ref, current => {
+    current.conflicts.splice(conflictIndex, 1);
+    if (brokenEquipmentPiece && brokenLocation) {
+      current.pendingUnequip.push({
+        slot: brokenLocation.slot,
+        itemKey: brokenEquipmentPiece.itemKey,
+        keySource: brokenEquipmentPiece.keySource,
+        commandId: conflict.commandId || 'resolved-room'
+      });
+    }
+  });
   return { state: { ...next, custody }, outcome: choice === 'room' ? 'resolved-room' : 'resolved-private', resolved: conflict };
 }
 

@@ -20,7 +20,229 @@ import {
 } from '../../persistence/handoff/socketPrincipalRetirement';
 import { getBootstrapGateState } from '../../persistence/bootstrapPrivacyGate';
 import { safeLocalStorageGet, safeLocalStorageRemove } from '../../utils/storageUtils';
+import { buildCharacterResourceSnapshot } from '../../utils/characterResourceSnapshot';
+import { projectEquipmentForSync } from '../../services/itemAbilityEligibility';
+import { getCharacterCandidate } from '../../persistence/characterSaveOutcome';
+import { normalizeCustody } from '../../services/blockingCustody';
+import { normalizeEquipment } from '../../utils/equipmentUtils';
+import { calculateEquipmentBonuses } from '../../utils/characterUtils';
 let currentJoin = 0;
+
+const WEAR_RANK = Object.freeze({
+  broken: 100,
+  d4: 6,
+  d6: 5,
+  d8: 4,
+  d10: 3,
+  d12: 2,
+  d20: 1
+});
+
+function itemWearRank(item) {
+  if (!item || typeof item !== 'object') return 0;
+  if (item.broken === true || item.durability === 0) return WEAR_RANK.broken;
+  const raw = typeof item.durability === 'string' ? item.durability.trim().toLowerCase() : '';
+  return WEAR_RANK[raw] || 0;
+}
+
+export function findPrimaryRoomToken(room, userId, characterId) {
+  if (!room?.gameState || !characterId) return null;
+  const collections = [];
+  for (const map of Object.values(room.gameState.maps || {})) {
+    if (map?.characterTokens && typeof map.characterTokens === 'object') {
+      collections.push(Object.values(map.characterTokens));
+    }
+  }
+  if (room.gameState.characterTokens && typeof room.gameState.characterTokens === 'object') {
+    collections.push(Object.values(room.gameState.characterTokens));
+  }
+  for (const tokens of collections) {
+    for (const token of tokens) {
+      if (!token || typeof token !== 'object') continue;
+      const contract = token.state?.actorContract;
+      if (contract && contract.primary === false) continue;
+      const tokenCid = contract?.characterId || token.character?.id || token.characterId;
+      if (tokenCid !== characterId) continue;
+      const tokenOwner = contract?.ownerUid || token.ownerUserId || null;
+      if (userId && tokenOwner && tokenOwner !== userId) continue;
+      if (contract?.primary === true) return token;
+    }
+  }
+  for (const tokens of collections) {
+    for (const token of tokens) {
+      if (!token || typeof token !== 'object') continue;
+      if (token.state?.actorContract) continue;
+      const tokenCid = token.character?.id || token.characterId;
+      const tokenOwner = token.ownerUserId || null;
+      if (tokenCid === characterId && (!userId || !tokenOwner || tokenOwner === userId)) {
+        return token;
+      }
+    }
+  }
+  return null;
+}
+
+export function hasRoomEquipmentCustody(custody, roomId, characterId) {
+  if (!roomId) return false;
+  const normalized = normalizeCustody(custody);
+  return normalized.entries.some(entry =>
+    entry?.ref?.roomId === roomId && (!characterId || entry?.ref?.characterId === characterId)
+  );
+}
+
+/**
+ * Reconciles reconnect character state so a stale canonical cloud snapshot never
+ * overwrites committed room equipment wear/breakage or a local runtime draft /
+ * roomEquipmentCustody lineage.
+ */
+export function resolveReconnectCharacterState({
+  room,
+  userId,
+  canonicalCharacter,
+  liveCharacter,
+  runtimeDraftEntry
+}) {
+  const characterId = canonicalCharacter?.id || liveCharacter?.id || liveCharacter?.currentCharacterId || null;
+  const roomToken = findPrimaryRoomToken(room, userId, characterId);
+  const serverEquipment = roomToken?.character?.equipment && typeof roomToken.character.equipment === 'object'
+    ? roomToken.character.equipment
+    : null;
+
+  const runtimePayload = runtimeDraftEntry?.payload || null;
+  const runtimeApplies = Boolean(
+    runtimePayload &&
+    (
+      (runtimeDraftEntry.status && !['saved', 'idle'].includes(runtimeDraftEntry.status)) ||
+      hasRoomEquipmentCustody(runtimePayload.roomEquipmentCustody, room?.id, characterId)
+    )
+  );
+  const liveHasCustody = Boolean(
+    liveCharacter &&
+    hasRoomEquipmentCustody(liveCharacter.roomEquipmentCustody, room?.id, characterId)
+  );
+  const canonicalHasCustody = hasRoomEquipmentCustody(canonicalCharacter?.roomEquipmentCustody, room?.id, characterId);
+
+  let baseCharacter = canonicalCharacter;
+  if (runtimeApplies) {
+    baseCharacter = {
+      ...(canonicalCharacter || {}),
+      ...(runtimePayload.equipment !== undefined ? { equipment: runtimePayload.equipment } : {}),
+      ...(runtimePayload.inventory !== undefined ? { inventory: runtimePayload.inventory } : {}),
+      ...(runtimePayload.roomEquipmentCustody !== undefined ? { roomEquipmentCustody: runtimePayload.roomEquipmentCustody } : {})
+    };
+  } else if (liveHasCustody) {
+    baseCharacter = {
+      ...(canonicalCharacter || {}),
+      ...(liveCharacter.equipment !== undefined ? { equipment: liveCharacter.equipment } : {}),
+      ...(liveCharacter.inventory !== undefined ? { inventory: liveCharacter.inventory } : {}),
+      roomEquipmentCustody: liveCharacter.roomEquipmentCustody
+    };
+  }
+
+  const localCustody = baseCharacter?.roomEquipmentCustody ?? null;
+  const hasLocalCustody = hasRoomEquipmentCustody(localCustody, room?.id, characterId) || canonicalHasCustody;
+  const localEquipment = baseCharacter?.equipment ? { ...baseCharacter.equipment } : {};
+
+  if (!serverEquipment) {
+    return {
+      character: baseCharacter,
+      wireEquipment: baseCharacter?.equipment,
+      sheetEquipment: baseCharacter?.equipment,
+      roomEquipmentCustody: localCustody,
+      hasUnreconciledServerWear: false,
+      adoptedFromServer: false,
+      runtimeApplies,
+      liveHasCustody
+    };
+  }
+
+  const wireEquipment = { ...localEquipment };
+  let hasUnreconciledServerWear = false;
+  let adoptedFromServer = false;
+  const slots = new Set([...Object.keys(serverEquipment), ...Object.keys(localEquipment)]);
+
+  for (const slot of slots) {
+    const srv = serverEquipment[slot];
+    const loc = localEquipment[slot];
+    if (!hasLocalCustody) {
+      if (srv !== undefined) {
+        wireEquipment[slot] = srv;
+        adoptedFromServer = true;
+      }
+      continue;
+    }
+    if (srv && loc && srv.id === loc.id && itemWearRank(srv) > itemWearRank(loc)) {
+      const broken = srv.broken === true || srv.durability === 0 || String(srv.durability || '').toLowerCase() === 'broken';
+      wireEquipment[slot] = {
+        ...loc,
+        durability: broken ? 'broken' : srv.durability,
+        broken
+      };
+      hasUnreconciledServerWear = true;
+    }
+  }
+
+  const sheetEquipment = hasLocalCustody ? localEquipment : wireEquipment;
+  return {
+    character: {
+      ...(baseCharacter || {}),
+      equipment: wireEquipment,
+      ...(localCustody !== undefined ? { roomEquipmentCustody: localCustody } : {})
+    },
+    wireEquipment,
+    sheetEquipment,
+    roomEquipmentCustody: localCustody,
+    hasUnreconciledServerWear,
+    adoptedFromServer,
+    runtimeApplies,
+    liveHasCustody
+  };
+}
+
+/** Build a complete party-member character snapshot preserving ancestry, speed, stats, resistances, and equipment. */
+export function buildPartyCharacterData(primaryChar, fallbackChar = null, overrides = {}) {
+  const src = primaryChar || {};
+  const fb = fallbackChar || {};
+  const pick = (key, fallbackValue) => (
+    src[key] !== undefined && src[key] !== null ? src[key] : (fb[key] !== undefined && fb[key] !== null ? fb[key] : fallbackValue)
+  );
+  const classResource = src.classResource?.max ? src.classResource : (fb.classResource?.max ? fb.classResource : undefined);
+  const resolvedSpeed = overrides.movementSpeed !== undefined
+    ? overrides.movementSpeed
+    : (Number.isFinite(src.movementSpeed ?? fb.movementSpeed)
+      ? Math.round(src.movementSpeed ?? fb.movementSpeed)
+      : undefined);
+
+  return {
+    ...(pick('id', null) ? { id: pick('id', null) } : {}),
+    class: src.class || fb.class || 'Unknown',
+    level: src.level || fb.level || 1,
+    health: overrides.health || (src.health?.max ? src.health : (fb.health?.max ? fb.health : (src.health || fb.health || { current: 45, max: 50 }))),
+    mana: overrides.mana || (src.mana?.max ? src.mana : (fb.mana?.max ? fb.mana : (src.mana || fb.mana || { current: 45, max: 50 }))),
+    actionPoints: overrides.actionPoints || (src.actionPoints?.max ? src.actionPoints : (fb.actionPoints?.max ? fb.actionPoints : (src.actionPoints || fb.actionPoints || { current: 1, max: 3 }))),
+    race: src.race || fb.race || 'Unknown',
+    subrace: pick('subrace', ''),
+    ancestry: src.ancestry !== undefined ? src.ancestry : (fb.ancestry !== undefined ? fb.ancestry : null),
+    raceDisplayName: src.raceDisplayName || fb.raceDisplayName || 'Unknown',
+    background: pick('background', ''),
+    backgroundDisplayName: overrides.backgroundDisplayName !== undefined ? overrides.backgroundDisplayName : pick('backgroundDisplayName', ''),
+    path: pick('path', ''),
+    pathDisplayName: overrides.pathDisplayName !== undefined ? overrides.pathDisplayName : pick('pathDisplayName', ''),
+    ...(pick('stats', null) ? { stats: pick('stats', null) } : {}),
+    ...(pick('equipment', null) ? { equipment: pick('equipment', null) } : {}),
+    ...(pick('racialTraits', null) ? { racialTraits: pick('racialTraits', null) } : {}),
+    ...(pick('skillRanks', null) ? { skillRanks: pick('skillRanks', null) } : {}),
+    ...(pick('resistances', null) ? { resistances: pick('resistances', null) } : {}),
+    ...(pick('immunities', null) ? { immunities: pick('immunities', null) } : {}),
+    ...(pick('durability', null) !== null ? { durability: pick('durability', 0) } : {}),
+    ...(pick('damageReduction', null) !== null ? { damageReduction: pick('damageReduction', 0) } : {}),
+    exhaustionLevel: src.exhaustionLevel ?? fb.exhaustionLevel ?? 0,
+    ...(resolvedSpeed !== undefined ? { movementSpeed: resolvedSpeed } : {}),
+    tokenSettings: src.tokenSettings || fb.tokenSettings || {},
+    lore: src.lore || fb.lore || {},
+    ...(classResource ? { classResource } : {})
+  };
+}
 
 // The GM's grid scale (feet per square) as the server resolves it. Same bounds as the GM slider, settingsStore.setFeetPerTile
 // and the server's sync_gameplay_settings guard (1..20 ft); the server measures 5 ft per square until a scale is configured.
@@ -253,6 +475,7 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
     applyRoomFeetPerTile(room, { isGameMaster, socket: socketConnection });
 
     let currentPlayerData;
+    let reconnectSyncSuppression = false;
 
     try {
       // Move setCurrentRoom to the end to keep the loading screen active during initialization
@@ -487,6 +710,24 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
       // CRITICAL FIX: Ensure character is fully loaded before syncing inventory
       // Try to refresh from Firebase first to get the latest data including inventory
       let characterToUse = activeCharacter;
+      let preRefreshLiveCharacter = null;
+      let runtimeDraftEntry = null;
+      if (activeCharacter?.id) {
+        const preLive = useCharacterStore.getState();
+        if (preLive?.currentCharacterId === activeCharacter.id) {
+          preRefreshLiveCharacter = {
+            id: preLive.currentCharacterId,
+            equipment: preLive.equipment,
+            inventory: preLive.inventory,
+            roomEquipmentCustody: preLive.roomEquipmentCustody
+          };
+        }
+        try {
+          runtimeDraftEntry = getCharacterCandidate(activeCharacter.id, 'runtime');
+        } catch (_) {
+          runtimeDraftEntry = null;
+        }
+      }
 
       if (activeCharacter) {
         try {
@@ -520,6 +761,19 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
             characterToUse = storeCharacter;
           }
         }
+      }
+
+      let reconnectEquipmentState = null;
+      if (characterToUse) {
+        reconnectEquipmentState = resolveReconnectCharacterState({
+          room,
+          userId: currentUserId,
+          canonicalCharacter: characterToUse,
+          liveCharacter: preRefreshLiveCharacter,
+          runtimeDraftEntry
+        });
+        characterToUse = reconnectEquipmentState.character;
+        reconnectSyncSuppression = reconnectEquipmentState.hasUnreconciledServerWear;
       }
 
       // Sync character inventory with inventory store
@@ -565,7 +819,8 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
       }
 
       // Send character data to server for synchronization
-      if (socketConnection && socketConnection.connected && activeCharacter) {
+      const syncedCharacter = characterToUse || activeCharacter;
+      if (socketConnection && socketConnection.connected && syncedCharacter) {
         // Get userId from auth store for Firebase persistence
         let userId = null;
         try {
@@ -576,32 +831,94 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
           console.warn('Could not get userId from auth store:', error);
         }
 
+        const liveCharState = useCharacterStore.getState();
+        const isLiveMatch = Boolean(syncedCharacter.id && liveCharState?.currentCharacterId === syncedCharacter.id);
+        if (isLiveMatch && reconnectEquipmentState && (
+          reconnectEquipmentState.adoptedFromServer ||
+          reconnectEquipmentState.runtimeApplies ||
+          reconnectEquipmentState.liveHasCustody
+        )) {
+          const nextSheetEquipment = normalizeEquipment(reconnectEquipmentState.sheetEquipment);
+          const nextPatch = {
+            equipment: nextSheetEquipment,
+            ...(liveCharState.equipmentBonuses !== undefined ? { equipmentBonuses: calculateEquipmentBonuses(nextSheetEquipment) } : {})
+          };
+          if (reconnectEquipmentState.roomEquipmentCustody !== undefined) {
+            nextPatch.roomEquipmentCustody = reconnectEquipmentState.roomEquipmentCustody;
+          }
+          useCharacterStore.setState(nextPatch);
+        }
+        if (
+          isLiveMatch &&
+          syncedCharacter.talents &&
+          typeof syncedCharacter.talents === 'object' &&
+          Object.keys(syncedCharacter.talents).length > 0 &&
+          Object.keys(liveCharState.talents || {}).length === 0
+        ) {
+          useCharacterStore.setState({
+            talents: syncedCharacter.talents,
+            primarySpecialization: syncedCharacter.primarySpecialization || liveCharState.primarySpecialization || ''
+          });
+        }
+        const liveAfterHydrate = useCharacterStore.getState();
+        const syncedTalents = (isLiveMatch && Object.keys(liveAfterHydrate.talents || {}).length > 0)
+          ? liveAfterHydrate.talents
+          : (syncedCharacter.talents || (isLiveMatch ? liveAfterHydrate.talents : {}) || {});
+        const syncedPrimarySpec = (isLiveMatch && liveAfterHydrate.primarySpecialization)
+          ? liveAfterHydrate.primarySpecialization
+          : (syncedCharacter.primarySpecialization || (isLiveMatch ? liveAfterHydrate.primarySpecialization : '') || '');
+        const syncedAncestry = Object.prototype.hasOwnProperty.call(syncedCharacter, 'ancestry')
+          ? syncedCharacter.ancestry
+          : (isLiveMatch && Object.prototype.hasOwnProperty.call(liveAfterHydrate, 'ancestry') ? liveAfterHydrate.ancestry : null);
+
+        const activeSnapshot = buildCharacterResourceSnapshot({
+          ...syncedCharacter,
+          talents: syncedTalents,
+          primarySpecialization: syncedPrimarySpec,
+          ancestry: syncedAncestry
+        });
+        const resolvedSpeed = Math.round(activeSnapshot.derivedStats?.moveSpeed ?? syncedCharacter.movementSpeed ?? 30);
+        const resolvedInitMod = Math.round(activeSnapshot.derivedStats?.initiative ?? syncedCharacter.stats?.initiativeMod ?? Math.floor((((syncedCharacter.stats?.agility) ?? 10) - 10) / 2));
+
         socketConnection.emit('character_updated', {
-          characterId: activeCharacter.id,
+          roomId: room.id,
+          characterId: syncedCharacter.id,
           userId: userId, // CRITICAL FIX: Include userId for Firebase character document saving
           character: {
-            name: activeCharacter.name,
-            class: activeCharacter.class,
-            race: activeCharacter.race,
-            subrace: activeCharacter.subrace,
-            raceDisplayName: activeCharacter.raceDisplayName || '',
-            background: activeCharacter.background || '',
-            backgroundDisplayName: activeCharacter.backgroundDisplayName || '',
-            path: activeCharacter.path || '',
-            pathDisplayName: activeCharacter.pathDisplayName || '',
-            level: activeCharacter.level,
-            stats: activeCharacter.stats,
-            health: activeCharacter.health,
-            mana: activeCharacter.mana,
-            actionPoints: activeCharacter.actionPoints,
-            equipment: activeCharacter.equipment,
-            inventory: activeCharacter.inventory || { items: [], currency: { platinum: 0, gold: 0, silver: 0, copper: 0 } },
-            experience: activeCharacter.experience,
-            exhaustionLevel: activeCharacter.exhaustionLevel,
+            id: syncedCharacter.id,
+            name: syncedCharacter.name,
+            class: syncedCharacter.class,
+            race: syncedCharacter.race,
+            subrace: syncedCharacter.subrace,
+            ancestry: syncedAncestry ?? null,
+            movementSpeed: resolvedSpeed,
+            durability: Math.round(activeSnapshot.derivedStats?.durability ?? syncedCharacter.durability ?? 0),
+            damageReduction: Math.round(activeSnapshot.derivedStats?.damageReduction ?? syncedCharacter.damageReduction ?? 0),
+            resistances: activeSnapshot.derivedStats?.racialResistances || syncedCharacter.resistances || {},
+            immunities: syncedCharacter.immunities || activeSnapshot.derivedStats?.immunities || [],
+            raceDisplayName: syncedCharacter.raceDisplayName || '',
+            background: syncedCharacter.background || '',
+            backgroundDisplayName: syncedCharacter.backgroundDisplayName || '',
+            path: syncedCharacter.path || '',
+            pathDisplayName: syncedCharacter.pathDisplayName || '',
+            level: syncedCharacter.level,
+            stats: {
+              ...(syncedCharacter.stats || {}),
+              initiativeMod: resolvedInitMod
+            },
+            ...(Number.isFinite(Number(syncedCharacter.health?.max)) ? { health: { max: Number(syncedCharacter.health.max) } } : {}),
+            ...(Number.isFinite(Number(syncedCharacter.mana?.max)) ? { mana: { max: Number(syncedCharacter.mana.max) } } : {}),
+            ...(Number.isFinite(Number(syncedCharacter.actionPoints?.max)) ? { actionPoints: { max: Number(syncedCharacter.actionPoints.max) } } : {}),
+            equipment: projectEquipmentForSync(syncedCharacter.equipment),
+            inventory: syncedCharacter.inventory || { items: [], currency: { platinum: 0, gold: 0, silver: 0, copper: 0 } },
+            experience: syncedCharacter.experience,
+            exhaustionLevel: syncedCharacter.exhaustionLevel,
             // Only include classResource if it has a valid max value
-            ...(activeCharacter.classResource?.max ? { classResource: activeCharacter.classResource } : {}),
-            tokenSettings: activeCharacter.tokenSettings, // Include token settings
-            lore: activeCharacter.lore, // Include lore (which contains characterImage)
+            ...(syncedCharacter.classResource?.max ? { classResource: syncedCharacter.classResource } : {}),
+            tokenSettings: syncedCharacter.tokenSettings, // Include token settings
+            talents: syncedTalents,
+            primarySpecialization: syncedPrimarySpec,
+            lore: syncedCharacter.lore, // Include lore (which contains characterImage)
             playerId: currentPlayerData?.id || 'current-player'
 
           }
@@ -846,6 +1163,7 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
       const charActionPoints = activeCharacter?.actionPoints?.max ? activeCharacter.actionPoints :
         (characterStore.actionPoints?.max ? characterStore.actionPoints : { current: 1, max: 3 });
 
+      const selfSnapshotSpeed = activeCharacter ? buildCharacterResourceSnapshot(activeCharacter).derivedStats?.moveSpeed : undefined;
       const currentPlayerMember = {
         id: currentPlayerId,
         socketId: socketConnection?.id || currentPlayerId, // CRITICAL: Store socket.id for character_updated lookups
@@ -853,24 +1171,14 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
         name: displayName, // Use displayName with account name fallback
         isGM: isGameMaster, // Include GM status for current player
         isConnected: true, // CRITICAL: Required for PartyHUD displayMembers filter
-        character: {
-          class: activeCharacter?.class || characterStore.class || 'Unknown',
-          level: activeCharacter?.level || characterStore.level || 1,
+        character: buildPartyCharacterData(activeCharacter, characterStore, {
           health: charHealth,
           mana: charMana,
           actionPoints: charActionPoints,
-          race: activeCharacter?.race || characterStore.race || 'Unknown',
-          raceDisplayName: activeCharacter?.raceDisplayName || characterStore.raceDisplayName || 'Unknown',
-          background: activeCharacter?.background || characterStore.background || '',
-          backgroundDisplayName: backgroundDisplayName,
-          path: activeCharacter?.path || characterStore.path || '',
-          pathDisplayName: pathDisplayName,
-          // Only include classResource if there's an active character with a valid resource system
-          // Otherwise omit it so ClassResourceBar doesn't render a 0/0 bar
-          ...(activeCharacter?.classResource?.max ? { classResource: activeCharacter.classResource } : {}),
-          tokenSettings: activeCharacter?.tokenSettings || characterStore.tokenSettings || {}, // Include token settings, default to empty object
-          lore: activeCharacter?.lore || characterStore.lore || {} // Include lore (which contains characterImage), default to empty object
-        }
+          backgroundDisplayName,
+          pathDisplayName,
+          movementSpeed: Math.round(characterStore.derivedStats?.moveSpeed ?? selfSnapshotSpeed ?? activeCharacter?.movementSpeed ?? characterStore.racialSpeed ?? 30)
+        })
       };
 
       // Ensure resources never default to 0/0 for display if stores are empty
@@ -936,35 +1244,16 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
           gmSocketId: room.gm?.socketId
         });
 
-        // Only include classResource if it has a valid max value
-        const gmClassResource = room.gm.character?.classResource;
-
         // Ensure GM has valid resource data with proper fallbacks
         const gmHealth = room.gm.character?.health?.max ? room.gm.character.health : { current: 45, max: 50 };
         const gmMana = room.gm.character?.mana?.max ? room.gm.character.mana : { current: 45, max: 50 };
         const gmActionPoints = room.gm.character?.actionPoints?.max ? room.gm.character.actionPoints : { current: 1, max: 3 };
 
-        const gmCharacter = {
-          class: room.gm.character?.class || 'Unknown',
-          level: room.gm.character?.level || 1,
+        const gmCharacter = buildPartyCharacterData(room.gm.character, null, {
           health: gmHealth,
           mana: gmMana,
-          actionPoints: gmActionPoints,
-          race: room.gm.character?.race || 'Unknown',
-          subrace: room.gm.character?.subrace || '',
-          raceDisplayName: room.gm.character?.raceDisplayName || 'Unknown',
-          background: room.gm.character?.background || '',
-          backgroundDisplayName: room.gm.character?.backgroundDisplayName || '',
-          path: room.gm.character?.path || '',
-          pathDisplayName: room.gm.character?.pathDisplayName || '',
-          tokenSettings: room.gm.character?.tokenSettings || {},
-          lore: room.gm.character?.lore || {}
-        };
-
-        // Only add classResource if it has a valid max value (prevents 0/0 bar)
-        if (gmClassResource?.max) {
-          gmCharacter.classResource = gmClassResource;
-        }
+          actionPoints: gmActionPoints
+        });
 
         addPartyMember({
           id: room.gm.id,
@@ -1002,29 +1291,7 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
             playerCharacterName = player.accountName || player.name || 'Player';
           }
 
-          // Only include classResource if it has a valid max value
-          const playerClassResource = player.character?.classResource;
-          const playerCharacter = {
-            class: player.character?.class || 'Unknown',
-            level: player.character?.level || 1,
-            health: player.character?.health || { current: 45, max: 50 },
-            mana: player.character?.mana || { current: 45, max: 50 },
-            actionPoints: player.character?.actionPoints || { current: 1, max: 3 },
-            race: player.character?.race || 'Unknown',
-            subrace: player.character?.subrace || '',
-            raceDisplayName: player.character?.raceDisplayName || 'Unknown',
-            background: player.character?.background || '',
-            backgroundDisplayName: player.character?.backgroundDisplayName || '',
-            path: player.character?.path || '',
-            pathDisplayName: player.character?.pathDisplayName || '',
-            tokenSettings: player.character?.tokenSettings || {},
-            lore: player.character?.lore || {}
-          };
-
-          // Only add classResource if it has a valid max value (prevents 0/0 bar)
-          if (playerClassResource?.max) {
-            playerCharacter.classResource = playerClassResource;
-          }
+          const playerCharacter = buildPartyCharacterData(player.character);
 
           const playerMember = {
             id: player.id,
@@ -1142,7 +1409,7 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
       // Set current room after all initialization is complete
       if (!admissionCurrent()) return;
       setCurrentRoom(room);
-      setCombatSyncSocket(socket, room.id);
+      setCombatSyncSocket(socketConnection || socket, room.id);
 
       // Show successful join notification
       if (!skipSetJoiningFalse) {
@@ -1161,8 +1428,10 @@ export async function handleJoinRoom(room, socketConnection, isGameMaster, playe
       // CRITICAL: Trigger initial character sync so everyone sees us correctly
       import('../../store/characterStore').then(({ default: useCharacterStore }) => {
         if (!admissionCurrent()) return;
-        useCharacterStore.getState().syncWithMultiplayer();
-        console.log('🚀 Triggered initial character sync upon room entry');
+        if (!reconnectSyncSuppression) {
+          useCharacterStore.getState().syncWithMultiplayer();
+          console.log('🚀 Triggered initial character sync upon room entry');
+        }
       });
 
       // Additional helpful notification for new players

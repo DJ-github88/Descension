@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect } from 'react';
 import { useSpellWizardState, useSpellWizardDispatch, actionCreators } from '../../context/spellWizardContext';
-import useGameStore from '../../../../store/gameStore';
-import { draftSubject, explainExecution } from '../../utils/executionCompatibility';
+import { useWizardCompatibility } from '../../utils/useWizardCompatibility';
 import StepCompatibilityNotice from '../common/StepCompatibilityNotice';
 import WizardStep from '../common/WizardStep';
 import { RESOLUTION_TYPES } from '../../core/mechanics/resolutionMechanics';
@@ -10,17 +9,13 @@ import TableEntryEditor from '../mechanics/TableEntryEditor';
 import { FaDiceD20 } from 'react-icons/fa6';
 // Pathfinder styles imported via main.css
 
-const RollableTableStep = ({ stepNumber, totalSteps, onNext, onPrevious, isActive }) => {
+const RollableTableStep = ({ stepNumber, totalSteps, onNext, onPrevious, isActive, compatibilityView, compatibilitySubject }) => {
   const state = useSpellWizardState();
   const dispatch = useSpellWizardDispatch();
   const { rollableTable } = state;
-  const storeShared = useGameStore(s => s.isInMultiplayer);
-  const storeGm = useGameStore(s => s.isGMMode);
-  const storeRoom = useGameStore(s => s.multiplayerRoom?.id);
-  const draft = useMemo(() => draftSubject(state), [state]);
-  const compat = useMemo(
-    () => explainExecution(draft, { roomId: storeRoom, shared: storeShared === true, gm: storeGm === true }),
-    [draft, storeRoom, storeShared, storeGm]
+  const { view: compat } = useWizardCompatibility(
+    state,
+    compatibilityView ? { subject: compatibilitySubject, view: compatibilityView } : null
   );
 
   // Initialize rollable table if not already set
@@ -402,7 +397,7 @@ const RollableTableStep = ({ stepNumber, totalSteps, onNext, onPrevious, isActiv
           </div>
         ) : (
           <div className="mechanics-configuration-section">
-            <div className="config-section">
+            <div className="config-section" data-compat-anchor="table-details" tabIndex={-1}>
               <div className="config-section-header">
                 <h5>Table Details</h5>
               </div>
@@ -433,7 +428,7 @@ const RollableTableStep = ({ stepNumber, totalSteps, onNext, onPrevious, isActiv
               {compatControlId === 'table-details' && compatNotice}
             </div>
 
-            <div className="config-section">
+            <div className="config-section" data-compat-anchor="resolution-method" tabIndex={-1}>
               <div className="config-section-header">
                 <h5>Resolution Method</h5>
               </div>
@@ -447,7 +442,7 @@ const RollableTableStep = ({ stepNumber, totalSteps, onNext, onPrevious, isActiv
               {compatControlId !== 'coin-type' && compatControlId !== 'table-details' && compatControlId !== 'entries' && compatNotice}
             </div>
 
-            <div className="config-section">
+            <div className="config-section" data-compat-anchor="entries" tabIndex={-1}>
               <div className="config-section-header">
                 <h5>Table Entries ({rollableTable.entries?.length || 0})</h5>
               </div>

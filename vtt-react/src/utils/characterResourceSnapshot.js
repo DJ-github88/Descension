@@ -1,5 +1,6 @@
 import { getEffectiveAttributes } from './attributeProfile';
 import { calculateDerivedStats, calculateEquipmentBonuses } from './characterUtils';
+import { resolveAmbientTraitContext } from './racialDerivedStats';
 
 const DEFAULT_STATS = {
     strength: 10, agility: 10, constitution: 10,
@@ -45,7 +46,7 @@ export const getLevelUpResourceBonuses = (levelUpHistory = {}) => {
  *
  * Attribute provenance is passed through unchanged, including ambiguous legacy records.
  */
-export const buildCharacterResourceSnapshot = (character = {}) => {
+export const buildCharacterResourceSnapshot = (character = {}, traitContext = null) => {
     const stats = character.stats || character.baseStats || DEFAULT_STATS;
     const effectiveStats = getEffectiveAttributes({ ...character, stats });
     const equipmentBonuses = calculateEquipmentBonuses(character.equipment || {});
@@ -57,6 +58,7 @@ export const buildCharacterResourceSnapshot = (character = {}) => {
         }
     });
 
+    const resolvedTraitCtx = resolveAmbientTraitContext(character, traitContext);
     const derivedStats = calculateDerivedStats(
         totalStats,
         equipmentBonuses,
@@ -67,7 +69,8 @@ export const buildCharacterResourceSnapshot = (character = {}) => {
         character.race,
         character.subrace,
         {},
-        character.ancestry
+        character.ancestry,
+        resolvedTraitCtx
     );
 
     const levelUpBonuses = getLevelUpResourceBonuses(character.levelUpHistory);

@@ -257,7 +257,9 @@ function registerSessionHandlers(ctx) {
       const liveRoom = outcome.room;
       const player = outcome.player;
 
-      const roomForEmission = roomAccess.buildRoomProjection(liveRoom);
+      const roomForEmission = roomAccess.buildRoomProjection(liveRoom, {
+        viewer: { uid, isGM: !!player?.isGM, room: liveRoom }
+      });
       roomForEmission.deltaSyncCapabilities = getDeltaSyncCapabilities();
       roomForEmission.playerMapAssignments = (liveRoom.gameState && liveRoom.gameState.playerMapAssignments) || {};
 

@@ -737,3 +737,578 @@
 .class-resource-menu.animist-menu-container .animist-btn-sub {
     color: var(--crm-text-dim) !important;
 }
+
+/* --------------------------------------------------------------------------
+   Shared helpers — disabled action reasons, touch/keyboard info trigger, focus
+   -------------------------------------------------------------------------- */
+.class-resource-menu .crm-action-reason,
+.class-resource-menu .cm-action-reason {
+    display: block;
+    margin-top: 2px;
+    font-family: var(--crm-font-body);
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--crm-text-dim);
+}
+
+.class-resource-menu .cm .crm-action-reason,
+.class-resource-menu .cm .cm-action-reason {
+    color: #6b3b2a;
+    font-style: italic;
+}
+
+.crm-info-btn {
+    width: 22px;
+    height: 22px;
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid #8a6c42;
+    background: #f5ebd6;
+    color: #2b1d12;
+    font-family: var(--crm-font-body);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.crm-info-btn:hover {
+    background: #ebdcc0;
+    border-color: #5c4322;
+    color: #1c120a;
+}
+
+.class-resource-menu .crm-info-btn {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: var(--crm-accent, #b7791f);
+    color: var(--crm-title, #fef08a);
+}
+
+.class-resource-menu .crm-info-btn:hover {
+    background: rgba(var(--crm-accent-rgb, 183, 121, 31), 0.28);
+    color: #ffffff;
+}
+
+.crm-info-btn:focus-visible {
+    outline: 2px solid var(--crm-accent, #b7791f);
+    outline-offset: 2px;
+}
+
+.class-resource-menu button:focus-visible,
+.class-resource-menu [role="button"]:focus-visible,
+.class-resource-menu .context-menu-button:focus-visible,
+.class-resource-menu .cm-cadence:focus-visible,
+.class-resource-menu .cm-cadence-resolve:focus-visible,
+.class-resource-menu .cm-cadence-bar:focus-visible,
+.class-resource-menu .cm-note-steps button:focus-visible {
+    outline: 2px solid var(--crm-accent, #b7791f) !important;
+    outline-offset: 2px !important;
+}
+
+/* --------------------------------------------------------------------------
+   Shared calm HUD shell + layout/utility classes (.crm-*)
+   -------------------------------------------------------------------------- */
+.crm-shell {
+    --crm-page: #f8f5ee;
+    --crm-paper: #f1ece1;
+    --crm-panel: #e8e2d4;
+    --crm-rule: #c4baa6;
+    --crm-etch: #cdc4b1;
+    --crm-ink: #34251a;
+    --crm-muted: #68533e;
+    --crm-brick: #8b3a2a;
+    --crm-good: #3f6b3a;
+    --crm-warn: #8a5a12;
+    --crm-brass: #9a7b3c;
+
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    background: var(--crm-page);
+    border: 1px solid var(--crm-rule);
+    border-radius: 4px;
+    color: var(--crm-ink);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    padding: 5px 6px;
+}
+
+.crm-shell.crm-size-small,
+.crm-shell.crm-ctx-party,
+.crm-shell.crm-ctx-target {
+    padding: 4px 5px;
+}
+
+.crm-shell.crm-size-large,
+.crm-shell.crm-ctx-sheet {
+    padding: 8px 10px;
+    max-width: 360px;
+}
+
+.crm-bar-row {
+    display: flex;
+    align-items: stretch;
+    gap: 5px;
+    min-width: 0;
+}
+
+.crm-trigger {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 2px 3px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.crm-trigger:hover {
+    background: var(--crm-paper);
+    border-color: var(--crm-rule);
+}
+
+.crm-trigger:focus-visible {
+    outline: 2px solid var(--crm-accent, var(--crm-brass));
+    outline-offset: 1px;
+    background: var(--crm-paper);
+    border-color: var(--crm-accent, var(--crm-brass));
+}
+
+.crm-shell-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+    line-height: 1.25;
+}
+
+.crm-shell-title {
+    font-family: var(--my-font-serif, 'Cinzel', Georgia, serif);
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--crm-ink);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.2px;
+    overflow-wrap: anywhere;
+}
+
+.crm-shell.crm-size-small .crm-shell-title,
+.crm-shell.crm-ctx-party .crm-shell-title,
+.crm-shell.crm-ctx-target .crm-shell-title {
+    font-size: 0.72rem;
+}
+
+.crm-shell.crm-size-large .crm-shell-title,
+.crm-shell.crm-ctx-sheet .crm-shell-title {
+    font-size: 0.86rem;
+}
+
+.crm-menu-portal {
+    padding: 10px 12px;
+    box-sizing: border-box;
+}
+
+.crm-status-pill {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    border: 1px solid var(--crm-rule, #c4baa6);
+    background: var(--crm-paper, #f1ece1);
+    color: var(--crm-muted, #68533e);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1.35;
+    letter-spacing: 0.2px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.crm-status-pill.is-good,
+.crm-status-pill.is-ready {
+    background: #e4ecd9;
+    border-color: #3f6b3a;
+    color: #2f542b;
+}
+
+.crm-status-pill.is-warn {
+    background: #f3e8ce;
+    border-color: #9a7b3c;
+    color: #7a5a12;
+}
+
+.crm-status-pill.is-bad,
+.crm-status-pill.is-blocked {
+    background: #f5e2de;
+    border-color: #8b3a2a;
+    color: #8b3a2a;
+}
+
+.crm-status-pill.is-muted,
+.crm-status-pill.is-viewer {
+    background: #f1ece1;
+    border-color: #c4baa6;
+    color: #68533e;
+}
+
+.crm-provisional-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 5px;
+    border-radius: 2px;
+    border: 1px dashed #9a7b3c;
+    background: rgba(154, 123, 60, 0.1);
+    color: #68533e;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    font-size: 0.65rem;
+    font-weight: 600;
+    font-style: italic;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.crm-die-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 28px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    border: 1px solid #9a7b3c;
+    background: #f8f5ee;
+    color: #34251a;
+    font-family: var(--crm-font-title, 'Cinzel', Georgia, serif);
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+}
+
+.crm-die-chip.is-active,
+.crm-die-chip.is-matched {
+    background: #e4ecd9;
+    border-color: #3f6b3a;
+    color: #2f542b;
+}
+
+.crm-die-chip.is-danger {
+    background: #f5e2de;
+    border-color: #8b3a2a;
+    color: #8b3a2a;
+}
+
+.crm-clock-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+    box-sizing: border-box;
+    font-variant-numeric: tabular-nums;
+}
+
+.crm-clock-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    padding: 4px 6px;
+    border-radius: 3px;
+    border: 1px solid var(--crm-rule, #c4baa6);
+    background: var(--crm-paper, #f1ece1);
+    color: var(--crm-ink, #34251a);
+    min-width: 0;
+}
+
+.crm-clock-label {
+    font-family: var(--crm-font-title, 'Cinzel', Georgia, serif);
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--crm-muted, #68533e);
+}
+
+.crm-clock-val {
+    font-family: var(--crm-font-title, 'Cinzel', Georgia, serif);
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--crm-ink, #34251a);
+}
+
+.crm-slot-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+    gap: 5px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.crm-card-slot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 34px;
+    padding: 4px 6px;
+    border-radius: 3px;
+    border: 1px solid var(--crm-rule, #c4baa6);
+    background: var(--crm-paper, #f1ece1);
+    color: var(--crm-ink, #34251a);
+    font-size: 0.72rem;
+    line-height: 1.25;
+    text-align: center;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+}
+
+.crm-card-slot.is-active {
+    background: var(--crm-wash, #e5dac0);
+    border-color: var(--crm-accent, #9a7b3c);
+    font-weight: 700;
+}
+
+.crm-card-slot.is-empty {
+    background: #f8f5ee;
+    border-style: dashed;
+    color: #68533e;
+}
+
+.crm-card-slot.is-locked,
+.crm-card-slot.is-spent {
+    background: #e8e2d4;
+    border-color: #c4baa6;
+    color: #68533e;
+    opacity: 0.85;
+}
+
+.crm-card-slot.is-hidden-card {
+    background: repeating-linear-gradient(
+        -45deg,
+        #ece5d5,
+        #ece5d5 5px,
+        #e4dcc8 5px,
+        #e4dcc8 10px
+    );
+    border-color: #9a7b3c;
+    color: #34251a;
+}
+
+.crm-action-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.crm-action-row.is-inline {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.crm-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 5px 10px;
+    border-radius: 3px;
+    border: 1px solid #b39a63;
+    background: #fbf6e8;
+    color: #2e2014;
+    font-family: var(--crm-font-title, 'Cinzel', Georgia, serif);
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    line-height: 1.25;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.crm-action-btn:hover:not(:disabled) {
+    background: var(--cm-wash, #e5dac0);
+    border-color: var(--cm-accent, #9a7b3c);
+}
+
+.crm-action-btn.is-ready,
+.crm-action-btn.is-primary {
+    background: #3f6b3a;
+    border-color: #2b4a27;
+    color: #f8f5ee;
+}
+
+.crm-action-btn.is-ready:hover:not(:disabled),
+.crm-action-btn.is-primary:hover:not(:disabled) {
+    background: #345a30;
+    border-color: #20391d;
+    color: #ffffff;
+}
+
+.crm-action-btn.is-danger {
+    border-color: #8b3a2a;
+    color: #8b3a2a;
+}
+
+.crm-action-btn:disabled {
+    opacity: 0.68;
+    background: transparent;
+    border-style: dashed;
+    color: #7c6850;
+    cursor: not-allowed;
+}
+
+.crm-status-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 3px;
+    border: 1px solid #c4baa6;
+    border-left: 3px solid #9a7b3c;
+    background: #fbf6e8;
+    color: #34251a;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    font-size: 0.76rem;
+    line-height: 1.35;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+}
+
+.crm-status-banner.is-warn {
+    border-left-color: #8a5a12;
+    background: #f6ecd6;
+}
+
+.crm-status-banner.is-bad {
+    border-left-color: #8b3a2a;
+    background: #f6e6e2;
+    color: #6b291d;
+}
+
+.crm-status-banner.is-good {
+    border-left-color: #3f6b3a;
+    background: #eaf1e2;
+    color: #274423;
+}
+
+.crm-status-banner.is-muted {
+    border-left-color: #9a7b3c;
+    background: #f1ece1;
+    color: #68533e;
+}
+
+/* --------------------------------------------------------------------------
+   Responsive viewport clamping for <= 1100px / 1024x768 & compact heights
+   -------------------------------------------------------------------------- */
+@media (max-width: 1100px), (max-height: 820px) {
+    .unified-context-menu.class-resource-menu,
+    .class-resource-menu.crm-menu-portal,
+    .class-resource-menu .cm {
+        min-width: 0 !important;
+        max-width: calc(100vw - 20px) !important;
+    }
+
+    .class-resource-menu.crm-menu-portal {
+        padding: 8px 10px !important;
+    }
+
+    .crm-slot-grid {
+        grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+        gap: 4px;
+    }
+
+    .crm-clock-pair {
+        gap: 4px;
+    }
+
+    .crm-action-btn {
+        font-size: 0.72rem;
+        padding: 4px 8px;
+    }
+}
+
+/* Override fixed .class-resource-bar.{small,large} heights for multi-line custom & shell bars */
+.class-resource-bar.crusader-resource-bar,
+.class-resource-bar.crusader-resource-bar.small,
+.class-resource-bar.crusader-resource-bar.large,
+.crm-shell .class-resource-bar,
+.crm-shell .class-resource-bar.small,
+.crm-shell .class-resource-bar.large {
+    height: auto !important;
+    min-height: 0;
+}
+
+/* High-specificity overrides beating calm-shared.css button/header cascades */
+html body .class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu button.crm-action-btn.is-ready:not(:disabled) {
+    background: #3f6b3a !important;
+    border-color: #2b4a27 !important;
+    color: #f8f5ee !important;
+}
+
+html body .class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu button.crm-action-btn.is-ready:not(:disabled):hover {
+    background: #345a30 !important;
+    border-color: #20391d !important;
+    color: #ffffff !important;
+}
+
+html body .class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu button.crm-action-btn.is-primary:not(.is-ready):not(:disabled) {
+    background: #663c32 !important;
+    border-color: #4a2820 !important;
+    color: #f8f5ee !important;
+}
+
+html body .class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu button.crm-action-btn.is-primary:not(.is-ready):not(:disabled):hover {
+    background: #78493b !important;
+    border-color: #4a2820 !important;
+    color: #ffffff !important;
+}
+
+html body .class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu button.crm-action-btn:disabled {
+    background: #f1ece1 !important;
+    border-style: dashed !important;
+    border-color: #b39a63 !important;
+    color: #68533e !important;
+    opacity: 0.78 !important;
+}
+
+html body .arc-matrix-popup-frame.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu {
+    width: min(392px, calc(100vw - 20px)) !important;
+}
+
+html body .arc-matrix-popup-frame.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu .arc-matrix-header-bar {
+    gap: 6px !important;
+}
+
+html body .arc-matrix-popup-frame.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu.class-resource-menu .arc-matrix-title-badge {
+    font-size: 12.5px !important;
+    letter-spacing: 0.5px !important;
+}

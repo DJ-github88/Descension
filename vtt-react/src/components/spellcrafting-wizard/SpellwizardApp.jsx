@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import MythrillWindow from '../windows/MythrillWindow';
 import { showConfirm } from '../../utils/dialogService';
+import { getSpellDisplayName } from '../../utils/spellDisplayNames';
 import useSpellbookStore from '../../store/spellbookStore';
 import useAuthStore from '../../store/authStore';
 import {
@@ -21,7 +22,9 @@ import {
   APPROVAL_REVISION_METADATA_KEYS,
   OUTER_PERSISTENCE_METADATA_KEYS,
   DRAFT_EXCLUDED_KEYS,
-  DERIVED_DISPLAY_KEYS
+  DERIVED_DISPLAY_KEYS,
+  normalizePropagationConfig,
+  normalizeEffectTargetingPropagation
 } from './utils/canonicalSpellSave';
 
 // Import wizard steps
@@ -47,6 +50,9 @@ import Step10Review from './components/steps/Step10Review';
 import SpellLibrary from './components/library/SpellLibrary';
 import SampleSpellsLoader from './components/library/SampleSpellsLoader';
 import UnifiedSpellCard from './components/common/UnifiedSpellCard';
+import StepCompatibilityNotice from './components/common/StepCompatibilityNotice';
+import { STATES } from './utils/executionCompatibility';
+import { useWizardCompatibility } from './utils/useWizardCompatibility';
 import { transformSpellForCard } from './core/utils/spellCardTransformer';
 import { categorizeSpell } from './core/utils/libraryManager';
 import { getIconUrl } from '../../utils/assetManager';
@@ -400,17 +406,32 @@ const AppContent = ({ hideHeader = false }) => {
         mechanicsAvailableCombinedEffects: pick('mechanicsAvailableCombinedEffects', []), // Combined effects available for class mechanics
 
         // Targeting configuration
-        targetingConfig: pick('targetingConfig', {}),
+        targetingConfig: (() => {
+          const loadedTargeting = pick('targetingConfig', {});
+          if (loadedTargeting && typeof loadedTargeting === 'object' && !Array.isArray(loadedTargeting) && loadedTargeting.propagation !== undefined) {
+            const copy = { ...loadedTargeting };
+            delete copy.propagation;
+            return copy;
+          }
+          return loadedTargeting;
+        })(),
         targetingMode: pick('targetingMode', 'unified'), // 'unified' or 'effect'
         targetingTags: pick('targetingTags', {}),
-        effectTargeting: pick('effectTargeting', {}),
+        effectTargeting: normalizeEffectTargetingPropagation(pick('effectTargeting', {})),
 
         // Duration configuration
         durationConfig: pick('durationConfig', {}),
         persistentConfig: pick('persistentConfig', {}),
 
         // Propagation configuration
-        propagation: pick('propagation', null),
+        propagation: (() => {
+          const rawPropagation =
+            pick('propagation', null) ??
+            cleanDraft.targetingConfig?.propagation ??
+            spellCopy.targetingConfig?.propagation ??
+            null;
+          return normalizePropagationConfig(rawPropagation);
+        })(),
 
         // Resource configuration
         resourceCost: pick('resourceCost', {
@@ -795,10 +816,14 @@ const AppContent = ({ hideHeader = false }) => {
   );
 };
 
+const INLINE_COMPAT_STEPS = new Set([4, 5, 'triggers', 'rollable-table']);
+
 // Wizard View component
 const WizardView = () => {
   const state = useSpellWizardState();
   const dispatch = useSpellWizardDispatch();
+  const wizardCompat = useWizardCompatibility(state);
+  const [focusRequest, setFocusRequest] = useState(null);
 
   // Tooltip system removed per user request
 
@@ -931,6 +956,56 @@ const WizardView = () => {
     }
   };
 
+  const handleJumpToBlocker = useCallback((targetOrStepId, explicitControlId = null) => {
+    if (!wizardFlow || wizardFlow.length === 0) return;
+    const stepId = typeof targetOrStepId === 'object' && targetOrStepId !== null
+      ? targetOrStepId.stepId
+      : targetOrStepId;
+    if (stepId === undefined || stepId === null) return;
+    if (!wizardFlow.some(step => step.id === stepId)) return;
+
+    const controlId = explicitControlId || wizardCompat?.view?.stepGuidance?.controlId || null;
+    setFocusRequest({ stepId, controlId, nonce: Date.now() });
+    if (stepId !== currentStep) {
+      handleJumpToStep(stepId);
+    }
+  }, [wizardFlow, currentStep, wizardCompat]);
+
+  useEffect(() => {
+    if (!focusRequest || focusRequest.stepId !== currentStep) return;
+    if (typeof document === 'undefined') {
+      setFocusRequest(null);
+      return;
+    }
+    const container = document.querySelector('.wizard-main-content');
+    if (container) {
+      container.querySelectorAll('[data-compat-focused="true"]').forEach((node) => {
+        node.removeAttribute('data-compat-focused');
+        node.classList.remove('exec-compat-focus-target');
+      });
+      const cid = focusRequest.controlId;
+      const targetEl = cid
+        ? (container.querySelector(`[data-compat-anchor="${cid}"]`) || container.querySelector(`#${cid}`))
+        : null;
+      if (targetEl) {
+        targetEl.setAttribute('data-compat-focused', 'true');
+        targetEl.classList.add('exec-compat-focus-target');
+        if (typeof targetEl.scrollIntoView === 'function') {
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        const focusable = targetEl.matches('input, select, textarea, button, [tabindex]')
+          ? targetEl
+          : targetEl.querySelector('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])');
+        if (focusable && typeof focusable.focus === 'function') {
+          focusable.focus({ preventScroll: true });
+        } else if (typeof targetEl.focus === 'function') {
+          targetEl.focus({ preventScroll: true });
+        }
+      }
+    }
+    setFocusRequest(null);
+  }, [currentStep, focusRequest]);
+
   // Render the current step
   const renderCurrentStep = () => {
     // Check if wizardFlow is defined and has items
@@ -958,6 +1033,9 @@ const WizardView = () => {
         onNext={handleNextStep}
         onPrevious={handlePreviousStep}
         onJumpToStep={handleJumpToStep}
+        onJumpToBlocker={handleJumpToBlocker}
+        compatibilitySubject={wizardCompat.subject}
+        compatibilityView={wizardCompat.view}
       />
     );
   };
@@ -973,6 +1051,20 @@ const WizardView = () => {
   const currentMeta = currentIdx >= 0 ? wizardFlow[currentIdx] : null;
   const nextMeta = currentIdx >= 0 && currentIdx < wizardFlow.length - 1 ? wizardFlow[currentIdx + 1] : null;
   const isFirstStep = currentIdx <= 0;
+  const compatView = wizardCompat.view;
+  const blockerStepId = compatView?.blockerTarget?.stepId;
+  const isActionableBlocker = Boolean(
+    compatView &&
+    (compatView.state === STATES.UNSUPPORTED || compatView.state === STATES.BLOCKED) &&
+    compatView.blockerTarget &&
+    compatView.stepGuidance?.isIncomplete !== true
+  );
+  const showCrossStepBanner = Boolean(
+    isActionableBlocker &&
+    currentStep !== 10 &&
+    currentStep !== 'review' &&
+    !(blockerStepId === currentStep && INLINE_COMPAT_STEPS.has(currentStep))
+  );
 
   return (
     <div className="spellbook-wizard-layout spell-wizard-railed">
@@ -982,20 +1074,25 @@ const WizardView = () => {
           <ol>
             {wizardFlow.map((step, index) => {
               const status = getStepStatus(step.id);
+              const hasBlocker = isActionableBlocker && blockerStepId === step.id;
               return (
                 <li key={step.id}>
                   <button
                     type="button"
-                    className={`spell-step-rail-item ${status}`}
+                    className={`spell-step-rail-item ${status}${hasBlocker ? ' has-blocker' : ''}`}
                     aria-label={`${index + 1} ${step.name}`}
                     aria-current={status === 'active' ? 'step' : undefined}
+                    data-has-blocker={hasBlocker ? 'true' : undefined}
                     onClick={() => handleJumpToStep(step.id)}
-                    title={step.description || step.name}
+                    title={hasBlocker ? `${step.name}: ${compatView.blockerTarget.settingLabel}` : (step.description || step.name)}
                   >
                     <span className="spell-step-number">
                       {status === 'completed' ? <i className="fas fa-check" aria-hidden="true" /> : index + 1}
                     </span>
                     <span className="spell-step-rail-name">{step.name}</span>
+                    {hasBlocker && (
+                      <span className="spell-step-rail-blocker" title={compatView.blockerTarget.settingLabel} aria-hidden="true">!</span>
+                    )}
                     {step.required === false && <span className="spell-step-rail-tag">optional</span>}
                   </button>
                 </li>
@@ -1014,6 +1111,14 @@ const WizardView = () => {
             <span className="spell-wizard-stage-title">{currentMeta.name}</span>
             {currentMeta.required === false && <span className="spell-step-rail-tag">optional</span>}
           </header>
+        )}
+
+        {showCrossStepBanner && (
+          <StepCompatibilityNotice
+            view={compatView}
+            placement="banner"
+            onJumpToBlocker={handleJumpToBlocker}
+          />
         )}
 
         <div className="wizard-main-content">
@@ -1325,7 +1430,7 @@ const LoadSpellModal = ({ onClose, onLoadSpell, spells = [] }) => {
             {spells.map((spell) => (
               <div key={spell.id} className="spell-list-item">
                 <div className="spell-list-info">
-                  <div className="spell-list-name">{spell.name || 'Unnamed Spell'}</div>
+                  <div className="spell-list-name">{getSpellDisplayName(spell) || 'Unnamed Spell'}</div>
                   <div className="spell-list-meta">
                     Level {spell.level} {spell.spellType}
                   </div>

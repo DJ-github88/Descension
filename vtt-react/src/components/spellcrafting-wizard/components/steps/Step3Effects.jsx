@@ -157,6 +157,7 @@ const Step3Effects = memo(({ onNext, onPrevious, stepNumber, totalSteps, isActiv
    case 'buff':
     dispatch(actionCreators.updateBuffConfig({
      buffType: 'statEnhancement',
+     label: '',
      duration: 3, // Legacy field for backward compatibility
      durationValue: 3,
      durationType: 'rounds',
@@ -170,6 +171,7 @@ const Step3Effects = memo(({ onNext, onPrevious, stepNumber, totalSteps, isActiv
    case 'debuff':
     dispatch(actionCreators.updateDebuffConfig({
      debuffType: 'statReduction',
+     label: '',
      duration: 3, // Legacy field
      durationValue: 3,
      durationType: 'rounds',
@@ -186,6 +188,7 @@ const Step3Effects = memo(({ onNext, onPrevious, stepNumber, totalSteps, isActiv
      isProgressive: false,
      progressiveStages: [],
      // Saving throw configuration
+     hasSavingThrow: false,
      difficultyClass: 15,
      savingThrow: 'constitution',
      saveOutcome: 'negates',

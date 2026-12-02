@@ -95,13 +95,14 @@ test('P12B-r1: a changed piece is a GM ruling (never re-read or re-rolled); the 
   expect(JSON.parse(confirmed.extra.adjudication.chosenResult).revalidation).toEqual({ fromRevision: 4, toRevision: 6, reason: 'Already swinging' });
   expect(() => planBlockCommand({ offer, entry: entryOf(offer, 3), sourceToken, targetToken: targetToken(), declaration, names: { source: 'G', target: 'I' }, revalidation: { reason: 'x' } })).toThrow(/no revalidation/);
 });
-test('GM-adjudicated branches: critical vs armor has no block; critical shield and non-physical need explicit rulings', () => {
+test('critical bypasses armor; eligible shield applies usual DR and wear on criticals; non-physical requires ruling', () => {
   const crit = offerOf(attack({ outcome: 'critical' }));
   expect(() => planBlockCommand({ offer: crit, entry: entryOf(crit, 3), sourceToken, targetToken: targetToken(), declaration, names: { source: 'G', target: 'I' } })).toThrow(/around armor/);
   const shieldFirst = { ...declaration, pieces: [declaration.pieces[1], declaration.pieces[0]] };
   const entry = entryOf(crit, 1, { revision: 3, slot: 'offHand', itemId: 'buckler', die: 'd8' });
-  expect(() => planBlockCommand({ offer: crit, entry, sourceToken, targetToken: targetToken(), declaration: shieldFirst, names: { source: 'G', target: 'I' } })).toThrow(/ruling/);
-  expect(planBlockCommand({ offer: crit, entry, sourceToken, targetToken: targetToken(), declaration: shieldFirst, names: { source: 'G', target: 'I' }, manual: [{ category: 'critical-shield', note: '' }] }).preview.afterDie).toBe('d6');
+  expect(planBlockCommand({ offer: crit, entry, sourceToken, targetToken: targetToken(), declaration: shieldFirst, names: { source: 'G', target: 'I' } }).preview).toMatchObject({ reduction: 1, afterBlock: 6, afterDie: 'd6', broken: false });
+  expect(planBlockCommand({ offer: crit, entry: entryOf(crit, 2, { revision: 3, slot: 'offHand', itemId: 'buckler', die: 'd8' }), sourceToken, targetToken: targetToken(), declaration: shieldFirst, names: { source: 'G', target: 'I' } }).preview).toMatchObject({ reduction: 2, afterBlock: 5, afterDie: 'd8', broken: false });
+  expect(requiredManual(attack({ outcome: 'critical' }))).toEqual([]);
   expect(requiredManual(attack({ damageType: 'ember' }))).toEqual(['non-physical']);
   expect(() => buildAttack({ source: foeRef, target: pcRef, sourceRevision: 1, ability: { name: 'x' }, roll: { dice: '1d6', faces: '3' }, outcome: 'miss', damageType: 'slicing', proposedDamage: 3, apCost: 0 })).toThrow();
 });

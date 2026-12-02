@@ -16,6 +16,8 @@
     "test:passive:verify-runner": "node tests/helpers/checkPassiveRunner.cjs",
     "test:placed": "mocha tests/placedEffectFoundation.production.test.js --timeout 15000 --exit",
     "test:placed:isolated": "node tests/helpers/runPlacedIsolated.cjs",
+    "test:chain:isolated": "node tests/helpers/runChainIsolated.cjs",
+    "test:chain:unsigned-boundary": "node tests/helpers/runChainIsolated.cjs --unsigned-boundary",
     "test:composition": "node tests/helpers/runCompositionGate.cjs",
     "test:composition:verify-gate": "node tests/helpers/checkCompositionGate.cjs",
     "test:socket": "mocha tests/socketHandlers.test.js --timeout 10000",

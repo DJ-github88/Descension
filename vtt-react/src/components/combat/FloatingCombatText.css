@@ -48,3 +48,107 @@
   0%, 80% { opacity: 1; }
   100% { opacity: 0; }
 }
+
+.token-spell-cue-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.token-spell-cue {
+  position: absolute;
+  inset: -14%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  animation: token-spell-cue-fade var(--spell-cue-duration, 750ms) ease-out forwards;
+}
+
+.token-spell-cue__ring {
+  position: absolute;
+  inset: 8%;
+  border-radius: 50%;
+  border: 3px solid var(--spell-cue-accent, #5B3A8C);
+  box-shadow: 0 0 14px var(--spell-cue-accent, #5B3A8C), inset 0 0 10px var(--spell-cue-accent, #5B3A8C);
+  opacity: 0;
+  animation: token-spell-cue-ring var(--spell-cue-duration, 750ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.token-spell-cue__core {
+  position: absolute;
+  width: 72%;
+  height: 72%;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.55) 0%, var(--spell-cue-accent, #5B3A8C) 48%, transparent 74%);
+  mix-blend-mode: screen;
+  opacity: 0.75;
+}
+
+.token-spell-cue__sprite {
+  position: relative;
+  width: 68%;
+  height: 68%;
+  object-fit: contain;
+  filter: drop-shadow(0 0 8px var(--spell-cue-accent, #5B3A8C));
+  animation: token-spell-cue-sprite var(--spell-cue-duration, 750ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes token-spell-cue-fade {
+  0% { opacity: 0; }
+  14% { opacity: 1; }
+  75% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
+@keyframes token-spell-cue-ring {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.45);
+  }
+  70% {
+    opacity: 0.8;
+    transform: scale(1.22);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes token-spell-cue-sprite {
+  0% {
+    opacity: 0;
+    transform: scale(0.4) rotate(-8deg);
+  }
+  22% {
+    opacity: 1;
+    transform: scale(1.12) rotate(0deg);
+  }
+  75% {
+    opacity: 0.95;
+    transform: scale(1.0) rotate(3deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.88) rotate(6deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .token-spell-cue {
+    animation: token-spell-cue-fade var(--spell-cue-duration, 750ms) ease-out forwards;
+  }
+
+  .token-spell-cue__ring,
+  .token-spell-cue__sprite {
+    animation: none;
+    opacity: 0.85;
+    transform: none;
+  }
+}

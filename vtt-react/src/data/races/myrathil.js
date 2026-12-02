@@ -218,6 +218,7 @@ The Tide-Sing occurs at spawning gales. When a storm approaches that carries the
         id: 'shoreling_myrathil',
         name: 'Corali',
         crest: '/assets/images/crests/myrathil_shoreling_crest.png',
+        portrait: '/assets/images/races/myrathil_shoreling_portrait_bust.jpg',
         illustration: '/assets/images/races/myrathil_shoreling_city_salthinge.jpg',
         illustrationCaption: '“Carved directly into the limestone cliffs of Salt-Hinge, our harbor stands firm against the highest storm surge of the solstice.” — Wave-Master Saelith',
         illustrations: [
@@ -485,6 +486,7 @@ The Tide-Sing occurs at spawning gales. When a storm approaches that carries the
         id: 'deepling_myrathil',
         name: 'Nereid',
         crest: '/assets/images/crests/myrathil_deepling_crest.png',
+        portrait: '/assets/images/races/myrathil_deepling_figure_sola.jpg',
         illustration: '/assets/images/races/myrathil_deepling_city_trench.jpg',
         illustrationCaption: '“In the crushing silence of the abyss, the trench spires sing with the pressure of a thousand fathoms.” — Deep-Council Chronicler',
         illustrations: [
@@ -777,6 +779,7 @@ The Tide-Sing occurs at spawning gales. When a storm approaches that carries the
         id: 'riverling_myrathil',
         name: 'Ondine',
         crest: '/assets/images/crests/myrathil_riverling_crest.png',
+        portrait: '/assets/images/races/myrathil_riverling_figure_kaelen.jpg',
         illustration: '/assets/images/races/myrathil_riverling_city_cataract_reach.jpg',
         illustrationCaption: '“Suspended above the roaring gorge of Cataract Reach, the cypress timbers bend with the current but never break.” — River-Warden Venn',
         illustrations: [

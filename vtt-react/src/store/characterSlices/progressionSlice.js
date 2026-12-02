@@ -1,4 +1,5 @@
 import { calculateEquipmentBonuses, calculateDerivedStats } from '../../utils/characterUtils';
+import { resolveAmbientTraitContext } from '../../utils/racialDerivedStats';
 import { getEffectiveAttributes } from '../../utils/attributeProfile';
 import { getLevelUpResourceBonuses } from '../../utils/characterResourceSnapshot';
 import { getEncumbranceState } from '../characterHelpers';
@@ -297,7 +298,7 @@ export const createProgressionSlice = (set, get) => ({
         });
 
         const encumbranceState = getEncumbranceState();
-        const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, undefined, state.ancestry);
+        const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, undefined, state.ancestry, resolveAmbientTraitContext(state));
 
         // Calculate total level-up bonuses from history
         let totalHealthBonus = 0;
@@ -1069,7 +1070,7 @@ export const createProgressionSlice = (set, get) => ({
             });
 
             const encumbranceState = getEncumbranceState();
-            const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, newExhaustionLevel, state.health, state.race, state.subrace, undefined, state.ancestry);
+            const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, newExhaustionLevel, state.health, state.race, state.subrace, undefined, state.ancestry, resolveAmbientTraitContext(state));
 
             // Update health and mana max values based on new derived stats
             const levelUpBonuses = getLevelUpResourceBonuses(state.levelUpHistory);

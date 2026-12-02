@@ -7,8 +7,10 @@ import {
   usePlacedEffectStore,
   refreshPlacedEffects,
   registerPlacedEffectHandlers,
+  resetPlacedEffects,
   startMapPlacement,
   cancelMapPlacement,
+  disarmPlacedEffect,
   removePlacedEffect,
   primaryPcOwners
 } from '../../services/placedEffectService';
@@ -47,6 +49,7 @@ export default function PlacedEffectPanel() {
   const [abilityKey, setAbilityKey] = useState('0');
   const [family, setFamily] = useState('trap');
   const [radiusFeet, setRadiusFeet] = useState(10);
+  const [armOnPlacement, setArmOnPlacement] = useState(true);
   const [localMessage, setLocalMessage] = useState('');
   const [busyId, setBusyId] = useState(null);
 
@@ -60,10 +63,29 @@ export default function PlacedEffectPanel() {
     return authoredEntries.filter(entry => entry && !entry.revoked && !entry.creatureOnly);
   }, [authoredEntries, authoredRoomId, roomId]);
 
+  const activeProjection = projection && (!projection.roomId || projection.roomId === roomId)
+    ? projection
+    : null;
+
   const placements = useMemo(
-    () => (Array.isArray(projection?.placements) ? projection.placements : []),
-    [projection]
+    () => (Array.isArray(activeProjection?.placements) ? activeProjection.placements : []),
+    [activeProjection]
   );
+
+  useEffect(() => {
+    const state = usePlacedEffectStore.getState();
+    const staleRoomId = state.roomId || state.projection?.roomId;
+    if (!roomId || (staleRoomId && staleRoomId !== roomId)) {
+      resetPlacedEffects();
+    }
+  }, [roomId]);
+
+  useEffect(() => {
+    if (!placementDraft) return;
+    if (!isGM || !roomId || (placementDraft.roomId && placementDraft.roomId !== roomId) || placementDraft.mapId !== currentMapId) {
+      cancelMapPlacement();
+    }
+  }, [placementDraft, isGM, roomId, currentMapId]);
 
   useEffect(() => {
     if (!socket || !roomId) return undefined;
@@ -93,11 +115,18 @@ export default function PlacedEffectPanel() {
   }, [lockedRadius]);
 
   if (!roomId) return null;
-  if (!projection && !loading && !error) return null;
+  if (!activeProjection && !loading && !error) return null;
   if (!isGM && placements.length === 0 && !error) return null;
+
+  const activeDraft = placementDraft &&
+    (!placementDraft.roomId || placementDraft.roomId === roomId) &&
+    placementDraft.mapId === currentMapId
+    ? placementDraft
+    : null;
 
   const chosenOwner = owners[Number(ownerKey)] || null;
   const canStartPlace = Boolean(isGM && chosenOwner && chosenAbility && currentMapId);
+  const effectiveArmed = Boolean(activeProjection?.armingApproved === true && armOnPlacement);
 
   const handleStartPick = () => {
     if (!canStartPlace) return;
@@ -108,9 +137,25 @@ export default function PlacedEffectPanel() {
       definitionRef: chosenAbility.definitionRef,
       abilityName: chosenAbility.canonicalDefinition?.name || 'Ability',
       family,
+      armed: effectiveArmed,
       radiusFeet: lockedRadius ?? radiusFeet,
       mapId: currentMapId
     });
+  };
+
+  const handleDisarm = async placementId => {
+    setBusyId(placementId);
+    setLocalMessage('');
+    try {
+      const res = await disarmPlacedEffect(placementId);
+      if (res?.success === false) {
+        setLocalMessage(res.error || res.code || 'Could not disarm placement.');
+      } else {
+        setLocalMessage('Trap disarmed (no refund).');
+      }
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleRemove = async placementId => {
@@ -133,7 +178,7 @@ export default function PlacedEffectPanel() {
       <div className="sc-panel-header">
         <span>Placed effects</span>
         <span className="sc-subtle">
-          {projection?.armingApproved ? 'Armed rules active' : 'Unarmed GM custody'}
+          {activeProjection?.armingApproved ? 'Armed rules active' : 'Unarmed GM custody'}
         </span>
         <button
           type="button"
@@ -147,7 +192,7 @@ export default function PlacedEffectPanel() {
         </button>
       </div>
 
-      {isGM && projection?.armingApproved === false && (
+      {isGM && activeProjection?.armingApproved === false && (
         <div className="sc-note" role="note">
           Placements stay unarmed map markers until creator rulings (PE1–PE4) are approved.
         </div>
@@ -217,15 +262,27 @@ export default function PlacedEffectPanel() {
             </select>
           </label>
 
+          {activeProjection?.armingApproved === true && (
+            <label className="sc-row" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input
+                type="checkbox"
+                aria-label="Arm placed effect on placement"
+                checked={armOnPlacement}
+                onChange={e => setArmOnPlacement(e.target.checked)}
+              />
+              <span>Arm on placement (pays cost once; no refund on disarm/remove)</span>
+            </label>
+          )}
+
           <div className="sc-row" style={{ display: 'flex', gap: 6 }}>
             <button
               type="button"
-              disabled={!canStartPlace || Boolean(placementDraft)}
+              disabled={!canStartPlace || Boolean(activeDraft)}
               onClick={handleStartPick}
             >
               Place on map
             </button>
-            {placementDraft && (
+            {activeDraft && (
               <button type="button" onClick={cancelMapPlacement}>
                 Cancel map pick
               </button>
@@ -249,14 +306,26 @@ export default function PlacedEffectPanel() {
                 {`${item.displayStatus || item.state} · map ${item.location?.mapId || 'default'}`}
               </div>
               {isGM && (
-                <button
-                  type="button"
-                  data-testid={`placed-remove-hud-${item.placementId}`}
-                  disabled={busyId === item.placementId}
-                  onClick={() => handleRemove(item.placementId)}
-                >
-                  Remove
-                </button>
+                <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                  {item.state === 'armed' && (
+                    <button
+                      type="button"
+                      data-testid={`placed-disarm-hud-${item.placementId}`}
+                      disabled={busyId === item.placementId}
+                      onClick={() => handleDisarm(item.placementId)}
+                    >
+                      Disarm
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`placed-remove-hud-${item.placementId}`}
+                    disabled={busyId === item.placementId}
+                    onClick={() => handleRemove(item.placementId)}
+                  >
+                    Remove
+                  </button>
+                </div>
               )}
             </li>
           ))}

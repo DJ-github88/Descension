@@ -346,7 +346,7 @@ function createFixtureLoaders(root) {
       base.targetingConfig = {
         targetingType: 'area',
         aoeShape: 'cone',
-        aoeType: 'cone',
+        aoeType: 'sphere',
         aoeParameters: { angle: 60, range: 30 },
         rangeType: 'ranged',
         rangeDistance: 30,

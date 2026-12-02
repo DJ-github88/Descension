@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { v4 as generateUniqueId } from 'uuid';
-import { useCreatureWizard, useCreatureWizardDispatch, wizardActionCreators, retainedCreatureDraft } from './context/CreatureWizardContext';
+import {
+  useCreatureWizard,
+  useCreatureWizardDispatch,
+  wizardActionCreators,
+  retainedCreatureDraft,
+  clampCreatureResourceStats
+} from './context/CreatureWizardContext';
 import { useCreatureLibrary, useCreatureLibraryDispatch, libraryActionCreators } from './context/CreatureLibraryContext';
 import useCreatureStore from '../../store/creatureStore';
 import Step1BasicInfo from './components/steps/Step1BasicInfo';
@@ -14,13 +20,31 @@ import { clone } from '../../services/itemAuthoredAbility';
 
 import { normalizeDangerLevel, CREATURE_PRESETS } from '../books/BookTtrpgBlocks';
 
+const parseNonNegativeStat = (val, fallback) => {
+  if (val === undefined || val === null || val === '') return fallback;
+  const num = Number(val);
+  return Number.isFinite(num) ? Math.max(0, num) : fallback;
+};
+
 export const normalizeCreatureForWizard = (raw = {}) => {
   if (!raw) return null;
 
   const stats = raw.stats || {};
-  const hp = typeof raw.hp === 'object' ? (raw.hp.max || raw.hp.current || 100) : (stats.maxHp || raw.hp || 100);
-  const mana = typeof raw.mana === 'object' ? (raw.mana.max || raw.mana.current || 50) : (stats.maxMana || raw.mana || 50);
-  const ap = typeof raw.ap === 'number' ? raw.ap : (stats.maxActionPoints || raw.maxActionPoints || 3);
+  const rawMaxHp = typeof raw.hp === 'object' && raw.hp !== null ? (raw.hp.max ?? raw.hp.current) : (stats.maxHp ?? raw.hp);
+  const rawCurrentHp = typeof raw.hp === 'object' && raw.hp !== null ? raw.hp.current : (stats.currentHp ?? raw.currentHp);
+  const hp = parseNonNegativeStat(rawMaxHp, 100);
+  const currentHp = Math.min(parseNonNegativeStat(rawCurrentHp, hp), hp);
+
+  const rawMaxMana = typeof raw.mana === 'object' && raw.mana !== null ? (raw.mana.max ?? raw.mana.current) : (stats.maxMana ?? raw.mana);
+  const rawCurrentMana = typeof raw.mana === 'object' && raw.mana !== null ? raw.mana.current : (stats.currentMana ?? raw.currentMana);
+  const mana = parseNonNegativeStat(rawMaxMana, 50);
+  const currentMana = Math.min(parseNonNegativeStat(rawCurrentMana, mana), mana);
+
+  const rawMaxAp = typeof raw.ap === 'number' ? raw.ap : (stats.maxActionPoints ?? raw.maxActionPoints);
+  const rawCurrentAp = stats.currentActionPoints ?? raw.currentActionPoints;
+  const ap = parseNonNegativeStat(rawMaxAp, 3);
+  const currentAp = Math.min(parseNonNegativeStat(rawCurrentAp, ap), ap);
+
   const rawSpeed = raw.speed || stats.speed || 30;
   const speedNum = typeof rawSpeed === 'string' ? (parseInt(rawSpeed, 10) || 30) : (Number(rawSpeed) || 30);
 
@@ -83,7 +107,7 @@ export const normalizeCreatureForWizard = (raw = {}) => {
   const tokenIcon = raw.tokenIcon || raw.icon || raw.illustration || raw.image || 'inv_misc_questionmark';
   const customImg = raw.customTokenImage || (raw.illustration || (raw.image && raw.image.startsWith('http') ? raw.image : null));
 
-  return {
+  const normalized = {
     ...clone(raw),
     id: raw.id || generateUniqueId(),
     name: raw.name || raw.title || 'Unnamed Creature',
@@ -109,7 +133,7 @@ export const normalizeCreatureForWizard = (raw = {}) => {
     folkloreInspiration: raw.folkloreInspiration || null,
     illustration: raw.illustration || (raw.image && raw.image.startsWith('http') ? raw.image : null),
     illustrationCaption: raw.illustrationCaption || '',
-    stats: {
+    stats: clampCreatureResourceStats({
       ...clone(stats),
       strength: Number(stats.strength ?? raw.strength ?? 10) || 10,
       agility: Number(stats.agility ?? raw.agility ?? 10) || 10,
@@ -117,16 +141,16 @@ export const normalizeCreatureForWizard = (raw = {}) => {
       intelligence: Number(stats.intelligence ?? raw.intelligence ?? 10) || 10,
       spirit: Number(stats.spirit ?? raw.spirit ?? 10) || 10,
       charisma: Number(stats.charisma ?? raw.charisma ?? 10) || 10,
-      maxHp: Number(hp) || 100,
-      currentHp: Number(hp) || 100,
-      maxMana: Number(mana) || 50,
-      currentMana: Number(mana) || 50,
-      maxActionPoints: Number(ap) || 3,
-      currentActionPoints: Number(ap) || 3,
+      maxHp: hp,
+      currentHp,
+      maxMana: mana,
+      currentMana,
+      maxActionPoints: ap,
+      currentActionPoints: currentAp,
       armor: Number(stats.armor ?? raw.armorClass ?? raw.armor ?? 15) || 15,
       initiative: Number(stats.initiative ?? 2) || 2,
       speed: Number(speedNum) || 30
-    },
+    }),
     resistances: raw.resistances || {},
     vulnerabilities: raw.vulnerabilities || {},
     abilities,
@@ -165,6 +189,10 @@ export const normalizeCreatureForWizard = (raw = {}) => {
       items: []
     }
   };
+  if (normalized.authoredAbility == null) {
+    delete normalized.authoredAbility;
+  }
+  return normalized;
 };
 
 const CreatureWizardApp = ({
@@ -271,6 +299,11 @@ const CreatureWizardApp = ({
       // Prepare creature data. Invariant: `authoredAbility` is an own key of wizardState only when an association is
       // set, or as an explicit undefined after the GM confirmed its removal (creatureStore/userCreaturesService treat
       // that as "remove"). Never add the key with an undefined value anywhere else.
+      const clampedStats = clampCreatureResourceStats(wizardState.stats);
+      const savedAbilities = Array.isArray(wizardState.abilities)
+        ? clone(wizardState.abilities)
+        : wizardState.abilities;
+      const hasAuthoredKey = Object.prototype.hasOwnProperty.call(wizardState, 'authoredAbility');
       const creatureData = {
         ...Object.fromEntries(Object.entries(wizardState).filter(([key]) => !['currentStep', 'totalSteps', 'isValid', 'validationErrors', 'editMode', 'originalCreatureId', 'abilityEdit', '_authoringKey'].includes(key))),
         name: wizardState.name,
@@ -282,10 +315,10 @@ const CreatureWizardApp = ({
         tokenBorder: wizardState.tokenBorder,
         customTokenImage: wizardState.customTokenImage || null,
         imageTransformations: wizardState.imageTransformations || null,
-        stats: wizardState.stats,
+        stats: clampedStats,
         resistances: wizardState.resistances,
         vulnerabilities: wizardState.vulnerabilities,
-        abilities: wizardState.abilities,
+        abilities: savedAbilities,
         tactics: wizardState.tactics,
         lootTable: wizardState.lootTable,
         isShopkeeper: wizardState.isShopkeeper || false,
@@ -307,6 +340,11 @@ const CreatureWizardApp = ({
         illustration: wizardState.illustration || null,
         illustrationCaption: wizardState.illustrationCaption || ''
       };
+      if (creatureData.authoredAbility && typeof creatureData.authoredAbility === 'object') {
+        creatureData.authoredAbility = clone(creatureData.authoredAbility);
+      } else if (creatureData.authoredAbility === null || !hasAuthoredKey) {
+        delete creatureData.authoredAbility;
+      }
 
       let finalSavedCreature = null;
 
@@ -363,6 +401,12 @@ const CreatureWizardApp = ({
           dateCreated: new Date().toISOString(),
           lastModified: new Date().toISOString()
         };
+        if (finalSavedCreature.authoredAbility === undefined) {
+          delete finalSavedCreature.authoredAbility;
+        }
+        if (finalSavedCreature.authoredAbility === undefined) {
+          delete finalSavedCreature.authoredAbility;
+        }
 
         // 1. Add to library context
         libraryDispatch(libraryActionCreators.addCreature(finalSavedCreature));

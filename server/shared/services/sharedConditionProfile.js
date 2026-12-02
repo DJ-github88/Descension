@@ -47,7 +47,7 @@ function validManagedRecord(record, target) {
       occurrences: record.clockOccurrences, label: record.name, effectDefinition: record.effectDefinition,
       rangeFeet: record.channelRangeFeet, interruptible: record.channelInterruptible, movementAllowed: record.channelMovementAllowed,
       breakEffect: record.channelBreakEffect, concentrationDC: record.concentrationDC, dcType: record.dcType,
-      tick: Object.assign({ kind: record.overTimeType, formula: record.overTimeFormula }, record.overTimeType === 'damage' ? { damageType: record.overTimeElement } : {}) })); } catch (_) { return false; }
+      tick: Object.assign({ kind: record.overTimeType, formula: record.overTimeFormula }, record.overTimeType === 'damage' ? { damageType: record.overTimeElement } : {}, Array.isArray(record.channelTickFormulas) ? { formulas: record.channelTickFormulas } : {}) })); } catch (_) { return false; }
   }
   if (record?.effectOrigin === PERIODIC.origin) {
     try { return canonical(record) === canonical(makePeriodicRecord(target, record.recordId, {
@@ -388,6 +388,12 @@ function validTickFormula(formula) {
 }
 function validTick(tick) {
   if (!tick || typeof tick !== 'object' || Array.isArray(tick) || !validTickFormula(tick.formula)) return false;
+  if (tick.formulas !== undefined) {
+    if (!Array.isArray(tick.formulas) || tick.formulas.length < 1 || tick.formulas.length > MAX_OCCURRENCES) return false;
+    if (tick.formulas[0] !== tick.formula || tick.formulas.some(function (f) { return !validTickFormula(f); })) return false;
+    if (tick.kind === 'healing') return Object.keys(tick).sort().join() === 'formula,formulas,kind';
+    return tick.kind === 'damage' && Object.keys(tick).sort().join() === 'damageType,formula,formulas,kind' && PERIODIC.damageTypes.includes(tick.damageType);
+  }
   if (tick.kind === 'healing') return Object.keys(tick).sort().join() === 'formula,kind';
   return tick.kind === 'damage' && Object.keys(tick).sort().join() === 'damageType,formula,kind' && PERIODIC.damageTypes.includes(tick.damageType);
 }
@@ -400,11 +406,15 @@ function tickScheduleText(timing, occurrences) {
   if (n === 1) return `one tick at the ${boundary} of the ${anchor}'s next turn${boundary === 'end' ? ' (a turn already in progress is not counted)' : ''}`;
   return `${n} ticks, one at the ${boundary} of each of the ${anchor}'s next ${n} turns (its next turn counts as the 1st${boundary === 'end' ? '; a turn already in progress is not counted' : ''})`;
 }
-const tickText = tick => `${tick.kind === 'damage' ? `${tick.damageType} damage` : 'healing'} ${tick.formula}`;
+const tickText = tick => {
+  const prefix = tick.kind === 'damage' ? `${tick.damageType} damage` : 'healing';
+  if (Array.isArray(tick.formulas) && tick.formulas.length > 1) return `${prefix} ${tick.formulas.join(' -> ')}`;
+  return `${prefix} ${tick.formula}`;
+};
 function makePeriodicRecord(target, id, { sourceOccurrence, timing, sourceActor, authoredDuration, occurrences, tick, label, effectDefinition } = {}) {
   if (!validRef(target) || target.kind !== 'creature' || !uuid(id) || typeof sourceOccurrence !== 'string' || !sourceOccurrence.startsWith(EFFECT_PREFIX) || sourceOccurrence.length > 160 ||
       !validRef(sourceActor) || sourceActor.roomId !== target.roomId || typeof effectDefinition !== 'string' || !EFFECT_DEFINITION.test(effectDefinition) ||
-      !TARGET_STRUCTURED_TIMINGS.includes(timing) || !validTick(tick) ||
+      !TARGET_STRUCTURED_TIMINGS.includes(timing) || !validTick(tick) || (tick && tick.formulas !== undefined) ||
       typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > 60) throw Error('Exact creature target and source, UUID, authored occurrence and definition, structured tick boundary, label and NdM tick required.');
   checkAuthoredOccurrence(sourceOccurrence, timing, authoredDuration, occurrences);
   const damage = tick.kind === 'damage';
@@ -450,6 +460,7 @@ function makeChanneledRecord(target, id, { sourceOccurrence, timing, sourceActor
   if (!validRef(target) || target.kind !== 'creature' || !uuid(id) || typeof sourceOccurrence !== 'string' || !sourceOccurrence.startsWith(EFFECT_PREFIX) || sourceOccurrence.length > 160 ||
       !validRef(sourceActor) || sourceActor.roomId !== target.roomId || typeof effectDefinition !== 'string' || !EFFECT_DEFINITION.test(effectDefinition) ||
       !CASTER_TIMINGS.includes(timing) || !validTick(tick) ||
+      (tick.formulas !== undefined && tick.formulas.length !== tickCount(timing, occurrences)) ||
       typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > 60 ||
       !Number.isSafeInteger(rangeFeet) || rangeFeet < 1 || rangeFeet > CHANNELED.maxRangeFeet ||
       interruptible !== true || movementAllowed !== false || breakEffect !== 'none' || !dcValid) {
@@ -464,7 +475,8 @@ function makeChanneledRecord(target, id, { sourceOccurrence, timing, sourceActor
     effectSummary: `${authoredDuration} — ${tickScheduleText(timing, occurrences)}; stays active up to ${rangeFeet} ft while the caster is not Stunned and conscious; each tick is recorded at the authenticated caster-turn boundary and changes HP only when the GM resolves it. The channel ends with its last tick, out of range, or interruption.`,
     icon: damage ? CHANNELED.damageIcon : CHANNELED.healingIcon, color: damage ? CHANNELED.damageColor : CHANNELED.healingColor,
     effects: {}, isMagical: false, stackable: false, hasOverTimeEffect: false, overTimeType: tick.kind, overTimeFormula: tick.formula
-  }, damage ? { overTimeElement: tick.damageType } : {}, {
+  }, damage ? { overTimeElement: tick.damageType } : {},
+  tick.formulas !== undefined ? { channelTickFormulas: tick.formulas.slice() } : {}, {
     sharedTiming: 'manual', durationType: 'manual', clockBoundary: timing, authoredDuration,
     sourceActor: JSON.parse(JSON.stringify(sourceActor)), effectDefinition,
     channelRangeFeet: rangeFeet, channelInterruptible: true, channelMovementAllowed: false, channelBreakEffect: 'none'
@@ -473,13 +485,24 @@ function makeChanneledRecord(target, id, { sourceOccurrence, timing, sourceActor
 function isChanneledTick(record) { return record?.effectOrigin === CHANNELED.origin && validManagedRecord(record, record.target); }
 function channeledOf(record) {
   if (!isChanneledTick(record)) return null;
-  return { kind: record.overTimeType, formula: record.overTimeFormula, damageType: record.overTimeType === 'damage' ? record.overTimeElement : null, label: record.name,
+  return { kind: record.overTimeType, formula: record.overTimeFormula,
+    formulas: Array.isArray(record.channelTickFormulas) ? record.channelTickFormulas.slice() : null,
+    damageType: record.overTimeType === 'damage' ? record.overTimeElement : null, label: record.name,
     ticks: tickCount(record.clockBoundary, record.clockOccurrences), boundary: tickBoundary(record.clockBoundary), anchor: 'caster',
     rangeFeet: record.channelRangeFeet, interruptible: record.channelInterruptible, movementAllowed: record.channelMovementAllowed, breakEffect: record.channelBreakEffect,
     concentrationDC: record.concentrationDC !== undefined ? record.concentrationDC : null, dcType: record.dcType !== undefined ? record.dcType : null };
 }
 const isTickingEffect = record => isPeriodicTick(record) || isChanneledTick(record);
 const tickOf = record => isChanneledTick(record) ? channeledOf(record) : periodicOf(record);
+function tickFormulaAt(record, occurrence) {
+  if (!isTickingEffect(record) || !Number.isSafeInteger(occurrence) || occurrence < 1 || occurrence > tickCount(record.clockBoundary, record.clockOccurrences)) {
+    return null;
+  }
+  if (isChanneledTick(record) && Array.isArray(record.channelTickFormulas)) {
+    return occurrence <= record.channelTickFormulas.length ? record.channelTickFormulas[occurrence - 1] : null;
+  }
+  return record.overTimeFormula;
+}
 function channeledCombination(conditions, record, casterChannels) {
   if (!isChanneledTick(record)) return refuseCombination('modifier_identity_required', 'This channeled effect is not a validated authored instance. Nothing was applied.');
   const list = Array.isArray(conditions) ? conditions : [];
@@ -509,6 +532,7 @@ exports.isChanneledTick = isChanneledTick;
 exports.channeledOf = channeledOf;
 exports.isTickingEffect = isTickingEffect;
 exports.tickOf = tickOf;
+exports.tickFormulaAt = tickFormulaAt;
 exports.channeledCombination = channeledCombination;
 exports.TARGET_STRUCTURED_TIMINGS = TARGET_STRUCTURED_TIMINGS;
 exports.CASTER_SINGLE_TIMINGS = CASTER_SINGLE_TIMINGS;

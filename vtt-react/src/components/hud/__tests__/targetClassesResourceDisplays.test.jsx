@@ -52,17 +52,22 @@ describe('Target 7 Classes SVG Resource Displays (Calm Tabletop RPG HUD)', () =>
   });
 
   describe('InscriptorResourceDisplay', () => {
-    test('renders resonance slots', () => {
+    test('renders canonical Inscription Slots while preserving legacy runic_resonance read-only', () => {
       render(<InscriptorResourceDisplay resource={{ resonance: 5 }} />);
-      expect(screen.getByRole('img', { name: /Runic Resonance: 5\/10/i })).toBeInTheDocument();
+      expect(screen.getByRole('img', { name: /Inscription Slots: 4\/4 Available.*Legacy Runic Resonance: 5\/10/i })).toBeInTheDocument();
+
+      render(<InscriptorResourceDisplay resource={{ slots: ['gear', 'ground', 'expended', 'available'] }} />);
+      expect(screen.getByRole('img', { name: /Inscription Slots: 1\/4 Available \(1 Gear Enchantment, 1 Ground Mark, 1 Expended\*\)/i })).toBeInTheDocument();
     });
   });
 
   describe('WitchDoctorResourceDisplay', () => {
-    test('renders bog tallow gauge', () => {
-      render(<WitchDoctorResourceDisplay resource={{ tallow: 65 }} />);
-      expect(screen.getByRole('img', { name: /Bog Tallow: 65\/100/i })).toBeInTheDocument();
-      expect(screen.getByText(/POPPET = 20/i)).toBeInTheDocument();
+    test('renders canonical Juju Pool + fair-coin glyph while preserving legacy bog_tallow read-only', () => {
+      const { container } = render(<WitchDoctorResourceDisplay resource={{ type: 'bog_tallow', tallow: 65 }} />);
+      const root = container.querySelector('.witch-doctor-resource-display');
+      expect(root).toHaveAttribute('data-witchdoctor-juju', '0');
+      expect(root).toHaveAttribute('data-witchdoctor-legacy-tallow', '65');
+      expect(screen.getByRole('img', { name: /Witch Doctor Juju Pool: 0 of 4 vessels lit/i })).toBeInTheDocument();
     });
   });
 
@@ -80,10 +85,24 @@ describe('Target 7 Classes SVG Resource Displays (Calm Tabletop RPG HUD)', () =>
   });
 
   describe('TotemistResourceDisplay', () => {
-    test('renders active pylons and conduit attunement', () => {
-      render(<TotemistResourceDisplay resource={{ attunement: 4, activePylons: 2 }} />);
-      expect(screen.getByRole('img', { name: /Conduit Attunement: 4\/10, Pylons: 2\/3/i })).toBeInTheDocument();
-      expect(screen.getByText(/2\/3 Pylons · 4\/10/i)).toBeInTheDocument();
+    test('renders canonical non-geometric Totem Vessels while preserving legacy totemic_attunement read-only', () => {
+      render(<TotemistResourceDisplay resource={{ type: 'totemic_attunement', attunement: 4, activePylons: 2 }} />);
+      expect(screen.getByRole('img', { name: /Totem Vessels: Hearth d4 Dormant, Earth d4 Dormant, Storm d4 Dormant.*Legacy Totemic Attunement: 4\/10 Attunement · 2\/3 Pylons \(read-only\)/i })).toBeInTheDocument();
+
+      const { container } = render(
+        <TotemistResourceDisplay
+          resource={{
+            type: 'totemist-vessels',
+            vessels: [
+              { id: 'hearth', name: 'Hearth', die: 'd6', state: 'awake' },
+              { id: 'earth', name: 'Earth', die: 'd8', state: 'dormant' },
+              { id: 'storm', name: 'Storm', die: 'd12', state: 'awake' }
+            ]
+          }}
+        />
+      );
+      expect(container.querySelector('[data-non-geometric="true"]')).toBeInTheDocument();
+      expect(screen.getByRole('img', { name: /Totem Vessels: Hearth d6 Awake, Earth d8 Dormant, Storm d12 Awake/i })).toBeInTheDocument();
     });
   });
 });

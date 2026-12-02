@@ -1,8 +1,86 @@
 import { getStore } from './storeRegistry';
 import { create } from "zustand";
-import { calculateEffectiveMovementSpeed } from "../utils/conditionUtils";
+import {
+    calculateEffectiveMovementSpeed,
+    resolveCharacterTokenSpeed,
+    resolveCharacterCombatInitiative
+} from "../utils/conditionUtils";
+import { rollInitiativeWithMode } from "../utils/racialDerivedStats";
 import { processTurnBasedCooldowns } from "../components/spellcrafting-wizard/core/mechanics/cooldownSystem";
+import { positionKey } from "../services/sharedEffectTiming";
 import { DEFAULT_AP_RESTORATION_MODE, PC_BASE_ACTION_POINTS, restoredActionPoints, rerollsInitiativeEachTurn } from "../data/firstTableRules";
+
+function isLocalPlayerCharacterToken(token, combatant) {
+    const game = getStore('gameStore')?.getState();
+    const authUid = getStore('authStore')?.getState()?.user?.uid;
+    const charState = getStore('characterStore')?.getState();
+    if (!token) return !!combatant?.isCharacterToken;
+    const tokenChar = token.character;
+    const sameIdentity = (
+        (!tokenChar?.id || !charState?.currentCharacterId || tokenChar.id === charState.currentCharacterId) &&
+        (!tokenChar?.subrace || !charState?.subrace || tokenChar.subrace === charState.subrace) &&
+        (!tokenChar?.name || !charState?.name || tokenChar.name === charState.name)
+    );
+    if (!game?.isInMultiplayer) {
+        if (token.isPlayerToken === false) return false;
+        if (!sameIdentity) return false;
+        return Boolean(
+            token.isPlayerToken ||
+            !token.playerId ||
+            ['local_player', 'current-player', 'local-player'].includes(token.playerId) ||
+            (charState?.currentCharacterId && tokenChar?.id === charState.currentCharacterId)
+        );
+    }
+    if (authUid && token.ownerUserId) {
+        return token.ownerUserId === authUid && sameIdentity;
+    }
+    const myPlayerId = game?.currentPlayer?.id;
+    const mySocketId = game?.multiplayerSocket?.id;
+    return sameIdentity && Boolean(
+        token.playerId === 'current-player' ||
+        (myPlayerId && token.playerId === myPlayerId) ||
+        (mySocketId && token.playerId === mySocketId)
+    );
+}
+
+function resolveCombatMovementTarget(tokenId, combatant, creatures = []) {
+    let creature = creatures.find(c => c.id === combatant.creatureId);
+    let token = getStore('creatureStore')?.getState()?.tokens?.find(t => t.id === tokenId);
+
+    if (!token && combatant.isCharacterToken) {
+        token = getStore('characterTokenStore')?.getState()?.characterTokens?.find(t => t.id === tokenId);
+    }
+
+    if (!creature && combatant.isCharacterToken) {
+        const charState = getStore('characterStore')?.getState() || {};
+        const localDerivedMoveSpeed = token && isLocalPlayerCharacterToken(token, combatant)
+            ? charState.derivedStats?.moveSpeed
+            : undefined;
+        const characterSpeed = token
+            ? resolveCharacterTokenSpeed(token, { localDerivedMoveSpeed })
+            : (Number.isFinite(combatant.baseSpeed) ? combatant.baseSpeed : (charState.derivedStats?.moveSpeed ?? 30));
+        creature = {
+            id: combatant.creatureId,
+            name: token?.character?.name || token?.name || combatant.name || charState.name || 'Character',
+            stats: { speed: characterSpeed }
+        };
+    }
+
+    return { creature, token };
+}
+
+function combatantAgilityScore(combatant) {
+    if (Number.isFinite(combatant?.agility)) return combatant.agility;
+    if (Number.isFinite(combatant?.agilityMod)) return 10 + (combatant.agilityMod * 2);
+    return 10;
+}
+
+function compareCombatantsByInitiative(a, b) {
+    const initA = Number.isFinite(a?.initiative) ? a.initiative : -Infinity;
+    const initB = Number.isFinite(b?.initiative) ? b.initiative : -Infinity;
+    if (initB !== initA) return initB - initA;
+    return combatantAgilityScore(b) - combatantAgilityScore(a);
+}
 
 const useCombatStore = create((set, get) => ({
     // Combat state
@@ -15,8 +93,8 @@ const useCombatStore = create((set, get) => ({
     combatTimeline: [],
 
     // UI state
-    timelinePosition: { x: 300, y: 100 },
-    timelineSize: { width: 450, height: 350 },
+    timelinePosition: { x: 348, y: 74 },
+    timelineSize: { width: 420, height: 210 },
 
     // Combat configuration
     combatConfig: {
@@ -81,17 +159,26 @@ const useCombatStore = create((set, get) => ({
             if (isCharToken) {
                 isCharacterToken = true;
                 const useCharacterStore = getStore('characterStore');
-                const char = (shared && token.character) ? token.character : (token.character || useCharacterStore.getState());
-                const characterSpeed = char.derivedStats?.moveSpeed || 30;
+                const liveChar = useCharacterStore.getState();
+                const isLocalPC = isLocalPlayerCharacterToken(token, { isCharacterToken: true });
+                const char = (shared && token.character) ? token.character : (token.character || liveChar);
+                const characterSpeed = resolveCharacterTokenSpeed(
+                    { ...token, character: char },
+                    { localDerivedMoveSpeed: isLocalPC ? liveChar.derivedStats?.moveSpeed : undefined }
+                );
                 const charStats = char.stats || {};
                 const agility = charStats.agility !== undefined ? charStats.agility : 10;
-                const initiativeMod = charStats.initiativeMod !== undefined ? charStats.initiativeMod : Math.floor((agility - 10) / 2);
+                const { initiativeMod, rollMode: initiativeRollMode } = resolveCharacterCombatInitiative(
+                    { ...token, character: char },
+                    { localCharacter: isLocalPC ? liveChar : null }
+                );
                 creature = {
                     id: token.playerId ? `character_${token.playerId}` : (token.ownerUserId ? `character_${token.ownerUserId}` : (token.id ? `character_${token.id}` : 'character_local')),
                     name: char.name || token.name || 'Character',
                     stats: {
                         agility,
                         initiativeMod,
+                        initiativeRollMode,
                         speed: characterSpeed
                     },
                     tokenIcon: char.tokenSettings?.customIcon || char.lore?.characterImage || token.tokenIcon || 'inv_misc_questionmark',
@@ -102,7 +189,11 @@ const useCombatStore = create((set, get) => ({
             if (!creature) return null;
 
             // Roll initiative or use supplied initiative through existing procedure
-            const initiativeMod = creature.stats.initiativeMod !== undefined ? creature.stats.initiativeMod : Math.floor(((creature.stats.agility || 10) - 10) / 2);
+            const agility = Number.isFinite(creature.stats?.agility)
+                ? creature.stats.agility
+                : (Number.isFinite(token.stats?.agility) ? token.stats.agility : 10);
+            const initiativeMod = creature.stats?.initiativeMod !== undefined ? creature.stats.initiativeMod : Math.floor((agility - 10) / 2);
+            const initiativeRollMode = creature.stats?.initiativeRollMode || 'normal';
             const hasCustomInitiative = Boolean(
                 customInitiatives &&
                 customInitiatives[token.id] !== undefined &&
@@ -110,22 +201,29 @@ const useCombatStore = create((set, get) => ({
                 customInitiatives[token.id] !== '' &&
                 Number.isFinite(Number(customInitiatives[token.id]))
             );
-            let initiative, d20Roll;
+            let initiative, d20Roll, d20Rolls;
             if (hasCustomInitiative) {
                 initiative = Number(customInitiatives[token.id]);
                 d20Roll = initiative - initiativeMod;
             } else {
-                d20Roll = Math.floor(Math.random() * 20) + 1;
-                initiative = d20Roll + initiativeMod;
+                const rolled = rollInitiativeWithMode(initiativeMod, initiativeRollMode);
+                d20Roll = rolled.d20Roll;
+                d20Rolls = rolled.d20Rolls;
+                initiative = rolled.initiative;
             }
 
             // Log initiative roll to chat
             if (addCombatNotification) {
+                const rollDetail = d20Rolls && d20Rolls.length > 1
+                    ? `${d20Roll} (${initiativeRollMode === 'disadvantage' ? 'disadv' : 'adv'} [${d20Rolls.join(', ')}])`
+                    : `${d20Roll}`;
                 addCombatNotification({
                     type: 'initiative_roll',
-                    content: `${creature.name} rolled ${d20Roll} + ${initiativeMod} for initiative (total: ${initiative})`,
+                    content: `${creature.name} rolled ${rollDetail} + ${initiativeMod} for initiative (total: ${initiative})`,
                     creature: creature.name,
                     roll: d20Roll,
+                    rolls: d20Rolls,
+                    rollMode: initiativeRollMode,
                     modifier: initiativeMod,
                     total: initiative,
                     timestamp: new Date().toISOString()
@@ -157,9 +255,13 @@ const useCombatStore = create((set, get) => ({
                 name: creature.name,
                 initiative,
                 d20Roll,
+                ...(d20Rolls ? { d20Rolls } : {}),
+                ...(initiativeRollMode && initiativeRollMode !== 'normal' ? { initiativeRollMode } : {}),
                 ...(hasCustomInitiative ? { customInitiative: true } : {}),
-                agilityMod: Math.floor((creature.stats.agility - 10) / 2),
+                agility,
+                agilityMod: Math.floor((agility - 10) / 2),
                 initiativeMod,
+                ...(isCharacterToken && Number.isFinite(creature.stats?.speed) ? { baseSpeed: creature.stats.speed } : {}),
                 tokenIcon: creature.tokenIcon,
                 tokenBorder: creature.tokenBorder,
                 currentActionPoints: shared ? (isCharacterToken ? (token.character?.actionPoints?.current !== undefined ? token.character.actionPoints.current : currentActionPoints) : (token.state?.currentActionPoints !== undefined ? token.state.currentActionPoints : currentActionPoints)) : currentActionPoints,
@@ -168,8 +270,8 @@ const useCombatStore = create((set, get) => ({
             };
         }).filter(Boolean);
 
-        // Sort by initiative (highest first)
-        const sortedCombatants = combatants.sort((a, b) => b.initiative - a.initiative);
+        // Sort by initiative (highest first), breaking ties by highest absolute Agility score
+        const sortedCombatants = combatants.sort(compareCombatantsByInitiative);
 
         // Generate timeline with round separators
         const timeline = generateCombatTimeline(sortedCombatants, 5); // 5 rounds ahead
@@ -284,15 +386,17 @@ const useCombatStore = create((set, get) => ({
             return combatant;
         });
 
-        // Re-sort by initiative
-        const sortedTurnOrder = updatedTurnOrder.sort((a, b) => b.initiative - a.initiative);
+        // Re-sort by initiative (breaking ties by highest absolute Agility score)
+        const sortedTurnOrder = updatedTurnOrder.sort(compareCombatantsByInitiative);
 
-        // Update current turn index if needed
+        // Preserve the active combatant's turn index even when another combatant shifts order
         let newCurrentTurnIndex = state.currentTurnIndex;
         const currentCombatant = state.turnOrder[state.currentTurnIndex];
-        if (currentCombatant && currentCombatant.tokenId === tokenId) {
-            // If we updated the current combatant's initiative, find their new position
-            newCurrentTurnIndex = sortedTurnOrder.findIndex(c => c.tokenId === tokenId);
+        if (currentCombatant) {
+            const relocatedIndex = sortedTurnOrder.findIndex(c => c.tokenId === currentCombatant.tokenId);
+            if (relocatedIndex >= 0) {
+                newCurrentTurnIndex = relocatedIndex;
+            }
         }
 
         return {
@@ -356,9 +460,16 @@ const useCombatStore = create((set, get) => ({
             if (index === nextIndex) {
                 // Initiative is rolled once per fight; only the optional initiative-AP variant rerolls it.
                 const reroll = rerollsInitiativeEachTurn(config);
-                const d20Roll = reroll ? Math.floor(Math.random() * 20) + 1 : combatant.d20Roll;
                 const initiativeMod = combatant.initiativeMod || combatant.agilityMod || 0;
-                const newInitiative = reroll ? d20Roll + initiativeMod : combatant.initiative;
+                let d20Roll = combatant.d20Roll;
+                let d20Rolls = combatant.d20Rolls;
+                let newInitiative = combatant.initiative;
+                if (reroll) {
+                    const rolled = rollInitiativeWithMode(initiativeMod, combatant.initiativeRollMode || 'normal');
+                    d20Roll = rolled.d20Roll;
+                    d20Rolls = rolled.d20Rolls;
+                    newInitiative = rolled.initiative;
+                }
                 const maxActionPoints = combatant.maxActionPoints;
                 const currentActionPoints = restoredActionPoints(config, maxActionPoints, newInitiative);
 
@@ -366,6 +477,7 @@ const useCombatStore = create((set, get) => ({
                     ...combatant,
                     initiative: newInitiative,
                     d20Roll: d20Roll,
+                    ...(d20Rolls ? { d20Rolls } : {}),
                     currentActionPoints,
                     maxActionPoints
                 };
@@ -678,11 +790,16 @@ const useCombatStore = create((set, get) => ({
         // Adjust currentTurnIndex to maintain the same current combatant
         const currentCombatant = state.turnOrder[state.currentTurnIndex];
         const newCurrentIndex = newTurnOrder.findIndex(c => c.tokenId === currentCombatant?.tokenId);
+        const currentTurnIndex = newCurrentIndex >= 0 ? newCurrentIndex : 0;
+        // A drag reorder is a view change, not an authenticated roster change: the clock,
+        // its sequence and its schedules are untouched. Re-key the local copy to the order
+        // being displayed so pending and next ticks keep projecting instead of reading as
+        // an unavailable/retired clock until the next authoritative combat sync.
+        const effectLifecycle = state.effectLifecycle && state.effectLifecycle.version === 1
+            ? { ...state.effectLifecycle, positionKey: positionKey({ isActive: state.isInCombat, currentTurnIndex, round: state.round, turnOrder: newTurnOrder }) }
+            : state.effectLifecycle;
 
-        return {
-            turnOrder: newTurnOrder,
-            currentTurnIndex: newCurrentIndex >= 0 ? newCurrentIndex : 0
-        };
+        return { turnOrder: newTurnOrder, currentTurnIndex, effectLifecycle };
     }),
 
     // Force reset combat state (for debugging/emergency)
@@ -744,7 +861,7 @@ const useCombatStore = create((set, get) => ({
     updateTimelineSize: (size) => set({ timelineSize: size }),
 
     // Reset timeline position to default
-    resetTimelinePosition: () => set({ timelinePosition: { x: 300, y: 100 } }),
+    resetTimelinePosition: () => set({ timelinePosition: { x: 348, y: 74 } }),
 
     // Movement tracking functions
     startMovementTracking: (tokenId, startPosition) => {
@@ -865,20 +982,8 @@ const useCombatStore = create((set, get) => ({
             return { isValid: false, reason: 'Token not in combat' };
         }
 
-        // Find creature data - handle character tokens
-        let creature = creatures.find(c => c.id === combatant.creatureId);
-
-        if (!creature && combatant.isCharacterToken) {
-            const useCharacterStore = getStore('characterStore');
-            const char = useCharacterStore.getState();
-            // CRITICAL FIX: Use moveSpeed (not movementSpeed) - matches characterUtils.js
-            const characterSpeed = char.derivedStats?.moveSpeed || 30;
-            creature = {
-                id: combatant.creatureId,
-                name: char.name || 'Character',
-                stats: { speed: characterSpeed }
-            };
-        }
+        // Find creature data and token - handle both creature and character tokens
+        const { creature, token } = resolveCombatMovementTarget(tokenId, combatant, creatures);
 
         if (!creature) {
             return { isValid: false, reason: 'Creature data not found' };
@@ -926,17 +1031,10 @@ const useCombatStore = create((set, get) => ({
         const totalMovementAfterThis = movementUsedThisTurn + currentMoveFeet; // ADD current move to existing movement
 
         // Get token conditions for speed calculation
-        // Check both creature tokens and character tokens
-        const useCreatureStore = getStore('creatureStore');
-        let token = useCreatureStore.getState().tokens.find(t => t.id === tokenId);
-        if (!token && combatant.isCharacterToken) {
-            const useCharacterTokenStore = getStore('characterTokenStore');
-            token = useCharacterTokenStore.getState().characterTokens.find(t => t.id === tokenId);
-        }
         const conditions = token?.state?.conditions || [];
 
         // Get base creature speed and apply condition modifiers
-        const baseSpeed = creature.stats?.speed || 30;
+        const baseSpeed = creature.stats?.speed ?? 30;
         const creatureSpeed = calculateEffectiveMovementSpeed(baseSpeed, conditions);
         const currentAP = combatant.currentActionPoints || 0;
 
@@ -954,8 +1052,8 @@ const useCombatStore = create((set, get) => ({
         // The key issue is that we need to FORCE confirmation for first movement
 
         if (!hasUnlockedMovement || movementUsedThisTurn === 0) {
-            // FIRST MOVEMENT OF THE TURN - ALWAYS requires confirmation and 1 AP
-            additionalAPNeeded = 1;
+            // FIRST MOVEMENT OF THE TURN - ALWAYS requires confirmation and at least 1 AP
+            additionalAPNeeded = Math.max(1, Math.ceil(currentMoveFeet / creatureSpeed));
             needsConfirmation = true;
             return {
                 isValid: currentAP >= additionalAPNeeded,
@@ -1098,26 +1196,10 @@ const useCombatStore = create((set, get) => ({
         const combatant = state.turnOrder.find(c => c.tokenId === tokenId);
         if (!combatant) return 0;
 
-        // Find creature data - handle character tokens
-        let creature = creatures.find(c => c.id === combatant.creatureId);
-
-        if (!creature && combatant.isCharacterToken) {
-            const useCharacterStore = getStore('characterStore');
-            const char = useCharacterStore.getState();
-            // CRITICAL FIX: Use moveSpeed (not movementSpeed) - matches characterUtils.js
-            creature = {
-                id: combatant.creatureId,
-                name: char.name || 'Character',
-                stats: { speed: char.derivedStats?.moveSpeed || 30 }
-            };
-        }
-
+        const { creature, token } = resolveCombatMovementTarget(tokenId, combatant, creatures);
         if (!creature) return 0;
 
-        const tokens = getStore('creatureStore').getState().tokens;
-        const token = tokens.find(t => t.id === tokenId) || (combatant.isCharacterToken
-            ? getStore('characterTokenStore').getState().characterTokens.find(t => t.id === tokenId) : null);
-        const creatureSpeed = calculateEffectiveMovementSpeed(creature.stats?.speed || 30, token?.state?.conditions || []);
+        const creatureSpeed = calculateEffectiveMovementSpeed(creature.stats?.speed ?? 30, token?.state?.conditions || []);
         if (creatureSpeed <= 0) return 0;
         const currentAP = combatant.currentActionPoints || 0;
         const movementUsed = state.turnMovementUsed.get(tokenId) || 0;
@@ -1144,34 +1226,13 @@ const useCombatStore = create((set, get) => ({
         const combatant = state.turnOrder.find(c => c.tokenId === tokenId);
         if (!combatant) return 0;
 
-        // Find creature data - handle character tokens
-        let creature = creatures.find(c => c.id === combatant.creatureId);
-
-        if (!creature && combatant.isCharacterToken) {
-            const useCharacterStore = getStore('characterStore');
-            const char = useCharacterStore.getState();
-            // CRITICAL FIX: Use moveSpeed (not movementSpeed) - matches characterUtils.js
-            creature = {
-                id: combatant.creatureId,
-                name: char.name || 'Character',
-                stats: { speed: char.derivedStats?.moveSpeed || 30 }
-            };
-        }
-
+        const { creature, token } = resolveCombatMovementTarget(tokenId, combatant, creatures);
         if (!creature) return 0;
 
-        // Get token conditions for speed calculation
-        // Check both creature tokens and character tokens
-        const useCreatureStore = getStore('creatureStore');
-        let token = useCreatureStore.getState().tokens.find(t => t.id === tokenId);
-        if (!token && combatant.isCharacterToken) {
-            const useCharacterTokenStore = getStore('characterTokenStore');
-            token = useCharacterTokenStore.getState().characterTokens.find(t => t.id === tokenId);
-        }
         const conditions = token?.state?.conditions || [];
 
         // Get base creature speed and apply condition modifiers
-        const baseSpeed = creature.stats?.speed || 30;
+        const baseSpeed = creature.stats?.speed ?? 30;
         const creatureSpeed = calculateEffectiveMovementSpeed(baseSpeed, conditions);
         const movementUsed = state.turnMovementUsed.get(tokenId) || 0;
         const hasUnlockedMovement = state.movementUnlocked.has(tokenId);
@@ -1192,21 +1253,13 @@ const useCombatStore = create((set, get) => ({
         const combatant = state.turnOrder.find(c => c.tokenId === tokenId);
         if (!combatant) return null;
 
-        const creature = creatures.find(c => c.id === combatant.creatureId);
+        const { creature, token } = resolveCombatMovementTarget(tokenId, combatant, creatures);
         if (!creature) return null;
 
-        // Get token conditions for speed calculation
-        // Check both creature tokens and character tokens
-        const useCreatureStore = getStore('creatureStore');
-        let token = useCreatureStore.getState().tokens.find(t => t.id === tokenId);
-        if (!token && combatant.isCharacterToken) {
-            const useCharacterTokenStore = getStore('characterTokenStore');
-            token = useCharacterTokenStore.getState().characterTokens.find(t => t.id === tokenId);
-        }
         const conditions = token?.state?.conditions || [];
 
         // Get base creature speed and apply condition modifiers
-        const baseSpeed = creature.stats?.speed || 30;
+        const baseSpeed = creature.stats?.speed ?? 30;
         const creatureSpeed = calculateEffectiveMovementSpeed(baseSpeed, conditions);
         const currentAP = combatant.currentActionPoints || 0;
         const movementUsed = state.turnMovementUsed.get(tokenId) || 0;

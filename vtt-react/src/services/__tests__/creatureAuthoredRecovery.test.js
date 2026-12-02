@@ -2,8 +2,28 @@ import { prepareCreatureAbility, cancelCreatureAbility, revalidateCreatureContex
 import { requestActorEvent, refreshActorSnapshot, submitPreparedActorCommand } from '../actorConsequenceService';
 import { newItemAbility } from '../itemAuthoredAbility';
 import { definitionFromWizard, actionId } from '../authoredAbility';
+import { activatePrivateScope, resetBootstrapGateForTests } from '../../persistence/bootstrapPrivacyGate';
 
-jest.mock('../../store/storeRegistry', () => ({ getStore: name => ({ getState: () => name === 'gameStore' ? { multiplayerRoom: { id: 'r' }, multiplayerSocket: 'socket', isGMMode: true } : {} }) }));
+jest.mock('../../store/storeRegistry', () => {
+  const room = { id: 'r' };
+  const handlers = {};
+  const socket = {
+    connected: true,
+    on: (event, fn) => { handlers[event] = fn; },
+    off: event => { delete handlers[event]; },
+    emit: (event, payload) => handlers[event]?.(payload)
+  };
+  return {
+    getStore: name => ({
+      getState: () =>
+        name === 'gameStore'
+          ? { isInMultiplayer: true, multiplayerRoom: room, multiplayerSocket: socket, isGMMode: true }
+          : name === 'authStore'
+            ? { user: { uid: 'gm' } }
+            : {}
+    })
+  };
+});
 jest.mock('../spellConsequenceCustody', () => {
   const box = { latest: null };
   return { spellContext: () => ({ uid: 'gm', roomId: 'r', current: () => true }), loadLatestSpell: () => box.latest, unresolvedSpell: r => !!r?.approval && ['awaiting', 'unknown', 'prepared', 'unresolved'].includes(r.phase),
@@ -124,4 +144,82 @@ test('openCreatureAbility never reopens another creature attempt for a twin/repl
   box.latest = { ...box.latest, phase: 'accepted', draft: null };
   await expect(openCreatureAbility(twinRef)).rejects.toThrow(/Admit this exact placed creature and saved version first/);
   await expect(openCreatureAbility(replacementRef)).rejects.toThrow(/Admit this exact placed creature and saved version first/);
+});
+
+test('blockingService decline, cancel, and socket closure clear matching spellConsequenceCustody pcOffer: true so future creature actions are not locked out', async () => {
+  resetBootstrapGateForTests();
+  activatePrivateScope({ scopeKind: 'user', scopeId: 'gm' });
+  localStorage.clear();
+  const realBlocking = jest.requireActual('../blockingService');
+  const { getStore } = jest.requireMock('../../store/storeRegistry');
+  const socket = getStore('gameStore').getState().multiplayerSocket;
+  const twinRef = { ...source, tokenId: 'twin-2', instanceId: 'twin-2-incarnation' };
+
+  const seedPcOffer = attemptId => {
+    box.latest = {
+      route: 'creature',
+      phase: 'awaiting',
+      pcOffer: true,
+      creature: { source, target, entry, grant, roll, attemptId, actionEpoch: 'epoch', baseCommitSequence: 0 },
+      approval: { approvalId: attemptId, roomId: 'r', source, target, sourceAuthority: { gmUid: 'gm' } },
+      draft: { roll },
+      custody: 'Device retained'
+    };
+  };
+
+  // 1. gmDeclineBlock clears matching pcOffer
+  seedPcOffer('offer-decline-1');
+  realBlocking.useBlockingStore.setState({
+    gmPending: {
+      'block-app-1': { approval: { approvalId: 'block-app-1', attack: { commandId: 'offer-decline-1' }, roll: { faces: [3] } } }
+    },
+    gmOffers: { 'offer-decline-1': { commandId: 'offer-decline-1', attack: { source, target } } }
+  });
+  requestActorEvent.mockResolvedValue({ success: true, code: 'declined', approvalId: 'block-app-1' });
+  await realBlocking.gmDeclineBlock('block-app-1');
+  expect(box.latest.phase).toBe('reconciled');
+  expect(box.latest.draft).toBeNull();
+
+  // 2. gmCancelOffer clears matching pcOffer
+  seedPcOffer('offer-cancel-2');
+  realBlocking.useBlockingStore.setState({ gmPending: {}, gmOffers: { 'offer-cancel-2': { commandId: 'offer-cancel-2', attack: { source, target } } } });
+  requestActorEvent.mockImplementation(async event =>
+    event === 'actor_block_list'
+      ? { success: true, offered: [], pending: [], closedOffers: [] }
+      : { success: true, code: 'offer_closed', commandId: 'offer-cancel-2' }
+  );
+  await realBlocking.gmCancelOffer('offer-cancel-2');
+  expect(box.latest.phase).toBe('reconciled');
+  expect(box.latest.draft).toBeNull();
+
+  // 3. Socket closures (actor_block_offer_closed and actor_block_closed) clear matching pcOffer
+  const unregister = realBlocking.registerBlockingHandlers({ socket });
+  try {
+    seedPcOffer('offer-socket-3');
+    socket.emit('actor_block_offer_closed', { roomId: 'r', commandId: 'offer-socket-3', code: 'withdrawn_by_gm' });
+    expect(box.latest.phase).toBe('reconciled');
+    expect(box.latest.draft).toBeNull();
+
+    seedPcOffer('offer-socket-4');
+    realBlocking.useBlockingStore.setState({
+      gmPending: {
+        'block-app-4': { approval: { approvalId: 'block-app-4', attack: { commandId: 'offer-socket-4' }, roll: { faces: [4] } } }
+      }
+    });
+    socket.emit('actor_block_closed', { roomId: 'r', approvalId: 'block-app-4', code: 'declined' });
+    expect(box.latest.phase).toBe('reconciled');
+    expect(box.latest.draft).toBeNull();
+  } finally {
+    unregister();
+  }
+
+  // Subsequent openCreatureAbility for another creature is no longer locked out by stale pcOffer: true
+  requestActorEvent.mockImplementation(async event =>
+    event === 'actor_authored_list'
+      ? { success: true, revision: 1, entries: [entry], creatureSources: [{ source: twinRef, admission: { ...grant, requestId: 'twin-admission' }, association }] }
+      : { success: true }
+  );
+  await openCreatureAbility(twinRef);
+  expect(useSpellConsequenceStore.getState().creatureOpen).toBe(true);
+  expect(box.latest.creature.source).toEqual(twinRef);
 });

@@ -4,7 +4,7 @@ import { showNothingDroppedNotification } from '../../../store/gridItemStore';
 
 export function registerCombatHandlers(ctx) {
   const {
-    socket, currentPlayer, addNotification
+    socket, currentPlayer, currentPlayerRef, addNotification
   } = ctx;
     if (!socket) return;
 
@@ -120,8 +120,9 @@ export function registerCombatHandlers(ctx) {
       }
     });
 
-    socket.on('combat_log', (data) => {
-      if (data.playerId !== currentPlayer?.id) {
+    const handleCombatLog = (data) => {
+      const ownPlayerId = currentPlayerRef?.current?.id ?? currentPlayer?.id;
+      if (!ownPlayerId || data.playerId !== ownPlayerId) {
         const notification = {
           ...data.notification,
           id: data.notification?.id || crypto.randomUUID(),
@@ -146,7 +147,8 @@ export function registerCombatHandlers(ctx) {
           addNotification('combat', notification);
         }
       }
-    });
+    };
+    socket.on('combat_log', handleCombatLog);
 
   return () => {
     socket.off('combat_started');
@@ -157,6 +159,6 @@ export function registerCombatHandlers(ctx) {
     socket.off('combat_state_sync');
     socket.off('spell_cast');
     socket.off('ability_used');
-    socket.off('combat_log');
+    socket.off('combat_log', handleCombatLog);
   };
 }

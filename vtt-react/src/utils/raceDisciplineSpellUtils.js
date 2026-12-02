@@ -196,6 +196,15 @@ export function getRacialStatModifiers(raceId, subraceId, ancestry = null) {
 }
 
 /**
+ * Sum active flat stat modifiers from racial/ancestral traits matching any of `statNames`,
+ * honoring `magnitudeType` and `conditions`, along with the contributing trait names.
+ */
+export function getAlwaysOnRacialStatBonus(raceId, subraceId, ancestry = null, statNames = [], traitContext = null) {
+    const { getAlwaysOnRacialStatBonus: resolveBonus } = require('./racialDerivedStats');
+    return resolveBonus(raceId, subraceId, ancestry, statNames, traitContext);
+}
+
+/**
  * Get all discipline/path spells for a given path
  * @param {string} pathId - The path ID
  * @returns {Array} Array of spell objects

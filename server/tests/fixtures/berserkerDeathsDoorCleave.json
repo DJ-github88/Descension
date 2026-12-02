@@ -1,0 +1,66 @@
+{
+  "id": "berserk_deaths_door_cleave",
+  "name": "Death's Door Cleave",
+  "description": "Draw strength from the wounds you carry. This cleave scales with your missing base HP, so it bites hardest when you are closest to death. Temporary HP never feeds the formula, and the action costs no Mana.",
+  "level": 1,
+  "spellType": "ACTION",
+  "icon": "Slashing/Cleave",
+  "typeConfig": {
+    "school": "smashing",
+    "icon": "Slashing/Cleave",
+    "tags": [
+      "melee",
+      "damage",
+      "missing health",
+      "berserker"
+    ],
+    "castTime": 1,
+    "castTimeType": "IMMEDIATE"
+  },
+  "targetingConfig": {
+    "targetingType": "single",
+    "rangeType": "melee",
+    "rangeDistance": 5,
+    "targetRestrictions": [
+      "enemy"
+    ]
+  },
+  "resourceCost": {
+    "actionPoints": 1,
+    "mana": 0,
+    "resourceTypes": [
+      "mana"
+    ],
+    "resourceValues": {
+      "mana": 0
+    },
+    "components": [
+      "verbal",
+      "somatic"
+    ],
+    "verbalText": "A raw, wounded snarl that forces the body past its last safe limit.",
+    "somaticText": "Swing low from the hip, letting the pain of the wound drive the blade through the enemy."
+  },
+  "resolution": "DICE",
+  "effectTypes": [
+    "damage"
+  ],
+  "damageConfig": {
+    "formula": "1d8 + caster_missing_health/4",
+    "damageTypes": [
+      "slicing"
+    ],
+    "resolution": "DICE",
+    "description": "A vicious cleave that adds one quarter of the caster's missing base HP, rounded down."
+  },
+  "cooldownConfig": {
+    "cooldownType": "turn_based",
+    "cooldownValue": 0
+  },
+  "tags": [
+    "melee",
+    "damage",
+    "missing health",
+    "berserker"
+  ]
+}

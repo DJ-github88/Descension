@@ -130,6 +130,40 @@ describe('combatHandlers', () => {
       expect(ack.firstCall.args[0].success).to.equal(false);
       expect(ack.firstCall.args[0].error).to.equal('gm_only');
     });
+
+    it('breaks initiative ties by highest absolute agility and re-anchors non-zero currentTurnIndex', () => {
+      const { handlers, ctx } = makeCtx();
+      const storedRoom = { id: 'r1', gameState: { combat: { isActive: false } } };
+      ctx.validateRoomMembership = () => ({ valid: true, player: { id: 'p1', isGM: true }, room: storedRoom });
+      registerCombatHandlers(ctx);
+
+      handlers.combat_started({
+        roomId: 'r1',
+        turnOrder: [
+          { tokenId: 'foe-low', initiative: 15, agility: 12 },
+          { tokenId: 'foe-mid', initiative: 15, agility: 14 },
+          { tokenId: 'pc-high', initiative: 15, agility: 16 }
+        ],
+        currentTurnIndex: 0,
+        round: 1
+      });
+
+      expect(storedRoom.gameState.combat.turnOrder.map(c => c.tokenId)).to.deep.equal(['pc-high', 'foe-mid', 'foe-low']);
+      expect(storedRoom.gameState.combat.currentTurnIndex).to.equal(0);
+
+      handlers.combat_started({
+        roomId: 'r1',
+        turnOrder: [
+          { tokenId: 'foe-low', initiative: 15, agility: 12 },
+          { tokenId: 'pc-high', initiative: 15, agility: 16 }
+        ],
+        currentTurnIndex: 1,
+        round: 1
+      });
+
+      expect(storedRoom.gameState.combat.turnOrder.map(c => c.tokenId)).to.deep.equal(['pc-high', 'foe-low']);
+      expect(storedRoom.gameState.combat.currentTurnIndex).to.equal(0);
+    });
   });
 
   describe('combat_turn_changed', () => {

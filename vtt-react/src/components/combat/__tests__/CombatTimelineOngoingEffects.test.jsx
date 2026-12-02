@@ -11,6 +11,7 @@ import useCharacterStore from '../../../store/characterStore';
 import { registerStore } from '../../../store/storeRegistry';
 import {
   makeAttributeRecord,
+  makeChanneledRecord,
   makeDefendingRecord,
   makePeriodicRecord,
   canonical
@@ -567,5 +568,276 @@ describe('CombatTimeline — Ongoing Effects & Cooldowns display', () => {
       useSharedConditionStore.setState({ clockPhase: 'unavailable' });
     });
     expect(within(section).getAllByText('Timing unavailable').length).toBeGreaterThanOrEqual(2);
+  });
+
+  test('B44 channel timeline shows the open Tick 2 formula (2d6), then Tick 3 (3d6) after it settles, in the caster view and after reload', () => {
+    const channelId = '66666666-6666-4666-8666-666666666666';
+    const channel = makeChanneledRecord(wolfRef, channelId, {
+      sourceOccurrence: `authored-effect:${'77777777-7777-4777-8777-777777777777'}`,
+      timing: 'authored-caster-start-count',
+      sourceActor: pcRef,
+      authoredDuration: '3 caster turns',
+      occurrences: 3,
+      tick: { kind: 'damage', formula: '1d6', damageType: 'ember', formulas: ['1d6', '2d6', '3d6'] },
+      label: 'Crescendo Beam',
+      effectDefinition: `authored:${DEF_ID}:1:${'a'.repeat(64)}`,
+      rangeFeet: 30
+    });
+    const turnOrder = [
+      { tokenId: pcRef.tokenId, name: 'Lyra', isCharacterToken: true, initiative: 18, actorRef: pcRef },
+      { tokenId: wolfRef.tokenId, name: 'Dire Wolf', isCharacterToken: false, initiative: 12, actorRef: wolfRef }
+    ];
+    const base = { isActive: true, round: 2, currentTurnIndex: 1, turnOrder };
+    const scheduleKey = instanceKey(wolfRef, channel.recordId);
+    const pendingTick = {
+      tickId: 'pending-tick-2',
+      combatId: COMBAT_ID,
+      ref: wolfRef,
+      recordId: channel.recordId,
+      label: 'Crescendo Beam',
+      occurrence: 2,
+      of: 3,
+      sequence: 2,
+      final: false,
+      channeled: true,
+      tick: { kind: 'damage', formula: '2d6', damageType: 'ember' }
+    };
+    const combat = {
+      ...base,
+      effectLifecycle: {
+        version: 1,
+        id: COMBAT_ID,
+        sequence: 4,
+        positionKey: positionKey(base),
+        schedules: {
+          [scheduleKey]: {
+            combatId: COMBAT_ID,
+            ref: wolfRef,
+            recordId: channel.recordId,
+            recordKey: canonical(channel),
+            dueSequence: 6,
+            occurrences: 3,
+            period: 2,
+            boundary: 'start',
+            channeled: true,
+            nextTickIndex: 3
+          }
+        },
+        dueTicks: { [pendingTick.tickId]: pendingTick }
+      }
+    };
+
+    setupStores({ isGMMode: false, combat, wolfConditions: [channel] });
+    const first = render(<CombatTimeline />);
+    let section = screen.getByRole('region', { name: 'Ongoing effects and cooldowns' });
+
+    // The still-open Tick 2 is what the table must roll. The schedule already says nextTickIndex=3,
+    // so this proves the pending tick wins over the advanced schedule.
+    expect(within(section).getByText('Awaiting resolution: Tick 2 of 3 — roll 2d6')).toBeInTheDocument();
+    expect(within(section).getByText('Tick 2 of 3')).toBeInTheDocument();
+    expect(within(section).getByText('2d6')).toBeInTheDocument();
+    expect(within(section).queryByText('Tick 3 of 3')).not.toBeInTheDocument();
+    expect(within(section).queryByText('Next tick')).not.toBeInTheDocument();
+    const channelHelp = within(section).getByRole('link', { name: /channel tick rules.*opens in a new tab/i });
+    expect(channelHelp).toHaveAttribute('href', '/rules/magic-system/spellcasting');
+    expect(channelHelp).toHaveAttribute('target', '_blank');
+    expect(channelHelp).toHaveAttribute('rel', 'noopener noreferrer');
+    first.unmount();
+
+    // Reload/checkpoint hydration keeps the same schedule and pending obligation, so the player still
+    // sees Tick 2 / 2d6 rather than the schedule's upcoming Tick 3 / 3d6.
+    setupStores({
+      isGMMode: false,
+      combat: JSON.parse(JSON.stringify(combat)),
+      wolfConditions: JSON.parse(JSON.stringify([channel]))
+    });
+    const second = render(<CombatTimeline />);
+    section = screen.getByRole('region', { name: 'Ongoing effects and cooldowns' });
+    expect(within(section).getByText('Awaiting resolution: Tick 2 of 3 — roll 2d6')).toBeInTheDocument();
+    expect(within(section).getByText('2d6')).toBeInTheDocument();
+
+    // GM resolving Tick 2 consumes the obligation. The timeline now points at the real next roll.
+    const settled = JSON.parse(JSON.stringify(combat));
+    settled.effectLifecycle.dueTicks = {};
+    act(() => {
+      applyRoomSnapshot({ scope: 'section', sections: { combat: settled } });
+    });
+    expect(within(section).getByText('Next tick')).toBeInTheDocument();
+    expect(within(section).getByText('Tick 3 of 3')).toBeInTheDocument();
+    expect(within(section).getByText('3d6')).toBeInTheDocument();
+    expect(within(section).queryByText(/Awaiting resolution/)).not.toBeInTheDocument();
+    second.unmount();
+
+    // Reloading after Tick 2 settled keeps pointing at the real next roll: Tick 3 / 3d6.
+    setupStores({
+      isGMMode: false,
+      combat: JSON.parse(JSON.stringify(settled)),
+      wolfConditions: JSON.parse(JSON.stringify([channel]))
+    });
+    const third = render(<CombatTimeline />);
+    section = screen.getByRole('region', { name: 'Ongoing effects and cooldowns' });
+    expect(within(section).getByText('Next tick')).toBeInTheDocument();
+    expect(within(section).getByText('Tick 3 of 3')).toBeInTheDocument();
+    expect(within(section).getByText('3d6')).toBeInTheDocument();
+    third.unmount();
+
+    // Interruption removes the channel condition and schedule; no stale next-tick promise remains.
+    setupStores({
+      isGMMode: false,
+      combat: JSON.parse(JSON.stringify(settled)),
+      wolfConditions: []
+    });
+    act(() => {
+      useCombatStore.setState(state => ({
+        effectLifecycle: { ...state.effectLifecycle, schedules: {} }
+      }));
+    });
+    render(<CombatTimeline />);
+    section = screen.getByRole('region', { name: 'Ongoing effects and cooldowns' });
+    expect(within(section).queryByText('Crescendo Beam')).not.toBeInTheDocument();
+    expect(within(section).queryByText(/Next tick: Tick/)).not.toBeInTheDocument();
+    expect(within(section).getByText('No active tracked effects or cooldowns.')).toBeInTheDocument();
+  });
+
+  test('a GM initiative drag while Tick 2 is pending keeps the 1d6 roll (and Tick 3 at its boundary) across reload', () => {
+    const channelId = '77777777-7777-4777-8777-777777777777';
+    const channel = makeChanneledRecord(wolfRef, channelId, {
+      sourceOccurrence: `authored-effect:${'99999999-9999-4999-8999-999999999999'}`,
+      timing: 'authored-caster-start-count',
+      sourceActor: pcRef,
+      authoredDuration: '3 caster turns',
+      occurrences: 3,
+      tick: { kind: 'damage', formula: '1d4', damageType: 'ember', formulas: ['1d4', '1d6', '2d6+1'] },
+      label: 'Crescendo Beam',
+      effectDefinition: `authored:${DEF_ID}:1:${'a'.repeat(64)}`,
+      rangeFeet: 30
+    });
+    const turnOrder = [
+      { tokenId: pcRef.tokenId, name: 'Lyra', isCharacterToken: true, initiative: 18, actorRef: pcRef },
+      { tokenId: wolfRef.tokenId, name: 'Dire Wolf', isCharacterToken: false, initiative: 12, actorRef: wolfRef },
+      { tokenId: allyRef.tokenId, name: 'Stone Golem', isCharacterToken: false, initiative: 10, actorRef: allyRef }
+    ];
+    const base = { isActive: true, round: 2, currentTurnIndex: 0, turnOrder };
+    const scheduleKey = instanceKey(wolfRef, channel.recordId);
+    const pendingTick = {
+      tickId: 'pending-tick-2', combatId: COMBAT_ID, ref: wolfRef, recordId: channel.recordId,
+      label: 'Crescendo Beam', occurrence: 2, of: 3, sequence: 6, final: false, channeled: true,
+      tick: { kind: 'damage', formula: '1d6', damageType: 'ember' }
+    };
+    const combat = {
+      ...base,
+      effectLifecycle: {
+        version: 1, id: COMBAT_ID, sequence: 6, positionKey: positionKey(base),
+        schedules: {
+          [scheduleKey]: {
+            combatId: COMBAT_ID, ref: wolfRef, recordId: channel.recordId, recordKey: canonical(channel),
+            dueSequence: 9, firstSequence: 9, firstOccurrence: 3, occurrences: 3, period: 3,
+            boundary: 'start', channeled: true, nextTickIndex: 3
+          }
+        },
+        dueTicks: { [pendingTick.tickId]: pendingTick }
+      }
+    };
+
+    setupStores({ isGMMode: true, combat, wolfConditions: [channel] });
+    render(<CombatTimeline />);
+    const section = screen.getByRole('region', { name: 'Ongoing effects and cooldowns' });
+    expect(within(section).getByText('Awaiting resolution: Tick 2 of 3 — roll 1d6')).toBeInTheDocument();
+
+    // Existing GM initiative control: drag the unrelated Stone Golem ahead of the caster.
+    act(() => {
+      useCombatStore.getState().reorderTurnOrder([turnOrder[2], turnOrder[0], turnOrder[1]]);
+    });
+    expect(useCombatStore.getState().turnOrder.map(entry => entry.tokenId)).toEqual([allyRef.tokenId, pcRef.tokenId, wolfRef.tokenId]);
+    expect(within(section).getByText('Awaiting resolution: Tick 2 of 3 — roll 1d6')).toBeInTheDocument();
+    expect(within(section).getByText('Next tick: caster turn start (boundary 9)')).toBeInTheDocument();
+
+    act(() => {
+      applyRoomSnapshot({ scope: 'section', sections: { combat: JSON.parse(JSON.stringify(combat)) } });
+    });
+    expect(within(section).getByText('Awaiting resolution: Tick 2 of 3 — roll 1d6')).toBeInTheDocument();
+
+    const settled = JSON.parse(JSON.stringify(combat));
+    settled.effectLifecycle.dueTicks = {};
+    act(() => {
+      applyRoomSnapshot({ scope: 'section', sections: { combat: settled } });
+    });
+    expect(within(section).getByText('Next tick')).toBeInTheDocument();
+    expect(within(section).getByText('Tick 3 of 3')).toBeInTheDocument();
+    expect(within(section).getByText('2d6+1')).toBeInTheDocument();
+  });
+
+  test('B44 single-formula channels show their one formula in the GM timeline and keep it for a pending tick', () => {
+    const channelId = '88888888-8888-4888-8888-888888888888';
+    const channel = makeChanneledRecord(wolfRef, channelId, {
+      sourceOccurrence: `authored-effect:${'99999999-9999-4999-8999-999999999999'}`,
+      timing: 'authored-caster-start-count',
+      sourceActor: pcRef,
+      authoredDuration: '2 caster turns',
+      occurrences: 2,
+      tick: { kind: 'damage', formula: '1d8', damageType: 'rime' },
+      label: 'Rime Lance',
+      effectDefinition: `authored:${DEF_ID}:1:${'a'.repeat(64)}`,
+      rangeFeet: 30
+    });
+    const turnOrder = [
+      { tokenId: pcRef.tokenId, name: 'Lyra', isCharacterToken: true, initiative: 18, actorRef: pcRef },
+      { tokenId: wolfRef.tokenId, name: 'Dire Wolf', isCharacterToken: false, initiative: 12, actorRef: wolfRef }
+    ];
+    const base = { isActive: true, round: 1, currentTurnIndex: 0, turnOrder };
+    const scheduleKey = instanceKey(wolfRef, channel.recordId);
+    const combat = {
+      ...base,
+      effectLifecycle: {
+        version: 1,
+        id: COMBAT_ID,
+        sequence: 0,
+        positionKey: positionKey(base),
+        schedules: {
+          [scheduleKey]: {
+            combatId: COMBAT_ID,
+            ref: wolfRef,
+            recordId: channel.recordId,
+            recordKey: canonical(channel),
+            dueSequence: 1,
+            occurrences: 2,
+            period: 2,
+            boundary: 'start',
+            channeled: true,
+            nextTickIndex: 1
+          }
+        }
+      }
+    };
+
+    setupStores({ isGMMode: true, combat, wolfConditions: [channel] });
+    render(<CombatTimeline />);
+    const section = screen.getByRole('region', { name: 'Ongoing effects and cooldowns' });
+    expect(within(section).getByText('Next tick')).toBeInTheDocument();
+    expect(within(section).getByText('Tick 1 of 2')).toBeInTheDocument();
+    expect(within(section).getByText('1d8')).toBeInTheDocument();
+
+    const pending = JSON.parse(JSON.stringify(combat));
+    pending.effectLifecycle.dueTicks = {
+      'pending-tick-1': {
+        tickId: 'pending-tick-1',
+        combatId: COMBAT_ID,
+        ref: wolfRef,
+        recordId: channel.recordId,
+        label: 'Rime Lance',
+        occurrence: 1,
+        of: 2,
+        sequence: 1,
+        final: false,
+        channeled: true,
+        tick: { kind: 'damage', formula: '1d8', damageType: 'rime' }
+      }
+    };
+    act(() => {
+      applyRoomSnapshot({ scope: 'section', sections: { combat: pending } });
+    });
+    expect(within(section).getByText('Awaiting resolution: Tick 1 of 2 — roll 1d8')).toBeInTheDocument();
+    expect(within(section).getByText('Tick 1 of 2')).toBeInTheDocument();
+    expect(within(section).getByText('1d8')).toBeInTheDocument();
   });
 });

@@ -1,14 +1,87 @@
 import { getStore } from '../storeRegistry';
 import { calculateEquipmentBonuses, calculateDerivedStats, flattenEffects } from '../../utils/characterUtils';
-import { isTwoHandedWeapon, getSlotsToCleanForTwoHanded } from '../../utils/equipmentUtils';
+import { isTwoHandedWeapon, getSlotsToCleanForTwoHanded, isItemBroken } from '../../utils/equipmentUtils';
 import { updateClassResourceMax } from '../../data/classResources';
 import { getEffectiveAttributes } from '../../utils/attributeProfile';
-import { getRacialStatModifiers } from '../../utils/raceDisciplineSpellUtils';
+import { resolveAmbientTraitContext, resolveRacialPassiveEffects } from '../../utils/racialDerivedStats';
 import useGameStore from '../gameStore';
 import { getEncumbranceState } from '../characterHelpers';
+import { projectEquipmentItemForSync, projectEquipmentForSync } from '../../services/itemAbilityEligibility';
 
 // Stored HP/mana/AP derivation must not follow shared room attribute modifiers (approved only for the effective score).
 const STORED_POOL_EFFECTS = { excludeRoomAttributeModifiers: true };
+
+const toResistanceEntry = (value) => {
+    if (value && typeof value === 'object' && value.level !== undefined) {
+        const level = value.level;
+        const multiplier = value.multiplier !== undefined ? value.multiplier : (level === 0 ? 0 : level / 100);
+        return { level, multiplier };
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+        if (value >= 100) return { level: 0, multiplier: 0 };
+        if (value > 0) {
+            const multiplier = Math.max(0, 1 - value / 100);
+            return { level: Math.round(multiplier * 100), multiplier };
+        }
+        if (value < 0) {
+            const multiplier = 1 + Math.abs(value) / 100;
+            return { level: Math.round(multiplier * 100), multiplier };
+        }
+        return { level: 100, multiplier: 1.0 };
+    }
+    return null;
+};
+
+const reconcileEquipmentResistances = (stateResistances = {}, prevApplied = {}, equipmentResistances = {}, racialResistances = {}) => {
+    const newResistances = { ...stateResistances };
+    Object.entries(prevApplied || {}).forEach(([type, record]) => {
+        const current = newResistances[type];
+        const stillMatchesApplied = current && record?.applied &&
+            current.level === record.applied.level &&
+            current.multiplier === record.applied.multiplier;
+        if (!stillMatchesApplied) return;
+        const racial = racialResistances?.[type];
+        if (racial && (!record.prevBase || record.prevBase.level === 100)) {
+            newResistances[type] = { ...racial };
+        } else if (record.prevBase !== undefined) {
+            newResistances[type] = { ...record.prevBase };
+        } else {
+            delete newResistances[type];
+        }
+    });
+
+    Object.entries(newResistances).forEach(([type, entry]) => {
+        if (entry && typeof entry === 'object' && typeof entry.level === 'string') {
+            const racial = racialResistances?.[type];
+            newResistances[type] = racial ? { ...racial } : { ...entry, level: 100, multiplier: 1.0 };
+        }
+    });
+
+    const nextApplied = {};
+    if (equipmentResistances && typeof equipmentResistances === 'object') {
+        Object.entries(equipmentResistances).forEach(([resistanceType, rawValue]) => {
+            const eqEntry = toResistanceEntry(rawValue);
+            if (!eqEntry) return;
+            const base = newResistances[resistanceType];
+            const prevBase = base ? { ...base } : undefined;
+            let applied = null;
+            if (!base || base.level === undefined || base.level === 100) {
+                applied = base ? { ...base, ...eqEntry } : { ...eqEntry };
+            } else {
+                const baseMult = base.multiplier ?? 1.0;
+                if (eqEntry.multiplier < baseMult || (eqEntry.multiplier > 1 && eqEntry.multiplier > baseMult)) {
+                    applied = { ...base, ...eqEntry };
+                }
+            }
+            if (applied) {
+                newResistances[resistanceType] = applied;
+                nextApplied[resistanceType] = { prevBase, applied };
+            }
+        });
+    }
+
+    return { resistances: newResistances, _equipmentResistanceApplied: nextApplied };
+};
 
 // Stats Slice: Stats, equipment, derived calculations, resistances, spell power.
 // State properties and action bodies are copied verbatim from characterStore.js.
@@ -215,7 +288,7 @@ export const createStatsSlice = (set, get) => ({
             });
 
             const encumbranceState = getEncumbranceState();
-            const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, combinedModifiers, state.ancestry);
+            const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, combinedModifiers, state.ancestry, resolveAmbientTraitContext(state));
 
             // Update health and mana max values from derivedStats
             let newHealth = { ...state.health };
@@ -321,7 +394,7 @@ export const createStatsSlice = (set, get) => ({
             });
 
             const encumbranceState = getEncumbranceState();
-            const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, combinedModifiers, state.ancestry);
+            const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, combinedModifiers, state.ancestry, resolveAmbientTraitContext(state));
 
             let newHealth = { ...state.health };
             let newMana = { ...state.mana };
@@ -345,10 +418,11 @@ export const createStatsSlice = (set, get) => ({
             const gameStore = useGameStore.getState();
             if (gameStore.isInMultiplayer && gameStore.multiplayerSocket && gameStore.multiplayerSocket.connected) {
                 gameStore.multiplayerSocket.emit('character_equipment_updated', {
+                    roomId: gameStore.multiplayerRoom?.id,
                     characterId: state.id || 'player-character',
                     slot: slot,
-                    item: item,
-                    equipment: newEquipment,
+                    item: projectEquipmentItemForSync(item),
+                    equipment: projectEquipmentForSync(newEquipment),
                     stats: {
                         equipmentBonuses,
                         derivedStats,
@@ -360,28 +434,13 @@ export const createStatsSlice = (set, get) => ({
                 });
             }
 
-            // Update resistances from equipment
-            let newResistances = { ...state.resistances };
-            if (equipmentBonuses.resistances) {
-                Object.entries(equipmentBonuses.resistances).forEach(([resistanceType, value]) => {
-                    if (newResistances[resistanceType]) {
-                        // Convert numeric resistance values to resistance levels
-                        let level = 'normal';
-                        if (value >= 100) {
-                            level = 'immune';
-                        } else if (value >= 50) {
-                            level = 'resistant';
-                        } else if (value > 0) {
-                            level = 'resistant';
-                        }
-
-                        newResistances[resistanceType] = {
-                            ...newResistances[resistanceType],
-                            level: level
-                        };
-                    }
-                });
-            }
+            // Update resistances from equipment (cleanly resetting prior equipment-driven entries on unequip)
+            const { resistances: newResistances, _equipmentResistanceApplied } = reconcileEquipmentResistances(
+                state.resistances,
+                state._equipmentResistanceApplied,
+                equipmentBonuses.resistances,
+                derivedStats.racialResistances
+            );
 
             return {
                 equipment: newEquipment,
@@ -390,7 +449,8 @@ export const createStatsSlice = (set, get) => ({
                 health: newHealth,
                 mana: newMana,
                 actionPoints: newActionPoints,
-                resistances: newResistances
+                resistances: newResistances,
+                _equipmentResistanceApplied
             };
         });
 
@@ -403,6 +463,16 @@ export const createStatsSlice = (set, get) => ({
     equipItem: (item, slotName) => {
         const { updateEquipment } = get();
         const state = get();
+
+        if (isItemBroken(item)) {
+            return {
+                success: false,
+                blocked: true,
+                reason: `${item.name || 'This item'} is broken and cannot be re-equipped until mended to at least d4`,
+                equipmentItem: null,
+                itemsToReturn: []
+            };
+        }
 
         // Use imported utility functions
 
@@ -496,7 +566,7 @@ export const createStatsSlice = (set, get) => ({
             }, 100); // Small delay to ensure state is updated
         }
 
-        return { equipmentItem, itemsToReturn };
+        return { success: true, equipmentItem, itemsToReturn };
     },
 
     // Unequip an item from a slot and prepare it for inventory
@@ -683,16 +753,18 @@ export const createStatsSlice = (set, get) => ({
 
         // Calculate derived stats with all effects
         const encumbranceState = getEncumbranceState();
-        const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, undefined, state.ancestry);
+        const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, undefined, state.ancestry, resolveAmbientTraitContext(state));
 
         // Add derived stats to total stats
         totalStats.maxHealth = Math.round(derivedStats.maxHealth || state.health.max);
         totalStats.maxMana = Math.round(derivedStats.maxMana || state.mana.max);
         totalStats.healthRegen = Math.round(derivedStats.healthRegen || 0);
         totalStats.manaRegen = Math.round(derivedStats.manaRegen || 0);
-        totalStats.movementSpeed = Math.round(derivedStats.moveSpeed || 30);
-        totalStats.durability = Math.round(derivedStats.durability || state.durability || 0);
-        totalStats.damageReduction = Math.round((derivedStats.damageReduction || state.damageReduction || 0) + (totalStats.damageReduction || 0));
+        totalStats.movementSpeed = Number.isFinite(derivedStats.moveSpeed) ? Math.round(derivedStats.moveSpeed) : 30;
+        totalStats.durability = Math.round(derivedStats.durability || 0);
+        totalStats.damageReduction = Math.round((derivedStats.damageReduction || 0) + (totalStats.damageReduction || 0));
+        totalStats.initiative = Math.round(derivedStats.initiative ?? 0);
+        totalStats.initiativeRollMode = derivedStats.initiativeRollMode || 'normal';
         totalStats.swimSpeed = Math.round(derivedStats.swimSpeed || 0);
         totalStats.climbSpeed = Math.round(derivedStats.climbSpeed || 0);
         totalStats.carryingCapacity = Math.round(derivedStats.carryingCapacity || 0);
@@ -756,7 +828,7 @@ export const createStatsSlice = (set, get) => ({
             }
         });
 
-        const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, undefined, state.ancestry);
+        const derivedStats = calculateDerivedStats(totalStats, equipmentBonuses, {}, encumbranceState, state.exhaustionLevel || 0, state.health, state.race, state.subrace, undefined, state.ancestry, resolveAmbientTraitContext(state));
 
         // Update health and mana max values based on new derived stats
         const newMaxHealth = Math.round(derivedStats.maxHealth);
@@ -785,164 +857,21 @@ export const createStatsSlice = (set, get) => ({
     recalculateResistancesFromPassives: () => {
         const state = get();
         if (!state.race || !state.subrace) return;
-        const passiveModifiers = getRacialStatModifiers(state.race, state.subrace, state.ancestry);
+        const racialEffects = resolveRacialPassiveEffects(
+            state.race,
+            state.subrace,
+            state.ancestry,
+            resolveAmbientTraitContext(state, { health: state.health })
+        );
 
-        let updatedResistances = { ...state.resistances };
-        let updatedImmunities = [...(state.immunities || [])];
-
-        // Initialize all damage type resistances if they don't exist
-        const damageTypes = ['smashing', 'stabbing', 'slicing', 'ember', 'rime', 'storm', 'arcane', 'primal', 'blight', 'wyrd', 'sacred'];
-        damageTypes.forEach(type => {
-            if (!updatedResistances[type]) {
-                updatedResistances[type] = { level: 100, multiplier: 1.0 };
-            }
-        });
-
-        // Apply each passive modifier
-        passiveModifiers.forEach(modifier => {
-            // Handle buff config (resistances and immunities)
-            if (modifier.buffConfig?.effects) {
-                modifier.buffConfig.effects.forEach(effect => {
-                    if (effect.statModifier) {
-                        const statName = effect.statModifier.stat;
-                        const magnitude = effect.statModifier.magnitude;
-                        const magnitudeType = effect.statModifier.magnitudeType;
-
-                        // Check if this passive has conditional triggers
-                        let shouldApplyBuff = true;
-                        if (modifier.triggerConfig?.global?.compoundTriggers && state.health) {
-                            const healthTrigger = modifier.triggerConfig.global.compoundTriggers.find(t => t.id === 'health_threshold');
-                            if (healthTrigger?.parameters) {
-                                const healthPercentage = (state.health.current / state.health.max) * 100;
-                                const threshold = healthTrigger.parameters.percentage;
-                                const comparison = healthTrigger.parameters.comparison;
-
-                                if (comparison === 'less_than' || comparison === 'below') {
-                                    shouldApplyBuff = healthPercentage <= threshold;
-                                } else if (comparison === 'greater_than' || comparison === 'above') {
-                                    shouldApplyBuff = healthPercentage >= threshold;
-                                } else if (comparison === 'equal' || comparison === 'exactly') {
-                                    shouldApplyBuff = Math.abs(healthPercentage - threshold) < 1;
-                                }
-                            }
-                        }
-
-                        if (shouldApplyBuff) {
-                            const resistanceMap = {
-                                'smashing_resistance': 'smashing',
-                                'bludgeoning_resistance': 'smashing',
-                                'physical_resistance': 'smashing',
-                                'stabbing_resistance': 'stabbing',
-                                'piercing_resistance': 'stabbing',
-                                'ranged_resistance': 'stabbing',
-                                'slicing_resistance': 'slicing',
-                                'slashing_resistance': 'slicing',
-                                'ember_resistance': 'ember',
-                                'fire_resistance': 'ember',
-                                'rime_resistance': 'rime',
-                                'frost_resistance': 'rime',
-                                'cold_resistance': 'rime',
-                                'ice_resistance': 'rime',
-                                'storm_resistance': 'storm',
-                                'lightning_resistance': 'storm',
-                                'thunder_resistance': 'storm',
-                                'electric_resistance': 'storm',
-                                'primal_resistance': 'primal',
-                                'nature_resistance': 'primal',
-                                'arcane_resistance': 'arcane',
-                                'force_resistance': 'arcane',
-                                'blight_resistance': 'blight',
-                                'necrotic_resistance': 'blight',
-                                'shadow_resistance': 'blight',
-                                'void_resistance': 'blight',
-                                'silence_resistance': 'blight',
-                                'poison_resistance': 'blight',
-                                'acid_resistance': 'blight',
-                                'wyrd_resistance': 'wyrd',
-                                'psychic_resistance': 'wyrd',
-                                'chaos_resistance': 'wyrd',
-                                'sacred_resistance': 'sacred',
-                                'radiant_resistance': 'sacred',
-                                'holy_resistance': 'sacred',
-                                'divine_resistance': 'sacred'
-                            };
-
-                            const resistanceType = resistanceMap[statName];
-                            if (resistanceType && updatedResistances[resistanceType] && magnitudeType === 'percentage') {
-                                const multiplier = Math.max(0, 1 - (magnitude / 100));
-                                if (magnitude >= 100) {
-                                    updatedResistances[resistanceType].level = 0;
-                                    updatedResistances[resistanceType].multiplier = 0.0;
-                                    if (!updatedImmunities.includes(resistanceType)) {
-                                        updatedImmunities.push(resistanceType);
-                                    }
-                                } else if (magnitude >= 50) {
-                                    updatedResistances[resistanceType].level = 50;
-                                    updatedResistances[resistanceType].multiplier = multiplier;
-                                } else if (magnitude >= 25) {
-                                    updatedResistances[resistanceType].level = 75;
-                                    updatedResistances[resistanceType].multiplier = multiplier;
-                                } else {
-                                    updatedResistances[resistanceType].level = 100;
-                                    updatedResistances[resistanceType].multiplier = multiplier;
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-
-            // Handle debuff config (vulnerabilities)
-            let shouldApplyDebuff = true;
-            if (modifier.triggerConfig?.global?.compoundTriggers && state.health) {
-                const healthTrigger = modifier.triggerConfig.global.compoundTriggers.find(t => t.id === 'health_threshold');
-                if (healthTrigger?.parameters) {
-                    const healthPercentage = (state.health.current / state.health.max) * 100;
-                    const threshold = healthTrigger.parameters.percentage;
-                    const comparison = healthTrigger.parameters.comparison;
-
-                    if (comparison === 'less_than' || comparison === 'below') {
-                        shouldApplyDebuff = healthPercentage <= threshold;
-                    } else if (comparison === 'greater_than' || comparison === 'above') {
-                        shouldApplyDebuff = healthPercentage >= threshold;
-                    } else if (comparison === 'equal' || comparison === 'exactly') {
-                        shouldApplyDebuff = Math.abs(healthPercentage - threshold) < 1;
-                    }
-                }
-            }
-
-            if (shouldApplyDebuff && modifier.debuffConfig?.effects) {
-                modifier.debuffConfig.effects.forEach(effect => {
-                    if (effect.statusEffect?.vulnerabilityType) {
-                        const vulnerabilityType = effect.statusEffect.vulnerabilityType;
-                        const vulnerabilityPercent = effect.statusEffect.vulnerabilityPercent || 0;
-
-                        if (!updatedResistances[vulnerabilityType]) {
-                            updatedResistances[vulnerabilityType] = { level: 100, multiplier: 1.0 };
-                        }
-
-                        const multiplier = 1 + (vulnerabilityPercent / 100);
-                        if (vulnerabilityPercent >= 100) {
-                            updatedResistances[vulnerabilityType].level = 200;
-                            updatedResistances[vulnerabilityType].multiplier = multiplier;
-                        } else if (vulnerabilityPercent >= 50) {
-                            updatedResistances[vulnerabilityType].level = 150;
-                            updatedResistances[vulnerabilityType].multiplier = multiplier;
-                        } else if (vulnerabilityPercent >= 25) {
-                            updatedResistances[vulnerabilityType].level = 125;
-                            updatedResistances[vulnerabilityType].multiplier = multiplier;
-                        } else {
-                            updatedResistances[vulnerabilityType].level = 100;
-                            updatedResistances[vulnerabilityType].multiplier = multiplier;
-                        }
-                    }
-                });
-            }
+        const updatedResistances = { ...state.resistances };
+        Object.entries(racialEffects.resistances).forEach(([damageType, entry]) => {
+            updatedResistances[damageType] = { ...entry };
         });
 
         set({
             resistances: updatedResistances,
-            immunities: [...new Set(updatedImmunities)]
+            immunities: [...racialEffects.immunities]
         });
     },
 });

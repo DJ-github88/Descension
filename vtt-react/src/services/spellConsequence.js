@@ -7,9 +7,10 @@ import { CLASS_DATA_MAP } from '../data/classSpellGenerator';
 import { getManagedSpellResourcePlan, normalizeManagedClassResource, getManagedResourceId, changeManagedClassResource } from '../data/classResourceContracts';
 import { toCanonicalSphere, MINSTREL_PITCHES } from '../data/classResourceBanks';
 import { canonical, depleteTempFirst, exactActor, sameExactRef } from './featherSlash';
-import { authoredSupport, catalogueEntry } from './authoredAbilityRegistry';
+import { authoredSupport, catalogueEntry, signedGrantSupport, installedEntries } from './authoredAbilityRegistry';
+import { isSignedGrantId } from './grantAbilityRuntime';
 import { cataloguePinFor } from './catalogueAbility.cjs';
-import { CAPABILITY as AUTHORED, FORMULA_CAPABILITY, AREA_CAPABILITY, FLOW_CAPABILITY, OUTCOME_CAPABILITY, AREA_ROLL_PROCEDURE, AREA_ROLL_UNAPPROVED_REASON, isAreaRollProcedureApproved, MAX_AREA_TARGETS, actionId, isAuthored, isFormula, isArea, isHunterFlow, isOutcome, definitionFromWizard } from './authoredAbility';
+import { CAPABILITY as AUTHORED, CLASS_IDS, FORMULA_CAPABILITY, AREA_CAPABILITY, CHAIN_CAPABILITY, MAX_CHAIN_TARGETS, TWO_TARGET_CAPABILITY, FLOW_CAPABILITY, OUTCOME_CAPABILITY, AREA_ROLL_PROCEDURE, AREA_ROLL_UNAPPROVED_REASON, isAreaRollProcedureApproved, MAX_AREA_TARGETS, actionId, isAuthored, isFormula, isArea, isChain, isTwoTarget, isHunterFlow, isOutcome, definitionFromWizard } from './authoredAbility';
 import { getStore } from '../store/storeRegistry';
 import * as authoredCondition from './authoredCondition';
 import * as authoredEffect from './authoredEffect';
@@ -21,20 +22,41 @@ import { movementCombination } from './sharedConditionProfile';
 import { combatAttributes } from './combatAttributes';
 import { HEALTH_CAPABILITY, isHealth, DETERMINISTIC_CAPABILITY, isDeterministic } from './authoredAbility';
 import { roomResourceProjection } from './actorConsequenceService';
+import * as chainPolicy from './chainPropagationPolicy';
+import { hopExpectation } from './chainPropagation';
 import { resolveQuickDrawOutcome, validateFlowCheckRoll, FLOW_MIN, FLOW_MAX } from './hunterFlow';
+import { classifyTypedDefenses, calculateDamageBreakdown } from './damageSettlement';
+import { validateItemGrantShape, evaluateEquippedItemEligibility } from './itemAbilityEligibility';
+import {
+  normalizeClassId,
+  getSignedDomains,
+  getSignedAdapter,
+  evaluateCast as evaluateClassCast,
+  hasValidClassPayment,
+  formatClassPriceNote,
+  describeClassState,
+  buildCostDisclosure
+} from './classResourceRuntime';
 
 /** Rollback switch (contract F9 rollback): false returns every producer to manual. */
 export const P9_SPELL_EXECUTION = true;
 export const P9_CAPABILITY = 'p9-spell:v1';
 export const ATTRIBUTES = Object.freeze(['strength', 'agility', 'constitution', 'intelligence', 'spirit', 'charisma']);
 export const REFUSED_TOKENS = Object.freeze(['int', 'str', 'agi', 'con', 'spi', 'cha', 'wis', 'dex', 'intellect']);
-export const SUPPORTED_DOMAINS = Object.freeze(['none', 'elementalSpheres', 'musicalNotes', 'devotionGauge', 'hunterFlow']);
+export const SUPPORTED_DOMAINS = Object.freeze(['none', ...getSignedDomains()]);
+export { evaluateClassCast, hasValidClassPayment, formatClassPriceNote, buildCostDisclosure };
 const ABBREVIATION = { strength: 'STR', agility: 'AGI', constitution: 'CON', intelligence: 'INT', spirit: 'SPI', charisma: 'CHA' };
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const onlyKeys = (value, allowed) => isObject(value) && Object.keys(value).every(key => allowed.includes(key));
 const extraKeys = (value, allowed) => isObject(value) ? Object.keys(value).filter(key => !allowed.includes(key)) : [];
 const manual = reason => ({ supported: false, reason });
 const integer = (value, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
+const isTokenHidden = token => Boolean(
+  token?.state?.hiddenFromPlayers ||
+  token?.hiddenFromPlayers ||
+  token?.state?.isHidden ||
+  token?.isHidden
+);
 
 // ── SHA-256 (synchronous, for the pinned definition identity) ───────────────
 const K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
@@ -261,9 +283,16 @@ export function typedClassValue(resource, className, domain) {
     const { current, max, damage, earnedLevels, spentLevels, bonusLevels } = normalized;
     return { type: domain, current, max, damage, earnedLevels, spentLevels, bonusLevels };
   }
+  if (domain === 'hunterFlow') {
+    return { type: domain, flow: normalized.flow ?? normalized.current ?? FLOW_MIN };
+  }
+  const adapter = getSignedAdapter(domain);
+  if (adapter && typeof adapter.extractStateFromCharacter === 'function') {
+    return adapter.extractStateFromCharacter(normalized, className);
+  }
   return null;
 }
-/** Reads the caster's class payment through the unchanged owning planner. */
+/** Reads the caster's class payment through the unchanged owning planner and shared A34 cast evaluator. */
 export function planClassPayment(raw, classResource, className) {
   const normalized = normalizeManagedClassResource(classResource, className);
   const plan = getManagedSpellResourcePlan(raw, normalized, className);
@@ -272,24 +301,33 @@ export function planClassPayment(raw, classResource, className) {
     return { supported: true, domain: 'none', affordable: true, classPayment: null };
   }
   const domain = plan.bank ? plan.id : plan.id === 'devotionGauge' ? 'devotionGauge' : plan.id;
-  if (!SUPPORTED_DOMAINS.includes(domain)) return manual(`${plan.label || domain} payments have no revisioned room home in P9 (stays manual).`);
+  if (!getSignedAdapter(domain)) return manual(`${plan.label || domain} payments have no revisioned room home in P9 (stays manual).`);
   const conflict = encodingConflict(raw, domain);
   if (conflict) return manual(conflict);
   if (getManagedResourceId(normalized, className) !== domain) return manual(`This spell is paid with ${plan.label}; the selected character does not own that resource.`);
   if (!plan.affordable) return { supported: true, domain, affordable: false, reason: `Requires ${plan.label}${plan.bank ? ` (${plan.costs.join(', ') || 'recipe'})` : ` ${Math.max(plan.cost, plan.required)}`}; current class state cannot pay.` };
   const before = typedClassValue(normalized, className, domain);
-  let after, price;
-  if (domain === 'devotionGauge') {
-    let next = normalized;
-    if (plan.cost > 0) next = changeManagedClassResource(next, className, -plan.cost, plan.resourceKey);
-    if (plan.gain > 0) next = changeManagedClassResource(next, className, plan.gain, plan.resourceKey);
-    after = typedClassValue(next, className, domain);
-    price = { cost: plan.cost, gain: plan.gain, required: plan.required };
-  } else {
-    after = typedClassValue(plan.nextResource, className, domain);
-    price = { costs: [...plan.costs], gains: [...plan.gains] };
+  const price = domain === 'devotionGauge'
+    ? { cost: plan.cost, gain: plan.gain, required: plan.required }
+    : { costs: [...plan.costs], gains: [...plan.gains] };
+  const evaluated = evaluateClassCast(domain, { before, price, strictCapacity: false });
+  if (!evaluated.ok) {
+    return {
+      supported: true,
+      domain,
+      affordable: false,
+      reason: evaluated.reason || `Requires ${plan.label}${plan.bank ? ` (${plan.costs.join(', ') || 'recipe'})` : ` ${Math.max(plan.cost, plan.required)}`}; current class state cannot pay.`
+    };
   }
-  return { supported: true, domain, affordable: true, classPayment: { domain, before, after, price }, label: plan.label };
+  return {
+    supported: true,
+    domain,
+    affordable: true,
+    classPayment: { domain, before: evaluated.before, after: evaluated.after, price: evaluated.price },
+    castEffect: evaluated.castEffect,
+    disclosure: evaluated.disclosure,
+    label: plan.label
+  };
 }
 /** M4B: turn the admitted formula's typed price into the existing bank plan. */
 function classPaymentRecord(spec) {
@@ -312,10 +350,9 @@ function authoredPayment(support, character) {
   if (!payment.classPayment || canonical(payment.classPayment.price) !== canonical(support.classPaymentSpec.price) ||
     payment.classPayment.domain !== support.classPaymentSpec.domain) return manual('The existing class planner produced a different typed price; manual play only.');
   if (support.kind === 'effect') {
-    const { domain, before, after, price } = payment.classPayment;
-    const count = value => domain === 'elementalSpheres' ? value.spheres.length : domain === 'musicalNotes' ? value.notes.reduce((a, n) => a + n, 0) : value.current;
-    const delta = domain === 'devotionGauge' ? price.gain - price.cost : price.gains.length - price.costs.length;
-    if (count(after) - count(before) !== delta) return manual('The complete gain does not fit; this composed payment stays manual. Nothing was applied.');
+    const { domain, before, price } = payment.classPayment;
+    const strictCheck = evaluateClassCast(domain, { before, price, strictCapacity: true });
+    if (!strictCheck.ok) return manual(strictCheck.reason || 'The complete gain does not fit; this composed payment stays manual. Nothing was applied.');
   }
   return { ...support, payment };
 }
@@ -328,6 +365,11 @@ export function supportSpell(spellLike, character) {
 }
 function supportSpellUnchecked(spellLike, character) {
   if (!P9_SPELL_EXECUTION) return manual('P9 execution is disabled (rollback); manual play only.');
+  if (isSignedGrantId(spellLike?.id)) {
+    const hp = roomResourceProjection()?.health;
+    const support = signedGrantSupport(spellLike.id, getStore('gameStore')?.getState().multiplayerRoom?.id, character, combatAttributes(character), hp ? { current: hp.current, max: hp.max } : undefined);
+    return support.supported ? authoredPayment(support, character) : support;
+  }
   if (isAuthored(spellLike)) {
     const hp = roomResourceProjection()?.health;
     const support = authoredSupport(spellLike.id, getStore('gameStore')?.getState().multiplayerRoom?.id, character?.class, combatAttributes(character), hp ? { current: hp.current, max: hp.max } : undefined);
@@ -335,19 +377,71 @@ function supportSpellUnchecked(spellLike, character) {
   }
   const raw = resolveOriginalSpell(character?.class, spellLike?.id);
   if (!raw) {
+    const resolveAdmittedEntry = (entry, roomId) => {
+      const hp = roomResourceProjection()?.health;
+      const support = authoredSupport(
+        actionId(entry.definitionRef),
+        roomId,
+        character?.class,
+        combatAttributes(character),
+        hp ? { current: hp.current, max: hp.max } : undefined
+      );
+      return support.supported ? authoredPayment(support, character) : support;
+    };
+    const roomId = getStore('gameStore')?.getState().multiplayerRoom?.id;
+    const roomEntries = (roomId && spellLike?.authoredDefinitionId && typeof installedEntries === 'function')
+      ? installedEntries(roomId)
+          .filter(e => e?.definitionRef?.definitionId === spellLike.authoredDefinitionId && e?.definitionRef?.roomId === roomId)
+          .sort((a, b) => (b.definitionRef?.definitionVersion || 0) - (a.definitionRef?.definitionVersion || 0))
+      : [];
+    const latestActivePcEntry = roomEntries.find(e => !e.revoked && !e.creatureOnly) || null;
     if (isObject(spellLike?.authoredDraft)) {
-      const roomId = getStore('gameStore')?.getState().multiplayerRoom?.id;
-      const classId = spellLike.catalogueSource?.classId
-        || String(character?.class || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase().replace(/ /g, '_')
-        || 'arcanoneer';
+      const rawClassId = spellLike.catalogueSource?.classId || normalizeClassId(character?.class);
+      const classId = CLASS_IDS.includes(rawClassId) ? rawClassId : null;
       const subject = {
         ...spellLike.authoredDraft,
         ...(spellLike.authoredDefinitionId !== undefined ? { authoredDefinitionId: spellLike.authoredDefinitionId } : {}),
         ...(spellLike.catalogueSource !== undefined ? { catalogueSource: spellLike.catalogueSource } : {}),
         authoredDraft: spellLike.authoredDraft
       };
+      if (roomEntries.length) {
+        let matchedActiveEntry = null;
+        let matchedRevokedEntry = null;
+        let matchedCreatureOnly = false;
+        for (const entry of roomEntries) {
+          const entryClassId = entry.canonicalDefinition?.binding?.classId ?? null;
+          const entryCompiled = definitionFromWizard(subject, {
+            roomId,
+            classId: entryClassId,
+            definitionVersion: entry.definitionRef?.definitionVersion ?? 1
+          });
+          if (entryCompiled?.ok && canonical(entryCompiled.definition) === canonical(entry.canonicalDefinition)) {
+            if (entry.revoked) {
+              if (!matchedRevokedEntry) matchedRevokedEntry = entry;
+              continue;
+            }
+            if (entry.creatureOnly) {
+              matchedCreatureOnly = true;
+              continue;
+            }
+            if (!matchedActiveEntry) matchedActiveEntry = entry;
+          }
+        }
+        const matchedEntry = matchedActiveEntry || matchedRevokedEntry;
+        if (matchedEntry && latestActivePcEntry && (latestActivePcEntry.definitionRef?.definitionVersion || 0) > (matchedEntry.definitionRef?.definitionVersion || 0)) {
+          return resolveAdmittedEntry(latestActivePcEntry, roomId);
+        }
+        if (matchedActiveEntry) return resolveAdmittedEntry(matchedActiveEntry, roomId);
+        if (matchedRevokedEntry) return manual('This installed version was revoked. Manual play only.');
+        if (matchedCreatureOnly) return manual('This room admission is for a placed creature only; PC Action Bar casts stay manual (Use Admitted abilities).');
+        return manual('This Wizard spell was edited after GM admission. Re-submit and admit this exact revision, or Use Admitted abilities for the admitted version; unreviewed edits stay manual.');
+      }
       const compiled = definitionFromWizard(subject, { roomId, classId, definitionVersion: 1 });
       if (!compiled.ok) return manual(compiled.reason);
+    } else if (roomEntries.length) {
+      if (latestActivePcEntry) return resolveAdmittedEntry(latestActivePcEntry, roomId);
+      if (roomEntries.some(e => e.revoked)) return manual('This installed version was revoked. Manual play only.');
+      if (roomEntries.some(e => e.creatureOnly)) return manual('This room admission is for a placed creature only; PC Action Bar casts stay manual (Use Admitted abilities).');
     }
     return manual('No original class definition or admitted execution reference for this card. Use Admitted abilities for a GM-admitted Wizard version; other library, formulation and weapon actions stay manual.');
   }
@@ -361,7 +455,8 @@ function supportSpellUnchecked(spellLike, character) {
   const classId = String(character?.class || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase().replace(/ /g, '_');
   const catalogue = roomId && classId ? catalogueEntry(roomId, raw.id, classId, sha256Hex(canonical(raw))) : null;
   if (catalogue) {
-    const support = authoredSupport(actionId(catalogue.definitionRef), roomId, character?.class, combatAttributes(character));
+    const hp = roomResourceProjection()?.health;
+    const support = authoredSupport(actionId(catalogue.definitionRef), roomId, character?.class, combatAttributes(character), hp ? { current: hp.current, max: hp.max } : undefined);
     if (!support.supported) return support;
     return authoredPayment(support, character);
   }
@@ -438,6 +533,14 @@ export function sourcePools(token) {
   const c = token?.character || {};
   return { ap: { current: c.actionPoints?.current, temp: c.tempActionPoints || 0 }, mana: { current: c.mana?.current, temp: c.tempMana || 0 } };
 }
+/** HP pool for either a creature token or a primary PC attachment. */
+export function actorHpValues(token, kind) {
+  if (kind === 'character') {
+    const h = token?.character?.health || {};
+    return { current: h.current, temp: token?.character?.tempHealth || 0, max: h.max };
+  }
+  return { current: token?.state?.currentHp, temp: token?.state?.tempHealth || 0, max: token?.state?.maxHp ?? token?.stats?.maxHp };
+}
 export function affordable(pools, price) {
   return ['ap', 'mana'].every(pool => price[pool] === 0 || (Number.isFinite(pools[pool].current) && pools[pool].current + pools[pool].temp >= price[pool]));
 }
@@ -463,12 +566,31 @@ const ownerControl = {
   class_home_required: ' Review the current class resource value and approve again.',
   insufficient_resources: ' Review the current AP and mana and approve again.',
   owner_reapproval_required: ' Review the changed terms and approve again with the retained dice.',
+  chain_target_order_mismatch: ' The nearest-enemy chain order changed; review the planned order and approve again with the retained dice.',
+  chain_target_capacity_exceeded: ' A Chain runs the primary plus at most two additional targets; deselect the extra targets and approve again.',
   stale_area_placement: ' Re-aim the placed area on the current map state, then approve again with the retained dice.',
   area_origin_out_of_range: ' Place the area origin inside the authored range from the caster, then approve again.',
   area_direction_required: ' Set a non-zero line aim direction on the map, then approve again.',
+  target_out_of_range: ' Choose an eligible target within the ability\'s range and submit a fresh action.',
   target_out_of_range: ' Choose an eligible target within the spell\'s authored range and approve again.',
   target_not_lowest_hp: ' Review the current lowest-HP eligible target in range and approve again.',
-  no_eligible_target_in_range: ' Move into range of an eligible target or have one enter range, then approve again.'
+  no_eligible_target_in_range: ' Move into range of an eligible target or have one enter range, then approve again.',
+  item_grant_required: ' Equip the granting item copy and use its action from that item.',
+  item_grant_ineligible: ' Equip the granting item copy in an eligible slot and try again.',
+  item_not_equipped: ' Equip the granting item copy first, then use its action from that item.',
+  item_copy_mismatch: ' Equip the exact granting item copy before approving.',
+  item_broken: ' Repair the granting item before using its ability.',
+  item_slot_disabled: ' Free the off-hand slot from the two-handed weapon before using this item ability.',
+  item_ability_mismatch: ' Refresh room admission and use the item copy that carries this exact ability.',
+  grant_not_eligible: ' Learn the granting talent rank (and prerequisites) or select the granting heritage before casting.',
+  grant_eligibility_changed: ' Your talent rank or heritage selection changed while pending; review the updated grant before approving again.',
+  grant_rank_unsupported: ' This talent rank introduces mechanics that are not yet automated in shared combat.',
+  grant_rank_mismatch: ' Re-open the grant from your current character sheet so it binds your current learned rank.',
+  material_requirement_unmet: ' Add the missing reusable focus (or equip it) or the missing ingredient quantity in your private inventory, then approve again. A reusable focus stays owned; a consumed ingredient is deducted only when the cast is accepted.',
+  approval_material_requirement_unmet: ' The required focus or ingredient quantity was removed while approval was pending, so nothing was spent. Restore it in your private inventory and submit a fresh approval.',
+  verbal_component_blocked: ' Remove Silenced before casting a spell with a Verbal component.',
+  somatic_component_blocked: ' Remove Bound Hands or free a casting hand before casting a spell with a Somatic component.',
+  component_requirement_unmet: ' Remove the blocking Silenced or Bound Hands condition (or free a casting hand), then approve again.'
 };
 const gmControl = {
   effect_schedule_unavailable: ' Enable the existing authenticated turn tracking with this exact target in the roster, or resolve this attempt manually; no new command is sent automatically.',
@@ -479,7 +601,24 @@ const gmControl = {
   cooldown_capacity: ' The retained cooldown capacity is full; the GM must resolve this cooldown manually.',
   actor_not_found: ' The owner must select the exact current attachment and approve again; this confirmation is not replaced automatically.',
   actor_binding_conflict: ' The owner must select the exact current attachment and approve again; this confirmation is not replaced automatically.',
-  secondary_attachment: ' The owner must select the exact current attachment and approve again; this confirmation is not replaced automatically.'
+  secondary_attachment: ' The owner must select the exact current attachment and approve again; this confirmation is not replaced automatically.',
+  item_grant_required: ' The granting item is required and was not present; this approval cannot resolve.',
+  item_grant_ineligible: ' The granting item is no longer eligible; this approval cannot resolve.',
+  item_not_equipped: ' The granting item was unequipped; this approval is closed and cannot resolve.',
+  item_copy_mismatch: ' The equipped item copy changed; this approval is closed and cannot resolve.',
+  item_broken: ' The granting item is broken; this approval is closed and cannot resolve.',
+  item_slot_disabled: ' The granting off-hand slot is disabled; this approval is closed and cannot resolve.',
+  item_ability_mismatch: ' The granting item ability changed; this approval is closed and cannot resolve.',
+  grant_not_eligible: ' The character does not currently hold this talent rank or heritage grant; this approval cannot resolve.',
+  grant_eligibility_changed: ' The character\'s talent rank, prerequisite, or ancestry changed before confirmation; this approval is closed and nothing was applied or spent.',
+  grant_rank_unsupported: ' The character\'s current talent rank is not supported for automated room execution.',
+  grant_rank_mismatch: ' The character\'s learned rank changed since this approval was prepared; close it and approve again.',
+  material_requirement_unmet: ' A required linked material reagent or focus is missing from the caster\'s private holdings; this approval is closed with zero spend and effects.',
+  approval_material_requirement_unmet: ' This approval was closed because a required reagent became unavailable; the owner must replenish and submit a fresh approval.',
+  verbal_component_blocked: ' A Verbal component condition prevents casting; this approval is closed with zero spend and effects.',
+  somatic_component_blocked: ' A Somatic component condition prevents casting; this approval is closed with zero spend and effects.',
+  component_requirement_unmet: ' A spell component requirement was not met; this approval is closed with zero spend and effects.',
+  target_out_of_range: ' Move the target back inside range or cancel this pending action and submit a fresh legal action.'
 };
 const gmFallback = {
   effect_schedule_unavailable: 'Structured expiry needs active authenticated turn tracking with this target in the exact roster (and schedule capacity)',
@@ -490,7 +629,24 @@ const gmFallback = {
   cooldown_capacity: 'The retained cooldown capacity is full',
   actor_not_found: 'The exact source or target is missing, replaced or no longer bound',
   actor_binding_conflict: 'The exact source or target is missing, replaced or no longer bound',
-  secondary_attachment: 'The exact source or target is missing, replaced or no longer bound'
+  secondary_attachment: 'The exact source or target is missing, replaced or no longer bound',
+  item_grant_required: 'An eligible equipped granting item copy is required',
+  item_grant_ineligible: 'The granting item copy is no longer eligible',
+  item_not_equipped: 'The granting item copy is no longer equipped',
+  item_copy_mismatch: 'The equipped item does not match the exact granting item copy',
+  item_broken: 'The granting item copy is broken',
+  item_slot_disabled: 'The granting item slot is disabled',
+  item_ability_mismatch: 'The granting item copy no longer matches the admitted ability',
+  grant_not_eligible: 'The character does not hold the required talent rank or heritage grant',
+  grant_eligibility_changed: 'The character\'s talent rank or heritage grant eligibility changed while pending',
+  grant_rank_unsupported: 'The learned talent rank uses effects that stay manual in shared rooms',
+  grant_rank_mismatch: 'The approval version does not match the character\'s current learned rank',
+  material_requirement_unmet: 'A required linked material component is missing from private inventory holdings',
+  approval_material_requirement_unmet: 'A required linked material component was removed while approval was pending',
+  verbal_component_blocked: 'A Verbal casting component requirement is currently blocked',
+  somatic_component_blocked: 'A Somatic casting component requirement is currently blocked',
+  component_requirement_unmet: 'A spell component requirement is currently unmet',
+  target_out_of_range: 'Target is out of range of the ability'
 };
 export const OWNER_REAPPROVAL_TEXT = 'The server closed this approval before acceptance because its terms changed. Nothing was applied or spent. Review the changed terms and the retained dice, then approve again.';
 export function ownerRefusal(firstSubmission, code, detail = '') {
@@ -521,19 +677,68 @@ export function gmRefusal(isRetry, code, detail = '') {
   if (['stale_actor_revision', 'insufficient_resources'].includes(code)) return { phase: 'retry', message: `Actors changed (${codeLabel(code)}). Nothing was applied or charged; review and accept again.` };
   return { phase: 'refused', message: `Refused (${codeLabel(code)}); nothing was applied.` };
 }
-export function buildApproval({ support, tokens, sourceRef, targetRef, targetRefs, areaOrigin, areaTarget, roomId, mapId, actionEpoch, baseCommitSequence, roll, flowCheck, approvalId, triggerOfferId, outcome, chosenBranch }) {
+export function buildApproval(args) {
+  const payload = buildApprovalPayload(args);
+  if (Array.isArray(args?.support?.materials) && args.support.materials.length > 0 && !payload.materials) {
+    return Object.freeze(JSON.parse(JSON.stringify({ ...payload, materials: args.support.materials })));
+  }
+  return payload;
+}
+function buildApprovalPayload({ support, tokens, sourceRef, targetRef, targetRefs, areaOrigin, areaTarget, roomId, mapId, actionEpoch, baseCommitSequence, roll, rolls, flowCheck, approvalId, triggerOfferId, outcome, chosenBranch, itemGrant }) {
   if (triggerOfferId !== undefined && !/^[0-9a-f]{64}$/.test(triggerOfferId)) throw Error('The selected trigger offer is malformed; nothing submitted.');
   const source = exactActor(tokens, sourceRef, roomId, mapId);
   if (sourceRef.kind !== 'character') throw Error('The caster must be your exact primary character attachment.');
+  if (itemGrant !== undefined && itemGrant !== null) {
+    const shape = validateItemGrantShape(itemGrant);
+    if (!shape.ok) throw Error(shape.reason);
+    const check = evaluateEquippedItemEligibility({ equipment: source.character?.equipment, grant: itemGrant });
+    if (!check.eligible) throw Error(`${check.reason} Nothing submitted.`);
+  }
+  if (support?.isTwoTarget || isTwoTarget({ spell: support })) {
+    if (!support?.supported || !support.payment?.affordable) throw Error(support?.payment?.reason || 'This spell cannot be paid right now.');
+    if (!affordable(sourcePools(source), support.price)) throw Error('Insufficient AP or mana (temporary pools count first); nothing submitted.');
+    if (!Array.isArray(targetRefs) || targetRefs.length !== 2) throw Error('Choose one enemy target for damage and one ally target for healing.');
+    const [dmgRef, healRef] = targetRefs;
+    const healPc = healRef?.kind === 'character';
+    for (const [label, tRef] of [['damage', dmgRef], ['healing', healRef]]) {
+      if (!tRef || typeof tRef !== 'object') throw Error(`Choose a valid bound ${label} target.`);
+      if (sameExactRef(sourceRef, tRef)) throw Error('Two-target immediate spells require two distinct targets.');
+      if (label === 'damage' && tRef.kind !== 'creature') throw Error('The damage component must target one creature.');
+      if (label === 'healing' && tRef.kind !== 'creature' && !(healPc && tRef.kind === 'character')) throw Error('Choose one creature or one allied player character for the healing component.');
+      if (tRef.mapId !== mapId) throw Error('Both targets must be on the caster’s map.');
+      const tok = exactActor(tokens, tRef, roomId, mapId);
+      if (tok?.state?.hiddenFromPlayers === true || tok?.hiddenFromPlayers === true || tok?.state?.isHidden === true || tok?.isHidden === true) {
+        throw Error('Choose exact visible bound targets on the current map.');
+      }
+    }
+    if (healPc && support.twoTargetTerms?.healing?.targeting?.restriction !== 'ally') {
+      throw Error('Only an allied player character may be healed by a two-target cast.');
+    }
+    if (sameExactRef(dmgRef, healRef)) throw Error('Damage and healing components must target two different actors.');
+    if (!rolls?.damage || rolls.damage.reading !== support.readings?.damage?.reading) throw Error('Record one roll for the damage component first.');
+    if (!rolls?.healing || rolls.healing.reading !== support.readings?.healing?.reading) throw Error('Record one roll for the healing component first.');
+    if (!Number.isSafeInteger(baseCommitSequence) || baseCommitSequence < 0) throw Error('Current room snapshot required (commit sequence).');
+    return Object.freeze(JSON.parse(JSON.stringify({
+      version: 1, roomId, approvalId, actionEpoch, baseCommitSequence, source: sourceRef, targets: [dmgRef, healRef],
+      twoTargetTerms: support.twoTargetTerms,
+      spell: { definitionId: support.definitionId, definitionHash: support.definitionHash, name: support.name, kind: 'two-target', damageTypes: support.damageTypes },
+      roll: null, rolls: { damage: rolls.damage, healing: rolls.healing }, price: support.price, classPayment: null,
+      ...(triggerOfferId ? { triggerOfferId } : {}),
+      ...(itemGrant ? { itemGrant } : {})
+    })));
+  }
   if (support?.isArea || String(support?.definitionHash || '').startsWith(`${AREA_CAPABILITY}/`)) {
     if (!isAreaRollProcedureApproved()) throw Error(AREA_ROLL_UNAPPROVED_REASON);
     if (!support?.supported || !support.payment?.affordable) throw Error(support?.payment?.reason || 'This spell cannot be paid right now.');
     if (!affordable(sourcePools(source), support.price)) throw Error('Insufficient AP or mana (temporary pools count first); nothing submitted.');
-    if (support.areaTerms?.aoeShape === 'line') {
+    if (support.areaTerms?.aoeShape === 'line' || support.areaTerms?.aoeShape === 'cone') {
+      const isCone = support.areaTerms?.aoeShape === 'cone';
       if (!areaOrigin || !Number.isFinite(areaOrigin.x) || !Number.isFinite(areaOrigin.y) ||
           !areaTarget || !Number.isFinite(areaTarget.x) || !Number.isFinite(areaTarget.y) ||
           Math.hypot(areaTarget.x - areaOrigin.x, areaTarget.y - areaOrigin.y) <= 1e-6) {
-        throw Error('Aim the line direction on the map before approving (it starts at the caster).');
+        throw Error(isCone
+          ? 'Aim the 90° cone from the caster’s centre before approving.'
+          : 'Aim the line direction on the map before approving (it starts at the caster).');
       }
     }
     if (!Array.isArray(targetRefs) || targetRefs.length < 1) throw Error('Select at least one creature target in the placed area first.');
@@ -562,8 +767,42 @@ export function buildApproval({ support, tokens, sourceRef, targetRef, targetRef
       spell: { definitionId: support.definitionId, definitionHash: support.definitionHash, name: support.name, kind: support.kind, damageTypes: support.damageTypes },
       areaTerms: support.areaTerms, areaRollProcedure: AREA_ROLL_PROCEDURE,
       ...(areaOrigin && Number.isFinite(areaOrigin.x) && Number.isFinite(areaOrigin.y) ? { areaOrigin: { x: areaOrigin.x, y: areaOrigin.y } } : {}),
-      ...(support.areaTerms?.aoeShape === 'line' && areaTarget && Number.isFinite(areaTarget.x) && Number.isFinite(areaTarget.y) ? { areaTarget: { x: areaTarget.x, y: areaTarget.y } } : {}),
+      ...((support.areaTerms?.aoeShape === 'line' || support.areaTerms?.aoeShape === 'cone') && areaTarget && Number.isFinite(areaTarget.x) && Number.isFinite(areaTarget.y) ? { areaTarget: { x: areaTarget.x, y: areaTarget.y } } : {}),
       roll, price: support.price, classPayment: support.payment.classPayment, ...(triggerOfferId ? { triggerOfferId } : {}),
+      ...(itemGrant ? { itemGrant } : {}),
+      ...(support.rollAttributes && Object.keys(support.rollAttributes).length ? {
+        rollAttributes: support.rollAttributes,
+        formulaSourceRevision: source.state.actorContract.revision,
+        formulaSourceHash: sha256Hex(canonical({ character: source.character, conditions: source.state?.conditions || [] }))
+      } : {})
+    })));
+  }
+  if (support?.isChain || String(support?.definitionHash || '').startsWith(`${CHAIN_CAPABILITY}/`)) {
+    if (!chainPolicy.approved()) throw Error(chainPolicy.UNAPPROVED_REASON);
+    if (!support?.supported || !support.payment?.affordable) throw Error(support?.payment?.reason || 'This spell cannot be paid right now.');
+    if (!affordable(sourcePools(source), support.price)) throw Error('Insufficient AP or mana (temporary pools count first); nothing submitted.');
+    if (!Array.isArray(targetRefs) || targetRefs.length < 1) throw Error('Select at least one creature target for the chain spell first.');
+    const cap = Math.min(MAX_CHAIN_TARGETS, 1 + (support.chainTerms?.maxJumps || 0));
+    if (targetRefs.length > MAX_CHAIN_TARGETS || targetRefs.length > cap) {
+      throw Error(`chain_target_capacity_exceeded: Chain limit of ${cap} creature targets exceeded; deselect targets before approving.`);
+    }
+    targetRefs.forEach((tRef, idx) => {
+      if (!tRef || typeof tRef !== 'object') throw Error('Choose exact bound creature targets.');
+      if (sameExactRef(sourceRef, tRef)) throw Error('source_in_targets: Caster cannot be included in chain targets.');
+      if (tRef.kind !== 'creature') throw Error('unsupported_area_target_kind: Chain execution supports creature targets only; PC targets are excluded.');
+      if (tRef.mapId !== mapId) throw Error('cross_map_target: Every chain target must be on the caster map.');
+      const targetToken = exactActor(tokens, tRef, roomId, mapId);
+      if (isTokenHidden(targetToken)) throw Error('Choose an exact bound room actor on the current map.');
+      if (targetRefs.slice(0, idx).some(other => sameExactRef(other, tRef))) throw Error('duplicate_target_actor: Chain spells cannot revisit the same target.');
+    });
+    if (!roll || roll.reading !== support.reading.reading) throw Error('Record one roll for this exact formula first.');
+    if (!Number.isSafeInteger(baseCommitSequence) || baseCommitSequence < 0) throw Error('Current room snapshot required (commit sequence).');
+    return Object.freeze(JSON.parse(JSON.stringify({
+      version: 1, roomId, approvalId, actionEpoch, baseCommitSequence, source: sourceRef, targets: targetRefs,
+      spell: { definitionId: support.definitionId, definitionHash: support.definitionHash, name: support.name, kind: support.kind, damageTypes: support.damageTypes },
+      chainTerms: support.chainTerms,
+      roll, price: support.price, classPayment: null, ...(triggerOfferId ? { triggerOfferId } : {}),
+      ...(itemGrant ? { itemGrant } : {}),
       ...(support.rollAttributes && Object.keys(support.rollAttributes).length ? {
         rollAttributes: support.rollAttributes,
         formulaSourceRevision: source.state.actorContract.revision,
@@ -596,7 +835,8 @@ export function buildApproval({ support, tokens, sourceRef, targetRef, targetRef
       spell: { definitionId: support.definitionId, definitionHash: support.definitionHash, name: support.name, kind: 'channeled', damageTypes: support.damageTypes || [] },
       channelTerms: support.channelTerms,
       roll: null, price: support.price, classPayment: null,
-      ...(triggerOfferId ? { triggerOfferId } : {})
+      ...(triggerOfferId ? { triggerOfferId } : {}),
+      ...(itemGrant ? { itemGrant } : {})
     })));
   }
   if (outcomeSpell) {
@@ -626,7 +866,8 @@ export function buildApproval({ support, tokens, sourceRef, targetRef, targetRef
       outcome: resolvedOutcome.outcome,
       chosenBranch: resolvedOutcome.branch,
       roll, price: support.price, classPayment: null,
-      ...(triggerOfferId ? { triggerOfferId } : {})
+      ...(triggerOfferId ? { triggerOfferId } : {}),
+      ...(itemGrant ? { itemGrant } : {})
     })));
   }
   if (composed && (sameExactRef(sourceRef, targetRef) || targetRef.kind !== 'creature')) throw Error('Choose one distinct exact bound creature target.');
@@ -653,18 +894,25 @@ export function buildApproval({ support, tokens, sourceRef, targetRef, targetRef
     }
     const preRollFlow = source.committedHunterFlow;
     if (!Number.isSafeInteger(preRollFlow) || preRollFlow < FLOW_MIN || preRollFlow > FLOW_MAX) throw Error('Hunter Flow is not confirmed for this actor.');
-    const outcome = resolveQuickDrawOutcome({ preRollFlow, flowDice: flowFaces, hit: true, baseRollTotal: roll?.total ?? 0 });
+    const outcome = evaluateClassCast('hunterFlow', {
+      before: { type: 'hunterFlow', flow: preRollFlow },
+      price: { kind: 'flow-check' },
+      castInput: { mode: flowCheck.mode, dice: [{ sides: 6, faces: flowFaces }] },
+      roll,
+      hit: true
+    });
     validatedFlowCheck = { mode: flowCheck.mode, dice: [{ sides: 6, faces: flowFaces }] };
     hunterClassPayment = {
       domain: 'hunterFlow',
-      before: { type: 'hunterFlow', flow: preRollFlow },
-      after: { type: 'hunterFlow', flow: outcome.flowResult.postRollFlow },
-      price: { kind: 'flow-check' }
+      before: outcome.before,
+      after: outcome.after,
+      price: outcome.price
     };
   }
   return Object.freeze(JSON.parse(JSON.stringify({ version: 1, roomId, approvalId, actionEpoch, baseCommitSequence, source: sourceRef, target: targetRef,
     spell: { definitionId: support.definitionId, definitionHash: support.definitionHash, name: support.name, kind: support.kind, damageTypes: support.damageTypes },
     roll: condition || (bundle && !direct) ? null : roll, price: support.price, classPayment: hunterClassPayment, ...(triggerOfferId ? { triggerOfferId } : {}),
+    ...(itemGrant ? { itemGrant } : {}),
     ...(hunterFlowAction ? { flowCheck: validatedFlowCheck } : {}),
     ...(condition ? { conditionTerms: { conditionKey: 'stunned', timing: support.timing } } : {}), ...(bundle ? { effectTerms: support.effectTerms } : {}),
     ...(composed ? { effectTerms: support.effectTerms, disclosure: support.disclosure, rollAttributes: support.rollAttributes } : {}),
@@ -677,10 +925,33 @@ export function buildApproval({ support, tokens, sourceRef, targetRef, targetRef
     ...(formula ? { rollAttributes: support.rollAttributes, formulaSourceRevision: source.state.actorContract.revision,
       formulaSourceHash: sha256Hex(canonical({ character: source.character, conditions: source.state?.conditions || [] })) } : {}) })));
 }
-export function planSpellCommand({ approval, contentHash, tokens, roomId, mapId, finalAmount, reason = '', adjudicated, resolution, branch, targetOutcomes, hit }) {
+/** A05 / A43: classify typed defenses (eligible equipment DR, lone flat DR, published 25/50/100 tiers in signed order) for single-target immediate damage spells. */
+export function classifySpellDefenses({ approval, target, loaded, bundled, abilities = [], equipmentBlock = null, rollOutcome = 'hit', bundledDataLoaded = true }) {
+  if (!approval || approval.spell?.kind !== 'damage') return null;
+  return classifyTypedDefenses({
+    proposed: approval.roll?.total ?? 0,
+    damageTypes: approval.spell.damageTypes,
+    rollOutcome,
+    target,
+    loaded,
+    bundled,
+    abilities,
+    equipmentBlock,
+    bundledDataLoaded
+  });
+}
+
+export function planSpellCommand({ approval, contentHash, tokens, roomId, mapId, finalAmount, reason = '', adjudicated, resolution, branch, targetOutcomes, twoTargetOutcomes, hit, defense = null, verdict = null, verdictNote = '', tieRulings }) {
+  if (isTwoTarget(approval)) {
+    return planTwoTargetSpellCommand({ approval, contentHash, tokens, roomId, mapId, adjudicated, twoTargetOutcomes });
+  }
   if (isArea(approval)) {
     if (!isAreaRollProcedureApproved()) throw Error(AREA_ROLL_UNAPPROVED_REASON);
     return planAreaSpellCommand({ approval, contentHash, tokens, roomId, mapId, adjudicated, targetOutcomes });
+  }
+  if (isChain(approval)) {
+    if (!chainPolicy.approved()) throw Error(chainPolicy.UNAPPROVED_REASON);
+    return planChainSpellCommand({ approval, contentHash, tokens, roomId, mapId, adjudicated, targetOutcomes, hit, tieRulings });
   }
   if (classEffect.isClassEffect(approval)) return planClassEffectCommand({ approval, contentHash, tokens, roomId, mapId, finalAmount, reason, adjudicated, branch });
   if (authoredEffect.isEffect(approval)) return planEffectCommand({ approval, contentHash, tokens, roomId, mapId, finalAmount, reason, adjudicated, resolution, branch });
@@ -707,7 +978,25 @@ export function planSpellCommand({ approval, contentHash, tokens, roomId, mapId,
     if (typeof hit !== 'boolean') throw Error('Record whether Quick Draw hit or missed first.');
     if (!hit && finalAmount !== 0) throw Error('Quick Draw miss must deal 0 final damage (D-S1).');
   }
-  if (!hunterFlowAction && (typeof reason !== 'string' || reason.length > 2000 || (finalAmount !== approval.roll.total && !reason.trim()))) throw Error('Explain the adjustment from the recorded total.');
+  const outcomeSpell = isOutcome(approval);
+  const effectiveKind = outcomeSpell ? approval.chosenBranch?.effect?.kind : approval.spell.kind;
+  let defenseRecord = null;
+  let expectedBaseline = approval.roll.total;
+  if (defense && effectiveKind === 'damage' && !hunterFlowAction && !outcomeSpell) {
+    const categories = [...new Set((defense.manual || []).map(item => item.source))];
+    if (categories.length && !['not-applicable', 'applied-in-final'].includes(verdict)) {
+      throw Error('Choose one verdict for the listed defenses.');
+    }
+    defenseRecord = {
+      damageType: approval.spell.damageTypes?.[0] || '',
+      automated: defense.automated || null,
+      afterDefense: defense.afterDefense,
+      manual: categories,
+      ruling: categories.length ? { verdict, note: String(verdictNote || '').slice(0, 300) } : null
+    };
+    expectedBaseline = defenseRecord.afterDefense;
+  }
+  if (!hunterFlowAction && (typeof reason !== 'string' || reason.length > 2000 || (finalAmount !== expectedBaseline && !reason.trim()))) throw Error('Explain the adjustment from the recorded total.');
   if (hunterFlowAction && (typeof reason !== 'string' || reason.length > 2000)) throw Error('Explain the adjustment from the recorded total.');
   // Direct-damage save: the GM records one owner-approved outcome; the amount applied is derived from the GM's final amount by the
   // shared rule (the server re-derives it and refuses any other number).
@@ -720,9 +1009,22 @@ export function planSpellCommand({ approval, contentHash, tokens, roomId, mapId,
   for (const pool of ['ap', 'mana']) if (approval.price[pool] > 0) payment[pool] = depleteTempFirst(pools[pool].current, pools[pool].temp, approval.price[pool], true);
   const targetValues = approval.target.kind === 'character' ? { current: target.character?.health?.current, temp: target.character?.tempHealth || 0, max: target.character?.health?.max }
     : { current: target.state?.currentHp, temp: target.state?.tempHealth || 0, max: target.state?.maxHp ?? target.stats?.maxHp };
-  const outcomeSpell = isOutcome(approval);
-  const effectiveKind = outcomeSpell ? approval.chosenBranch?.effect?.kind : approval.spell.kind;
-  const hp = effectiveKind === 'damage' ? depleteTempFirst(targetValues.current, targetValues.temp, appliedAmount)
+  const isImmediateDamage = effectiveKind === 'damage' && !outcomeSpell && !hunterFlowAction;
+  const breakdown = isImmediateDamage && Number.isFinite(targetValues.current) ? calculateDamageBreakdown({
+    route: 'wizard-spell',
+    damageTypes: approval.spell.damageTypes,
+    roll: approval.roll,
+    rollOutcome: 'hit',
+    proposed: approval.roll.total,
+    defense: defense || null,
+    gmFinalAmount: finalAmount,
+    adjustmentReason: reason.trim(),
+    save,
+    saveBranch: save ? branch : null,
+    beforeHp: { current: targetValues.current, temp: targetValues.temp }
+  }) : null;
+  const hp = breakdown ? breakdown.finalHp
+    : effectiveKind === 'damage' ? depleteTempFirst(targetValues.current, targetValues.temp, appliedAmount)
     : { current: Math.min(targetValues.max, targetValues.current + finalAmount), temp: targetValues.temp };
   if (![hp.current, hp.temp].every(Number.isFinite)) throw Error('Target resources are unavailable; refresh the room snapshot.');
   const self = sameExactRef(approval.source, approval.target);
@@ -747,8 +1049,11 @@ export function planSpellCommand({ approval, contentHash, tokens, roomId, mapId,
         ...(isHealth(approval) ? { rollHealth: approval.rollHealth, actualHealing: effectiveKind === 'healing' ? hp.current - targetValues.current : undefined } : {}),
         ...(((self && approval.source.kind === 'creature') || approval.target.kind === 'character') && effectiveKind === 'healing' ? { actualHealing: hp.current - targetValues.current } : {}),
         damageTypes: outcomeSpell ? (approval.chosenBranch?.effect?.damageTypes || []) : approval.spell.damageTypes, spellName: approval.spell.name, ...names, gmConfirmed: true,
-        ...(save ? { save, branch, appliedAmount } : {}) }),
-      finalAmount, adjustmentReason: reason.trim() } } };
+        ...(save ? { save, branch, appliedAmount } : {}),
+        ...(defenseRecord ? { defense: defenseRecord } : {}),
+        ...(breakdown ? { settlement: breakdown.settlement } : {}) }),
+      finalAmount, adjustmentReason: reason.trim() } },
+    ...(breakdown ? { breakdown } : {}) };
 }
 /** A10: one command for the whole bundle — payment, optional direct HP change and the canonical effect. */
 function planEffectCommand({ approval, contentHash, tokens, roomId, mapId, finalAmount, reason, adjudicated, resolution, branch }) {
@@ -895,16 +1200,174 @@ function planAreaSpellCommand({ approval, contentHash, tokens, roomId, mapId, ad
         areaTerms: approval.areaTerms, targets: recordedTargets, gmConfirmed: true }),
       finalAmount: totalFinalAmount, adjustmentReason: reasons.join('; ').slice(0, 2000) } } };
 }
+function planChainSpellCommand({ approval, contentHash, tokens, roomId, mapId, adjudicated, targetOutcomes, hit, tieRulings }) {
+  if (adjudicated !== true) throw Error('GM must explicitly adjudicate legality, hop range, visibility, exact ties, and per-hop outcomes.');
+  // PROP-CHAIN-1: the GM confirms the primary target as hit or missed. A miss stops the chain; a hit continues even when temporary HP absorbs it.
+  if (typeof hit !== 'boolean') throw Error('GM must confirm whether the primary target was hit or missed (a miss stops the chain).');
+  if (!chainPolicy.APPROVED_EFFECT_KINDS.includes(approval.spell.kind)) throw Error(chainPolicy.OUT_OF_SCOPE_REASON);
+  if (!Array.isArray(targetOutcomes) || targetOutcomes.length !== approval.targets.length) throw Error('Enter the adjudicated outcome for every hop target in order.');
+  // Exact ties are the GM's to decide. A ruling is recorded only when it names exactly the target the owner approved at that hop.
+  const rulings = [];
+  if (tieRulings !== undefined) {
+    if (!Array.isArray(tieRulings) || tieRulings.length > approval.targets.length) throw Error('Tie rulings must name a hop and its approved target.');
+    for (const ruling of tieRulings) {
+      const idx = ruling?.hopIndex;
+      if (!Number.isSafeInteger(idx) || idx < 1 || idx >= approval.targets.length || !sameExactRef(ruling.ref, approval.targets[idx])) {
+        throw Error('A tie ruling that differs from the approved target order needs a fresh owner approval; nothing was submitted.');
+      }
+      rulings.push({ hopIndex: idx, ref: approval.targets[idx] });
+    }
+  }
+  const source = exactActor(tokens, approval.source, roomId, mapId);
+  const pools = sourcePools(source), payment = {};
+  for (const pool of ['ap', 'mana']) if (approval.price[pool] > 0) payment[pool] = depleteTempFirst(pools[pool].current, pools[pool].temp, approval.price[pool], true);
+  if (!Object.keys(payment).length) payment.ap = depleteTempFirst(pools.ap.current, pools.ap.temp, 0, true);
+  const entries = [{ ref: approval.source, expectedRevision: source.state.actorContract.revision, finalResources: payment }];
+  const recordedTargets = [], reasons = [];
+  let totalFinalAmount = 0;
+  for (let i = 0; i < approval.targets.length; i++) {
+    const tRef = approval.targets[i], outcome = targetOutcomes[i];
+    if (!outcome || !sameExactRef(outcome.ref || tRef, tRef)) throw Error('Per-hop outcomes must match the approved chain target order.');
+    const { reached, proposedAmount } = hopExpectation(approval.roll.total, i, approval.chainTerms.decayPercent, hit);
+    const missed = hit === false && (i === 0 || !reached);
+    // A missed primary and every target after it carry exactly 0 and need no explanation; they are never reached.
+    const amt = missed ? 0 : (outcome.finalAmount !== undefined ? outcome.finalAmount : proposedAmount);
+    const rsn = missed && i > 0 ? '' : (typeof outcome.adjustmentReason === 'string' ? outcome.adjustmentReason : '');
+    if (!integer(amt, 0, 100000)) throw Error('Enter a whole, nonnegative final amount for each chain target.');
+    if (rsn.length > 500 || (!missed && amt !== proposedAmount && !rsn.trim())) throw Error('Explain any per-hop adjustment from the decayed roll total.');
+    const target = exactActor(tokens, tRef, roomId, mapId);
+    const values = { current: target.state?.currentHp, temp: target.state?.tempHealth || 0, max: target.state?.maxHp ?? target.stats?.maxHp };
+    const hp = approval.spell.kind === 'damage' ? depleteTempFirst(values.current, values.temp, amt)
+      : { current: Math.min(values.max, values.current + amt), temp: values.temp };
+    if (![hp.current, hp.temp].every(Number.isFinite)) throw Error('Target resources are unavailable; refresh the room snapshot.');
+    entries.push({ ref: tRef, expectedRevision: target.state.actorContract.revision, finalResources: { hp } });
+    recordedTargets.push({ ref: tRef, hopIndex: i, reached, proposedAmount, finalAmount: amt, adjustmentReason: rsn.trim() });
+    totalFinalAmount += amt;
+    if (rsn.trim()) reasons.push(rsn.trim());
+  }
+  return { entries, extra: { source: approval.source, targets: approval.targets, approval: { approvalId: approval.approvalId, contentHash },
+    adjudication: { definitionId: approval.spell.definitionId, definitionVersionOrHash: approval.spell.definitionHash,
+      chosenResult: JSON.stringify({ capability: CHAIN_CAPABILITY, approvalId: approval.approvalId, kind: approval.spell.kind,
+        roll: approval.roll, damageTypes: approval.spell.damageTypes,
+        spellName: approval.spell.name, sourceName: source.character?.name || source.name || source.id,
+        chainTerms: approval.chainTerms, primaryHit: hit, targets: recordedTargets, ...(rulings.length ? { tieRulings: rulings } : {}), gmConfirmed: true }),
+      finalAmount: totalFinalAmount, adjustmentReason: reasons.join('; ').slice(0, 2000) } } };
+}
+function planTwoTargetSpellCommand({ approval, contentHash, tokens, roomId, mapId, adjudicated, twoTargetOutcomes, resolution }) {
+  if (adjudicated !== true) throw Error('GM must explicitly adjudicate per-component legality, range, defense and mitigation for both targets.');
+  const dmgOut = twoTargetOutcomes?.damage, healOut = twoTargetOutcomes?.healing;
+  if (!dmgOut || !healOut) throw Error('Enter the adjudicated outcome for both damage and healing components.');
+  const dmgAmt = dmgOut.finalAmount, dmgReason = typeof dmgOut.adjustmentReason === 'string' ? dmgOut.adjustmentReason : '';
+  const healAmt = healOut.finalAmount, healReason = typeof healOut.adjustmentReason === 'string' ? healOut.adjustmentReason : '';
+  if (!integer(dmgAmt, 0, 100000)) throw Error('Enter a whole, nonnegative final damage amount.');
+  if (dmgReason.length > 1000 || (dmgAmt !== approval.rolls.damage.total && !dmgReason.trim())) throw Error('Explain any damage adjustment from the recorded roll total.');
+  if (!integer(healAmt, 0, 100000)) throw Error('Enter a whole, nonnegative final healing amount.');
+  if (healReason.length > 1000 || (healAmt !== approval.rolls.healing.total && !healReason.trim())) throw Error('Explain any healing adjustment from the recorded roll total.');
+  const source = exactActor(tokens, approval.source, roomId, mapId);
+  const dmgTarget = exactActor(tokens, approval.targets[0], roomId, mapId);
+  const healTarget = exactActor(tokens, approval.targets[1], roomId, mapId);
+  const hasRider = Boolean(approval.twoTargetTerms?.condition && approval.twoTargetTerms?.timing);
+  let riderPlan = null;
+  if (hasRider) {
+    if (canonical(resolution?.timing) !== canonical(approval.twoTargetTerms.timing) || resolution?.gmConfirmed !== true ||
+        !resolution?.timingNote?.trim() || resolution.timingNote.length > 300 ||
+        typeof resolution.evidence !== 'string' || resolution.evidence.length > 2000) {
+      throw Error('Required GM rider confirmation and timing clarification must retain the owner-approved duration. Changed terms need new approval.');
+    }
+    const adaptedApproval = {
+      approvalId: approval.approvalId,
+      source: approval.source,
+      target: approval.targets[0],
+      spell: approval.spell,
+      effectTerms: {
+        direct: approval.twoTargetTerms.damage,
+        condition: approval.twoTargetTerms.condition,
+        timing: approval.twoTargetTerms.timing
+      }
+    };
+    riderPlan = authoredEffect.conditionPlan(adaptedApproval, dmgTarget.state?.conditions || []);
+    if (riderPlan.refused) throw Error(riderPlan.refused.message);
+  }
+  const pools = sourcePools(source), payment = {};
+  for (const pool of ['ap', 'mana']) if (approval.price[pool] > 0) payment[pool] = depleteTempFirst(pools[pool].current, pools[pool].temp, approval.price[pool], true);
+  if (!Object.keys(payment).length) payment.ap = depleteTempFirst(pools.ap.current, pools.ap.temp, 0, true);
+  const dmgValues = actorHpValues(dmgTarget, approval.targets[0].kind);
+  const dmgHp = depleteTempFirst(dmgValues.current, dmgValues.temp, dmgAmt);
+  if (![dmgHp.current, dmgHp.temp].every(Number.isFinite)) throw Error('Damage target resources are unavailable; refresh the room snapshot.');
+  const healValues = actorHpValues(healTarget, approval.targets[1].kind);
+  const healHp = { current: Math.min(healValues.max, healValues.current + healAmt), temp: healValues.temp };
+  if (![healHp.current, healHp.temp].every(Number.isFinite)) throw Error('Healing target resources are unavailable; refresh the room snapshot.');
+  const actualHealing = Math.max(0, healHp.current - healValues.current);
+  const sourceName = source.character?.name || source.name || source.id;
+  const combinedReason = [
+    dmgReason.trim() ? `Damage: ${dmgReason.trim()}` : '',
+    healReason.trim() ? `Healing: ${healReason.trim()}` : ''
+  ].filter(Boolean).join('; ').slice(0, 2000);
+  return {
+    entries: [
+      { ref: approval.source, expectedRevision: source.state.actorContract.revision, finalResources: payment },
+      { ref: approval.targets[0], expectedRevision: dmgTarget.state.actorContract.revision, finalResources: { hp: dmgHp }, ...(hasRider ? { conditions: riderPlan.ops } : {}) },
+      { ref: approval.targets[1], expectedRevision: healTarget.state.actorContract.revision, finalResources: { hp: healHp } }
+    ],
+    extra: {
+      source: approval.source,
+      targets: approval.targets,
+      approval: { approvalId: approval.approvalId, contentHash },
+      adjudication: {
+        definitionId: approval.spell.definitionId,
+        definitionVersionOrHash: approval.spell.definitionHash,
+        chosenResult: JSON.stringify({
+          capability: TWO_TARGET_CAPABILITY,
+          approvalId: approval.approvalId,
+          kind: 'two-target',
+          spellName: approval.spell.name,
+          sourceName,
+          rolls: approval.rolls,
+          twoTargetTerms: approval.twoTargetTerms,
+          damage: {
+            ref: approval.targets[0],
+            proposedAmount: approval.rolls.damage.total,
+            finalAmount: dmgAmt,
+            adjustmentReason: dmgReason.trim(),
+            damageTypes: approval.twoTargetTerms.damage.damageTypes,
+            rangeFeet: approval.twoTargetTerms.damage.targeting.rangeFeet,
+            rangeType: approval.twoTargetTerms.damage.targeting.rangeType
+          },
+          healing: {
+            ref: approval.targets[1],
+            proposedAmount: approval.rolls.healing.total,
+            finalAmount: healAmt,
+            actualHealing,
+            adjustmentReason: healReason.trim(),
+            rangeFeet: approval.twoTargetTerms.healing.targeting.rangeFeet,
+            rangeType: approval.twoTargetTerms.healing.targeting.rangeType
+          },
+          ...(hasRider ? {
+            condition: JSON.parse(JSON.stringify(approval.twoTargetTerms.condition)),
+            conditionInstanceId: approval.approvalId,
+            expiryPolicy: approval.twoTargetTerms.timing.expiryPolicy,
+            ...(approval.twoTargetTerms.timing.occurrences !== undefined ? { occurrences: approval.twoTargetTerms.timing.occurrences } : {}),
+            resolution: JSON.parse(JSON.stringify(resolution)),
+            ...(riderPlan.combination ? { combination: riderPlan.combination } : {})
+          } : {}),
+          gmConfirmed: true
+        }),
+        finalAmount: dmgAmt + healAmt,
+        adjustmentReason: combinedReason
+      }
+    }
+  };
+}
 /** Parses an accepted P9 receipt for presentation; null for anything else. */
 export function spellReceipt(result) {
   const receipt = result?.receipt, adjudication = receipt?.adjudication;
-  const capabilities = [P9_CAPABILITY, AUTHORED, FLOW_CAPABILITY, OUTCOME_CAPABILITY, FORMULA_CAPABILITY, HEALTH_CAPABILITY, DETERMINISTIC_CAPABILITY, AREA_CAPABILITY, authoredCondition.CAPABILITY, authoredEffect.CAPABILITY, authoredChanneled.CAPABILITY, classEffect.CAPABILITY];
+  const capabilities = [P9_CAPABILITY, AUTHORED, FLOW_CAPABILITY, OUTCOME_CAPABILITY, FORMULA_CAPABILITY, HEALTH_CAPABILITY, DETERMINISTIC_CAPABILITY, AREA_CAPABILITY, CHAIN_CAPABILITY, TWO_TARGET_CAPABILITY, authoredCondition.CAPABILITY, authoredEffect.CAPABILITY, authoredChanneled.CAPABILITY, classEffect.CAPABILITY];
   if (!result?.success || receipt?.version !== 1 || !['owner-approval-gm', 'gm-creature-ability'].includes(receipt.authorization?.kind) || !capabilities.some(cap => String(adjudication?.definitionVersionOrHash || '').startsWith(`${cap}/`))) return null;
   try {
     const recorded = JSON.parse(adjudication.chosenResult);
     if (!capabilities.includes(recorded.capability) || recorded.approvalId !== receipt.authorization.proposalId || !integer(adjudication.finalAmount, 0, 800000)) return null;
     const source = receipt.actors.find(actor => sameExactRef(actor.ref, receipt.source));
-    if (recorded.capability === AREA_CAPABILITY) {
+    if (recorded.capability === AREA_CAPABILITY || recorded.capability === CHAIN_CAPABILITY || recorded.capability === TWO_TARGET_CAPABILITY) {
       if (!source || !Array.isArray(receipt.targets) || !receipt.targets.length) return null;
       const targets = receipt.targets.map(t => receipt.actors.find(actor => sameExactRef(actor.ref, t)));
       if (targets.some(t => !t)) return null;
@@ -920,10 +1383,8 @@ export function spellReceipt(result) {
 }
 export function describeClassPublic(value) {
   if (!value) return '';
-  if (value.type === 'elementalSpheres') return `${(value.spheres || []).join(', ') || 'no spheres'} (${value.current ?? value.spheres?.length}/12)`;
-  if (value.type === 'musicalNotes' && Array.isArray(value.notes)) return MINSTREL_PITCHES.map((pitch, index) => `${pitch}×${value.notes[index]}`).join(' ');
-  if (value.type === 'devotionGauge') return `Devotion ${value.current}/6${value.spentLevels !== undefined ? ` (spent ${value.spentLevels}, damage bank ${value.damage})` : ''}`;
-  if (value.type === 'hunterFlow') return `Flow ${value.flow ?? value.current ?? '?'}/4`;
-  return `${value.current ?? '?'}/${value.max ?? '?'}`;
+  return describeClassState(value, {
+    viewer: value?.spentLevels !== undefined || Array.isArray(value?.notes) ? 'owner' : 'public'
+  });
 }
 

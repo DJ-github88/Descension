@@ -25,6 +25,7 @@ import SpellContextMenu from './SpellContextMenu';
 import UnifiedSpellCard from '../common/UnifiedSpellCard';
 import MythrillWindow from '../../../windows/MythrillWindow';
 import { getCommunitySpellById } from '../../../../services/firebase/communitySpellService';
+import { normalizeSpellRecordPropagation } from '../../utils/canonicalSpellContract';
 import './CommunitySpellsTab.css';
 
 const COMMUNITY_ONLY_SPELL_FIELDS = new Set([
@@ -92,7 +93,7 @@ export const buildDownloadedLibrarySpell = (
     }
   }
   const uniqueSuffix = Math.random().toString(36).slice(2, 8);
-  return {
+  return normalizeSpellRecordPropagation({
     ...cleaned,
     id: `community-${communityDocId}-${Date.now()}-${uniqueSuffix}`,
     dateCreated: nowIso,
@@ -100,7 +101,7 @@ export const buildDownloadedLibrarySpell = (
     source: 'community',
     isCustom: true,
     isShared: false
-  };
+  });
 };
 
 // Session cache of full spell documents hydrated from summary rows.

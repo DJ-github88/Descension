@@ -9,7 +9,14 @@ import {
   loadSpellLibraryData,
   saveSpellLibraryData
 } from '../../../../persistence/spellLibraryScopedStorage';
-import { sanitizeImportedSpellRecord } from '../../utils/canonicalSpellContract';
+import {
+  sanitizeImportedSpellRecord,
+  normalizeSpellRecordPropagation
+} from '../../utils/canonicalSpellContract';
+import {
+  getSpellDisplayName,
+  matchesSpellDisplaySearch
+} from '../../../../utils/spellDisplayNames';
 
 // Constants
 const LIBRARY_VERSION = 1; // For future migrations
@@ -223,7 +230,7 @@ export function searchSpells(library, query) {
   const normalizedQuery = query.toLowerCase().trim();
 
   return library.spells.filter(spell => {
-    const nameMatch = spell.name && spell.name.toLowerCase().includes(normalizedQuery);
+    const nameMatch = matchesSpellDisplaySearch(spell, normalizedQuery);
     const descMatch = spell.description && spell.description.toLowerCase().includes(normalizedQuery);
 
     return nameMatch || descMatch;
@@ -300,7 +307,7 @@ export function sortSpells(spells, sortOrder) {
 
     switch (field) {
       case 'name':
-        comparison = a.name.localeCompare(b.name);
+        comparison = getSpellDisplayName(a).localeCompare(getSpellDisplayName(b));
         break;
 
       case 'level':
@@ -317,7 +324,7 @@ export function sortSpells(spells, sortOrder) {
 
       default:
         // Default sort by name
-        comparison = a.name.localeCompare(b.name);
+        comparison = getSpellDisplayName(a).localeCompare(getSpellDisplayName(b));
     }
 
     // Reverse for descending order
@@ -528,7 +535,7 @@ export function validateLibraryIntegrity(library) {
 
     validatedSpell.categoryIds = validSpellCategoryIds;
 
-    return validatedSpell;
+    return normalizeSpellRecordPropagation(validatedSpell);
   });
 
   // Initialize default filters and sort if not present

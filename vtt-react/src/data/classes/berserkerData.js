@@ -642,6 +642,57 @@ Rage (0–100+) is thermal battle-fury coursing through your veins. As you deal 
  // LEVEL 1 STARTING SPELLS (Flesh-Toll Starter Kit)
  // ========================================
  {
+  id: "berserk_deaths_door_cleave",
+  name: "Death's Door Cleave",
+  description:
+  "Draw strength from the wounds you carry. This cleave scales with your missing base HP, so it bites hardest when you are closest to death. Temporary HP never feeds the formula, and the action costs no Mana.",
+  level: 1,
+  spellType: "ACTION",
+  icon: "Slashing/Cleave",
+
+  typeConfig: {
+  school: "smashing",
+  icon: "Slashing/Cleave",
+  tags: ["melee", "damage", "missing health", "berserker"],
+  castTime: 1,
+  castTimeType: "IMMEDIATE",
+  },
+
+  targetingConfig: {
+  targetingType: "single",
+  rangeType: "melee",
+  rangeDistance: 5,
+  targetRestrictions: ["enemy"],
+  },
+
+  resourceCost: {
+  actionPoints: 1,
+  mana: 0,
+  resourceTypes: ["mana"],
+  resourceValues: { mana: 0 },
+  components: ["verbal", "somatic"],
+  verbalText: "A raw, wounded snarl that forces the body past its last safe limit.",
+  somaticText: "Swing low from the hip, letting the pain of the wound drive the blade through the enemy."
+  },
+
+  resolution: "DICE",
+  effectTypes: ["damage"],
+
+  damageConfig: {
+  formula: "1d8 + caster_missing_health/4",
+  damageTypes: ["slicing"],
+  resolution: "DICE",
+  description: "A vicious cleave that adds one quarter of the caster's missing base HP, rounded down."
+  },
+
+  cooldownConfig: {
+  cooldownType: "turn_based",
+  cooldownValue: 0,
+  },
+
+  tags: ["melee", "damage", "missing health", "berserker"],
+ },
+ {
   id: "berserk_hemorrhagic_strike",
   name: "Hemorrhagic Strike",
   description:
@@ -3915,7 +3966,7 @@ Rage (0–100+) is thermal battle-fury coursing through your veins. As you deal 
   ],
   // Spell pools for level-based spell selection
   spellPools: {
-  1: ["bsk_hunger_scent", "bsk_caldera_warmth", "berserk_hemorrhagic_strike", "berserk_calloused_hide", "berserk_boiling_veins",
+  1: ["bsk_hunger_scent", "bsk_caldera_warmth", "berserk_hemorrhagic_strike", "berserk_deaths_door_cleave", "berserk_calloused_hide", "berserk_boiling_veins",
    "berserk_frenzied_slash", "berserk_roar_unyielding", "berserk_pain_blind", "berserk_boiled_blood_constitution"],
   2: ["bsk_retaliatory_cleave", "berserk_sanguine_howl", "berserk_forge_touched_hands", "berserk_skull_cleaver"],
   3: ["berserk_ruptured_leap", "berserk_unbroken_will", "berserk_rending_flurry", "berserk_intimidating_shout"],

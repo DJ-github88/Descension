@@ -5,7 +5,7 @@ import { preservePersonalConditionRecovery } from '../persistence/characterSaveO
 import { getBootstrapGateState } from '../persistence/bootstrapPrivacyGate';
 import { isSocketRetired } from '../persistence/handoff/socketPrincipalRetirement';
 import { captureActorDelivery, currentActorDelivery, prepareActorProjection, retainActorProjectionCandidate } from './actorProjectionOrder';
-import { captureBefore, publishAcceptedResult } from './acceptedResultFeed';
+import { captureBefore, hydrateAcceptedReceipts, publishAcceptedResult } from './acceptedResultFeed';
 
 const pools = { hp: ['currentHp', 'health', 'tempHealth'], mana: ['currentMana', 'mana', 'tempMana'], ap: ['currentActionPoints', 'actionPoints', 'tempActionPoints'] };
 const protectedKeys = new Set(['currentHp', 'currentMana', 'currentActionPoints', 'tempHealth', 'tempMana', 'tempActionPoints', 'conditions', 'health', 'mana', 'actionPoints']);
@@ -181,6 +181,14 @@ export async function refreshActorSnapshot() {
     admission = { roomId: result.roomId, actionEpoch: result.actionEpoch, commitSequence: result.commitSequence, replayFloor: result.replayFloor };
     validation.commit();
     replaceActorSnapshot(result);
+    if (Array.isArray(result.receipts)) {
+      try {
+        hydrateAcceptedReceipts({
+          roomId: result.roomId,
+          actorConsequences: { version: 1, commitSequence: result.commitSequence, receipts: result.receipts }
+        });
+      } catch (_) {}
+    }
   }
   return result;
 }
@@ -203,7 +211,12 @@ export function reconcileActorMirrors() {
   const primary = tokens().filter(token => token.state?.actorContract?.primary);
   getStore('partyStore')?.setState(current => ({ partyMembers: (current.partyMembers || []).map(member => {
     const token = primary.find(token => token.state.actorContract.ownerUid === member.userId && token.state.actorContract.characterId === member.character?.id);
-    return token ? { ...member, character: { ...member.character, ...Object.fromEntries(['health', 'mana', 'actionPoints', 'tempHealth', 'tempMana', 'tempActionPoints'].map(key => [key, token.character[key]])) } } : member;
+    if (!token) return member;
+    const mirror = Object.fromEntries(['health', 'mana', 'actionPoints', 'tempHealth', 'tempMana', 'tempActionPoints'].map(key => [key, token.character[key]]));
+    if (token.character?.talents !== undefined) mirror.talents = token.character.talents;
+    if (token.character?.primarySpecialization !== undefined) mirror.primarySpecialization = token.character.primarySpecialization;
+    if (token.character?.ancestry !== undefined) mirror.ancestry = token.character.ancestry;
+    return { ...member, character: { ...member.character, ...mirror } };
   }) }));
   getStore('combatStore')?.setState(current => ({ turnOrder: (current.turnOrder || []).map(combatant => {
     const token = tokens().find(token => sameRef(refOf(token), combatant.actorRef));
@@ -237,6 +250,14 @@ export async function acceptRecoveredActorSnapshot() {
    admission = { roomId: result.roomId, actionEpoch: result.actionEpoch, commitSequence: result.commitSequence, replayFloor: result.replayFloor };
    validation.commit();
   replaceActorSnapshot(result);
+  if (Array.isArray(result.receipts)) {
+    try {
+      hydrateAcceptedReceipts({
+        roomId: result.roomId,
+        actorConsequences: { version: 1, commitSequence: result.commitSequence, receipts: result.receipts }
+      });
+    } catch (_) {}
+  }
    getStore('gameStore').setState({ actorRecoverySnapshot: { ...recovery, reconciled: true } });
   return status({ success: true, code: 'room_projection_reconciled' });
 }
@@ -270,6 +291,7 @@ export function applyBoundActor(payload, context = captureActorDelivery()) {
   return applyActorLifecycle(payload, context);
 }
 export function applyAcceptedConsequence(result, context = captureActorDelivery(), presentation = {}) {
+  if (result?.success === false) return false;
   const receipt = result?.receipt;
   if (!receipt || receipt.version !== 1 || receipt.roomId !== state().multiplayerRoom?.id || !Array.isArray(receipt.actors)) return false;
   if (!currentActorDelivery(context, receipt.roomId)) return false;

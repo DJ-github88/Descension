@@ -3,6 +3,7 @@
  * No RNG, storage, authority or execution. Unknown mechanics refuse instead of being stripped. */
 const { canonical, sha256Hex } = require('./canonicalHash');
 const { catalogueExecutable } = require('./catalogueAbility.cjs');
+const spellMaterialPolicy = require('./spellMaterialPolicy');
 const CAPABILITY = 'authored-immediate:v1';
 const FORMULA_CAPABILITY = 'authored-immediate:v2';
 const FORMULA_COMPILER = 'p14-m4-formula-1';
@@ -17,6 +18,9 @@ const readDeterministicFormula = (formula, stats, health) => {
 const isDeterministic = approval => approval?.spell?.definitionHash?.startsWith(`${DETERMINISTIC_CAPABILITY}/`) === true;
 const AREA_CAPABILITY = 'authored-area:v1';
 const AREA_COMPILER = 'p14-m6a-area-1';
+const TWO_TARGET_CAPABILITY = 'authored-two-target:v1';
+const TWO_TARGET_COMPILER = 'p14-two-target-1';
+const TWO_TARGET_RIDER_COMPILER = 'p14-two-target-rider-1';
 const MAX_AREA_TARGETS = 8;
 const MAX_AREA_ACTORS = 9;
 const AREA_ROLL_PROCEDURE = 'shared-area-roll-proposed';
@@ -60,6 +64,12 @@ const formulaAttributes = formulaContract.formulaAttributes;
 const isHealth = approval => approval?.spell?.definitionHash?.startsWith(`${HEALTH_CAPABILITY}/`) === true || (isDeterministic(approval) && approval.rollHealth !== undefined);
 const isFormula = approval => approval?.spell?.definitionHash?.startsWith(`${FORMULA_CAPABILITY}/`) === true || isHealth(approval) || isDeterministic(approval);
 const isArea = approval => approval?.spell?.definitionHash?.startsWith(`${AREA_CAPABILITY}/`) === true;
+const chainPolicy = require('./chainPropagationPolicy');
+const CHAIN_CAPABILITY = chainPolicy.CONTRACT;
+const CHAIN_COMPILER = chainPolicy.COMPILER;
+const MAX_CHAIN_TARGETS = chainPolicy.MAX_CHAIN_TARGETS;
+const isChain = approval => approval?.spell?.definitionHash?.startsWith(`${CHAIN_CAPABILITY}/`) === true;
+const isTwoTarget = approval => approval?.spell?.definitionHash?.startsWith(`${TWO_TARGET_CAPABILITY}/`) === true;
 const ADAPTER_VERSION = 'p14-a1-wizard-1';
 const CONDITION_CAPABILITY = 'authored-condition:v1';
 const EFFECT_CAPABILITY = 'authored-effect:v1';
@@ -88,14 +98,48 @@ const isPassiveTurn = value => Boolean(value && (
   (value.spell && value.spell.definitionHash && value.spell.definitionHash.startsWith(PASSIVE_TURN_CAPABILITY + '/'))
 ));
 const conditionProfile = require('./sharedConditionProfile');
+const buffDebuffEffectAdapter = require('./buffDebuffEffectAdapter');
+const NATIVE_BUFF_DEBUFF_ADAPTER = buffDebuffEffectAdapter.ADAPTER_VERSION;
 const COUNTED_EXPIRY_POLICIES = Object.freeze(['target-start-count', 'target-end-count']);
 const EFFECT_EXPIRY_POLICIES = Object.freeze(['gm-manual', 'target-next-start', 'target-next-end', ...COUNTED_EXPIRY_POLICIES]);
-const CLASS_IDS = ['arcanoneer', 'berserker', 'shaper', 'harbinger', 'chronarch', 'inquisitor', 'revenant', 'false_prophet', 'gambit', 'apex', 'animist', 'lunarch', 'martyr', 'minstrel', 'plaguebringer', 'pyrofiend', 'spellguard', 'toxicologist', 'warden', 'augur', 'crusader', 'hunter'];
+const CLASS_IDS = [
+  'arcanoneer', 'berserker', 'bladedancer', 'chaos_weaver', 'chronarch',
+  'covenbane', 'crusader', 'deathcaller', 'doomsayer', 'dreadnaught',
+  'druid', 'exorcist', 'false_prophet', 'fate_weaver', 'gambler',
+  'hunter', 'inscriptor', 'lichborne', 'lunarch', 'martyr',
+  'minstrel', 'oracle', 'plaguebringer', 'pyrofiend', 'spellguard',
+  'totemist', 'toxicologist', 'warden', 'witch_doctor', 'animist',
+  // Legacy test aliases preserved for backward compatibility
+  'shaper', 'harbinger', 'inquisitor', 'revenant', 'gambit', 'apex', 'augur'
+];
 const FORMULA = /^([1-9][0-9]?)d([1-9][0-9]{0,2})(?:([+-])([1-9][0-9]{0,4}))?$/;
 // Match the actual JSON transport: absent optional properties stay absent, never parse undefined.
 const int = (v, max) => Number.isSafeInteger(v) && v >= 0 && v <= max;
 const empty = v => v === undefined || v === null || (typeof v === 'object' && Object.keys(v).length === 0);
 const refuse = path => { throw Error(`${path}: unsupported or conflicting mechanics; keep this ability manual.`); };
+// B42: canonical V/S/M requirements and linked materials (reusable focus / consumed ingredient)
+// validated by the shared spellMaterialPolicy contract.
+function readCastComponents(cost, creatureSource = false) {
+  const materialResult = spellMaterialPolicy.normalizeWizardMaterialCost(cost);
+  if (!materialResult.ok) {
+    refuse('resourceCost');
+  }
+  if (creatureSource && materialResult.materials && materialResult.materials.length > 0) {
+    refuse('Material component transactions currently require a primary owner PC source; creature sources remain manual.');
+  }
+  return {
+    components: materialResult.components || [],
+    materials: materialResult.materials || null
+  };
+}
+function priceWithComponents(cost, mana, componentSpec) {
+  const price = { actionPoints: cost.actionPoints, mana };
+  const components = Array.isArray(componentSpec) ? componentSpec : (componentSpec && componentSpec.components);
+  const materials = componentSpec && !Array.isArray(componentSpec) ? componentSpec.materials : null;
+  if (components && components.length) price.components = components.slice();
+  if (materials && materials.length) price.materials = materials.map(entry => Object.assign({}, entry));
+  return price;
+}
 const only = (v, allowed, path) => { if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !allowed.includes(k))) refuse(path); };
 function readFormula(formula) {
   const m = typeof formula === 'string' && FORMULA.exec(formula);
@@ -375,7 +419,7 @@ function validatePassiveCommon(d, record, { creatureSource, familyLabel, errorLa
     if (cd.cooldownType !== 'none' || (cd.cooldownValue !== undefined && cd.cooldownValue !== 0)) refuse(`cooldownConfig: ${errorLabel.toLowerCase()} abilities require No Cooldown`);
   }
   const cost = d.resourceCost || {};
-  only(cost, ['actionPoints', 'actionPointsSelected', 'mana', 'components', 'materialComponents', 'resourceTypes', 'resourceValues', 'resourceFormulas', 'useFormulas', 'primaryResourceType'], 'resourceCost');
+  only(cost, ['actionPoints', 'actionPointsSelected', 'mana', 'components', 'materialComponents', 'materialComponentRefs', 'resourceTypes', 'resourceValues', 'resourceFormulas', 'useFormulas', 'primaryResourceType'], 'resourceCost');
   if (cost.useFormulas !== undefined) only(cost.useFormulas, ['mana', 'actionPoints'], 'resourceCost.useFormulas');
   if (cost.resourceValues !== undefined) only(cost.resourceValues, ['mana', 'actionPoints'], 'resourceCost.resourceValues');
   const ap = cost.actionPoints === undefined ? 0 : cost.actionPoints;
@@ -473,6 +517,43 @@ function passiveTurnFromWizard(d, record, { roomId, definitionVersion, classId, 
     }
   };
 }
+function readChannelPerRoundFormulas(perRoundFormulas, kind, maxChannelDuration, baseFormula) {
+  if (empty(perRoundFormulas)) return null;
+  if (typeof perRoundFormulas !== 'object' || Array.isArray(perRoundFormulas)) {
+    refuse('channelingConfig.perRoundFormulas (plain object keyed by effect required)');
+  }
+  const allowed = kind === 'damage' ? ['dot_damage', 'damage'] : ['hot_healing', 'healing'];
+  const keys = Object.keys(perRoundFormulas);
+  if (keys.length !== 1 || !allowed.includes(keys[0])) {
+    refuse('channelingConfig.perRoundFormulas (must contain exactly one key matching the spell effect type)');
+  }
+  const entries = perRoundFormulas[keys[0]];
+  if (!Array.isArray(entries) || entries.length !== maxChannelDuration) {
+    refuse('channelingConfig.perRoundFormulas (entry count must equal maxChannelDuration)');
+  }
+  const formulas = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    only(entry, ['round', 'formula', 'description', 'areaInfo'], 'channelingConfig.perRoundFormulas entry');
+    if (entry.round !== i + 1) {
+      refuse('channelingConfig.perRoundFormulas (round numbers must be strictly sequential 1..maxChannelDuration)');
+    }
+    if (typeof entry.formula !== 'string') refuse('channelingConfig.perRoundFormulas.formula');
+    readFormula(entry.formula);
+    if (!conditionProfile.validTickFormula(entry.formula)) refuse('channelingConfig.perRoundFormulas.formula');
+    if (entry.description !== undefined && (typeof entry.description !== 'string' || entry.description.length > 300)) {
+      refuse('channelingConfig.perRoundFormulas.description');
+    }
+    if (entry.areaInfo !== undefined && entry.areaInfo !== null) {
+      refuse('channelingConfig.perRoundFormulas.areaInfo (area-expanding channels await a creator decision)');
+    }
+    formulas.push(entry.formula);
+  }
+  if (formulas[0] !== baseFormula) {
+    refuse('channelingConfig.perRoundFormulas round 1 formula conflicts with effect formula');
+  }
+  return formulas;
+}
 function channeledFromWizard(d, record, { roomId, definitionVersion, classId } = {}) {
   if (typeof d.name !== 'string' || !d.name.trim() || d.name.length > 120 || (d.description !== undefined && (typeof d.description !== 'string' || d.description.length > 4000))) {
     refuse('Spell name and description required');
@@ -503,9 +584,6 @@ function channeledFromWizard(d, record, { roomId, definitionVersion, classId } =
     if (cc.costValue !== undefined && cc.costValue !== 0 && cc.costValue !== '') refuse('channelingConfig.costValue (per-tick sustain cost awaits a creator decision)');
     if (!empty(cc.resourceCost) && Object.values(cc.resourceCost).some(v => v !== undefined && v !== null && v !== '' && v !== 0 && v !== false)) {
       refuse('channelingConfig.resourceCost (per-tick sustain cost awaits a creator decision)');
-    }
-    if (!empty(cc.perRoundFormulas) && Object.values(cc.perRoundFormulas).some(v => v !== undefined && v !== null && v !== '')) {
-      refuse('channelingConfig.perRoundFormulas (per-turn scaling awaits a creator decision)');
     }
     if (cc.type !== undefined && cc.type !== '' && !['channeled', 'sustained', 'drain'].includes(cc.type)) {
       refuse('channelingConfig.type (power_up/persistent/area_expand channeling types await a creator decision)');
@@ -567,10 +645,11 @@ function channeledFromWizard(d, record, { roomId, definitionVersion, classId } =
   }
 
   const cost = d.resourceCost;
-  only(cost, ['actionPoints', 'actionPointsSelected', 'mana', 'components', 'materialComponents', 'resourceTypes', 'resourceValues', 'resourceFormulas', 'useFormulas', 'primaryResourceType'], 'resourceCost');
+  only(cost, ['actionPoints', 'actionPointsSelected', 'mana', 'components', 'materialComponents', 'materialComponentRefs', 'verbalText', 'somaticText', 'materialText', 'resourceTypes', 'resourceValues', 'resourceFormulas', 'useFormulas', 'primaryResourceType'], 'resourceCost');
   if (cost.useFormulas !== undefined) only(cost.useFormulas, ['mana', 'actionPoints'], 'resourceCost.useFormulas');
   if (cost.resourceValues !== undefined) only(cost.resourceValues, ['mana', 'actionPoints'], 'resourceCost.resourceValues');
-  if (!int(cost.actionPoints, 20) || !empty(cost.components) || (cost.materialComponents !== undefined && cost.materialComponents !== '') || !empty(cost.resourceFormulas) || Object.values(cost.useFormulas || {}).some(v => v !== false)) refuse('Explicit AP price / components / formulas');
+  const components = readCastComponents(cost, false);
+  if (!int(cost.actionPoints, 20) || !empty(cost.resourceFormulas) || Object.values(cost.useFormulas || {}).some(v => v !== false)) refuse('Explicit AP price / formulas');
   if ((cost.resourceTypes || []).some(rt => !['mana', 'actionPoints'].includes(rt)) || Object.keys(cost.resourceValues || {}).some(k => !['mana', 'actionPoints'].includes(k)) || (cost.primaryResourceType !== undefined && !['mana', 'actionPoints'].includes(cost.primaryResourceType))) refuse('resource types');
   if (cost.resourceValues?.actionPoints !== undefined && cost.resourceValues.actionPoints !== cost.actionPoints) refuse('conflicting AP encodings');
   const manaValues = [cost.mana, cost.resourceValues?.mana].filter(v => v !== undefined && v !== '');
@@ -597,6 +676,12 @@ function channeledFromWizard(d, record, { roomId, definitionVersion, classId } =
   if (kind === 'damage' && (!Array.isArray(directEffect.damageTypes) || directEffect.damageTypes.length !== 1 || !conditionProfile.PERIODIC.damageTypes.includes(directEffect.damageTypes[0]))) {
     refuse('Channeled damage requires one supported elemental/physical damage type');
   }
+  const perTickFormulas = !empty(cc) ? readChannelPerRoundFormulas(cc.perRoundFormulas, kind, maxChannelDuration, directEffect.formula) : null;
+  const tickEffect = Object.assign(
+    { kind, formula: directEffect.formula },
+    perTickFormulas ? { formulas: perTickFormulas } : {},
+    kind === 'damage' ? { damageTypes: directEffect.damageTypes } : {}
+  );
 
   const timingKey = authoredChanneled.timingKeyFor(tc.tickFrequency, maxChannelDuration);
   const occurrences = maxChannelDuration >= 2 ? maxChannelDuration : undefined;
@@ -629,8 +714,8 @@ function channeledFromWizard(d, record, { roomId, definitionVersion, classId } =
       binding: { rulesetId: 'prism', rulesetVersion: 'cr-a1a-pilot-1', classId },
       spellType: 'CHANNELED',
       targeting: { kind: 'single', maxTargets: 1, rangeFeet: t.rangeDistance, restriction: restrictions[0] },
-      resourceCost: { actionPoints: cost.actionPoints, mana: manaValues[0] },
-      tickEffect: kind === 'damage' ? { kind, formula: directEffect.formula, damageTypes: directEffect.damageTypes } : { kind, formula: directEffect.formula },
+      resourceCost: priceWithComponents(cost, manaValues[0], components),
+      tickEffect,
       channel,
       timing
     }
@@ -640,6 +725,7 @@ const effective = (key, value) => empty(value) || (key === 'triggerConfig' && ca
 const inactiveDefault = (value, fallback) => empty(value) || canonical(value) === canonical(fallback);
 function definitionFromWizard(record, { roomId, definitionVersion, classId, allowProposedAreaRoll, creatureSource } = {}) {
   try {
+    if (classId !== undefined && classId !== null && !CLASS_IDS.includes(classId)) refuse('Existing class binding required');
     const d = record?.authoredDraft;
     if (!d || typeof d !== 'object') refuse('Whole Wizard draft unavailable; reopen, review and save it in the Wizard');
     const fields = ['name', 'description', 'level', 'school', 'icon', 'spellType', 'typeConfig', 'effectTypes', 'effectsMap', 'damageConfig', 'healingConfig', 'buffConfig', 'debuffConfig', 'utilityConfig', 'controlConfig', 'summoningConfig', 'transformationConfig', 'purificationConfig', 'restorationConfig', 'rollableTable', 'effectResolutions', 'effectMechanicsConfigs', 'mechanicsAvailableEffects', 'combinedEffects', 'mechanicsAvailableCombinedEffects', 'targetingConfig', 'targetingMode', 'targetingTags', 'effectTargeting', 'durationConfig', 'persistentConfig', 'propagation', 'resourceCost', 'resolution', 'mechanicsConfig', 'prophecyOptions', 'cooldownConfig', 'triggerConfig', 'trapConfig', 'channelingConfig', 'errors', 'warnings', 'currentStep', 'completedSteps', 'wizardFlow', 'lastModified', 'isValid', 'validation', 'tags', 'id', 'dateCreated', 'serializedData', 'humanReadable', 'gameCode', 'authoredDraft', 'authoredDefinitionId', 'effectType', 'damageTypes', 'statusEffectsConfig', 'catalogueSource'];
@@ -670,7 +756,9 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
       if (!executable.ok) refuse(`Catalogue record: ${executable.reason}`);
       const def = executable.definition, kind = def.effect.kind;
       const isCatalogueArea = def.capability === AREA_CAPABILITY;
+      const isCatalogueFlow = def.capability === FLOW_CAPABILITY;
       if (isCatalogueArea && !isAreaRollProcedureApproved({ allowProposedAreaRoll })) refuse(AREA_ROLL_UNAPPROVED_REASON);
+      if (isCatalogueFlow && creatureSource) refuse('Hunter Flow abilities require a primary Hunter owner PC source; creature sources remain manual.');
       const config = d[kind === 'damage' ? 'damageConfig' : 'healingConfig'] || {};
       const other = d[kind === 'damage' ? 'healingConfig' : 'damageConfig'];
       const target = d.targetingConfig || {};
@@ -683,12 +771,32 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
         : (target.targetingType === 'single' && (target.maxTargets === undefined || target.maxTargets === 1) &&
            target.rangeDistance === source.record.targetingConfig.rangeDistance && target.rangeType === source.record.targetingConfig.rangeType &&
            canonical(target.targetRestrictions) === canonical(source.record.targetingConfig.targetRestrictions));
+      const validCatalogueMechanics = isCatalogueFlow
+        ? (d.mechanicsConfig && typeof d.mechanicsConfig === 'object' && !Array.isArray(d.mechanicsConfig) &&
+           Object.keys(d.mechanicsConfig).every(k => ['cards', 'combos', 'coins', 'stateRequirements', 'stateOptions', 'hunterFlow'].includes(k)) &&
+           inactiveDefault({
+             cards: d.mechanicsConfig.cards ?? null,
+             combos: d.mechanicsConfig.combos ?? null,
+             coins: d.mechanicsConfig.coins ?? null,
+             stateRequirements: d.mechanicsConfig.stateRequirements ?? [],
+             stateOptions: d.mechanicsConfig.stateOptions ?? { thresholds: [] }
+           }, loadedDefaultMechanics) &&
+           canonical(config.damageTypes) === canonical(def.effect.damageTypes) &&
+           hunterFlow.isQuickDrawFlowSpell({
+             classId,
+             mechanicsConfig: d.mechanicsConfig,
+             actionPoints: price.actionPoints,
+             mana: draftMana,
+             directEffect: { kind: 'damage', formula: config.formula, damageTypes: Array.isArray(config.damageTypes) ? config.damageTypes : [] },
+             targeting: { kind: 'single', maxTargets: 1, rangeFeet: target.rangeDistance, restriction: Array.isArray(target.targetRestrictions) ? target.targetRestrictions[0] : '' }
+           }).ok)
+        : inactiveDefault(d.mechanicsConfig, loadedDefaultMechanics);
       if (d.spellType !== 'ACTION' || d.typeConfig?.castTimeType !== 'IMMEDIATE' || canonical(d.effectTypes) !== canonical(source.record.effectTypes) ||
         canonical(d.typeConfig?.school) !== canonical(source.record.typeConfig?.school) ||
         !empty(other) || !empty(d.buffConfig) || !empty(d.debuffConfig) || !empty(d.utilityConfig) || !empty(d.controlConfig) ||
         !empty(d.summoningConfig) || !empty(d.transformationConfig) || !empty(d.purificationConfig) || !empty(d.restorationConfig) ||
         !empty(d.rollableTable) || !empty(d.propagation) || !inactiveDefault(d.triggerConfig, loadedDefaultTriggers) || !empty(d.trapConfig) || !empty(d.channelingConfig) ||
-        !inactiveDefault(d.mechanicsConfig, loadedDefaultMechanics) || !empty(d.prophecyOptions) || !empty(d.effectMechanicsConfigs) || !empty(d.mechanicsAvailableEffects) ||
+        !validCatalogueMechanics || !empty(d.prophecyOptions) || !empty(d.effectMechanicsConfigs) || !empty(d.mechanicsAvailableEffects) ||
         !empty(d.combinedEffects) || !empty(d.mechanicsAvailableCombinedEffects) || !empty(d.statusEffectsConfig) ||
         canonical(config.formula) !== canonical(def.effect.formula) || (!empty(d.durationConfig) && canonical(d.durationConfig) !== canonical({ durationType: 'instant' })) ||
         (d.cooldownConfig && (d.cooldownConfig.cooldownType !== 'none' || d.cooldownConfig.cooldownValue !== 0)) ||
@@ -720,26 +828,53 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
     const hasRollableTable = !empty(d.rollableTable) && d.rollableTable.enabled === true;
     if (hasRollableTable && creatureSource) refuse('rollableTable: outcome-branched abilities currently require a primary owner PC source');
     const sortedTypes = Array.isArray(d.effectTypes) ? canonical([...d.effectTypes].sort()) : '';
-    const direct = effect ? (sortedTypes === '["control","damage"]' ? 'damage' : sortedTypes === '["control","healing"]' ? 'healing' : sortedTypes === '["control"]' ? null : refuse('Effect types (one canonical effect, optionally with one direct damage or healing)')) : null;
-    const kind = hasRollableTable ? 'outcome' : effect ? 'control' : canonical(d.effectTypes) === '["damage"]' ? 'damage' : canonical(d.effectTypes) === '["healing"]' ? 'healing' : condition && canonical(d.effectTypes) === '["control"]' ? 'control' : null;
+    const nativeBuffDebuff = !condition && !effect && !hasRollableTable && d.targetingConfig?.targetingType !== 'area' && buffDebuffEffectAdapter.isNativeBuffDebuffDraft(d);
+    const buffDebuffHasBuff = nativeBuffDebuff && Array.isArray(d.effectTypes) && d.effectTypes.includes('buff');
+    const buffDebuffHasDebuff = nativeBuffDebuff && Array.isArray(d.effectTypes) && d.effectTypes.includes('debuff');
+    const buffDebuffDirect = nativeBuffDebuff ? (d.effectTypes.includes('healing') ? 'healing' : d.effectTypes.includes('damage') ? 'damage' : null) : null;
+    const isBareTwoTarget = !condition && !effect && !hasRollableTable && d.targetingMode === 'effect' && sortedTypes === '["damage","healing"]';
+    const isRiderTwoTarget = !condition && effect && !hasRollableTable && d.targetingMode === 'effect' && sortedTypes === '["control","damage","healing"]';
+    const isTwoTargetDraft = isBareTwoTarget || isRiderTwoTarget;
+    const direct = (effect && !isTwoTargetDraft) ? (sortedTypes === '["control","damage"]' ? 'damage' : sortedTypes === '["control","healing"]' ? 'healing' : sortedTypes === '["control"]' ? null : refuse('Effect types (one canonical effect, optionally with one direct damage or healing)')) : null;
+    const bundleDirect = effect ? direct : buffDebuffDirect;
+    const kind = isTwoTargetDraft ? 'damage' : hasRollableTable ? 'outcome' : effect ? 'control' : canonical(d.effectTypes) === '["damage"]' ? 'damage' : canonical(d.effectTypes) === '["healing"]' ? 'healing' : condition && canonical(d.effectTypes) === '["control"]' ? 'control' : null;
     if (!kind) refuse('Exactly one damage or healing effect required');
     if (hasRollableTable && (!empty(d.effectTypes) || !empty(d.effectsMap) || condition || effect || !empty(d.damageConfig) || !empty(d.healingConfig))) {
       refuse('rollableTable (outcome-branched spells author their effects inside the Rollable Table only; remove separate effect types/configs or keep manual)');
     }
     if (condition && kind !== 'control') refuse('Exactly one condition effect required; mixed definitions stay manual');
-    if (!hasRollableTable && !empty(d.effectsMap) && (Object.entries(d.effectsMap).some(([k, v]) => typeof v !== 'boolean' || v !== (k === kind || (!!direct && k === direct))) || d.effectsMap[kind] !== true || (direct && d.effectsMap[direct] !== true))) refuse('effectsMap');
-    for (const key of ['buffConfig', 'debuffConfig', 'utilityConfig', ...(condition || effect ? [] : ['controlConfig']), 'summoningConfig', 'transformationConfig', 'purificationConfig', 'restorationConfig', ...(hasRollableTable ? [] : ['rollableTable']), 'effectMechanicsConfigs', 'mechanicsAvailableEffects', 'combinedEffects', 'mechanicsAvailableCombinedEffects', 'effectTargeting', 'targetingTags', 'persistentConfig', 'prophecyOptions', 'trapConfig', 'channelingConfig', 'statusEffectsConfig']) if (!empty(d[key])) refuse(key);
+    if (isTwoTargetDraft) {
+      if (!empty(d.effectsMap) && (Object.entries(d.effectsMap).some(([k, v]) => typeof v !== 'boolean' || v !== (k === 'damage' || k === 'healing' || (isRiderTwoTarget && k === 'control'))) || d.effectsMap.damage !== true || d.effectsMap.healing !== true || (isRiderTwoTarget && d.effectsMap.control !== true))) refuse('effectsMap');
+    } else if (!hasRollableTable && !empty(d.effectsMap) && (Object.entries(d.effectsMap).some(([k, v]) => typeof v !== 'boolean' || v !== (k === kind || (!!bundleDirect && k === bundleDirect))) || d.effectsMap[kind] !== true || (bundleDirect && d.effectsMap[bundleDirect] !== true))) refuse('effectsMap');
+    for (const key of [...(buffDebuffHasBuff ? [] : ['buffConfig']), ...(buffDebuffHasDebuff ? [] : ['debuffConfig']), 'utilityConfig', ...(condition || effect ? [] : ['controlConfig']), 'summoningConfig', 'transformationConfig', 'purificationConfig', 'restorationConfig', ...(hasRollableTable ? [] : ['rollableTable']), 'effectMechanicsConfigs', 'mechanicsAvailableEffects', 'combinedEffects', 'mechanicsAvailableCombinedEffects', ...(isTwoTargetDraft ? [] : ['effectTargeting']), 'targetingTags', 'persistentConfig', 'prophecyOptions', 'trapConfig', 'channelingConfig', 'statusEffectsConfig']) if (!empty(d[key])) refuse(key);
     if (!hasRollableTable) disabled(d.rollableTable, 'rollableTable');
+    let chainConfig = null;
     if (!empty(d.propagation)) {
       only(d.propagation, ['method', 'behavior', 'parameters'], 'propagation');
-      if (d.propagation.method !== 'none' || d.propagation.behavior !== '') refuse('propagation');
-      only(d.propagation.parameters, ['count', 'range', 'decay', 'secondaryRadius', 'spreadRate', 'forkCount'], 'inactive propagation parameters');
-      if (Object.values(d.propagation.parameters).some(v => !int(v, 10000))) refuse('inactive propagation parameters');
+      const pParams = d.propagation.parameters || {};
+      only(pParams, ['count', 'range', 'decay', 'secondaryRadius', 'spreadRate', 'forkCount'], 'inactive propagation parameters');
+      if (Object.values(pParams).some(v => !int(v, 10000))) refuse('inactive propagation parameters');
+      if (d.propagation.method === 'chain') {
+        if (!chainPolicy.approved()) refuse('propagation');
+        if (!chainPolicy.APPROVED_BEHAVIORS.includes(d.propagation.behavior)) {
+          refuse('propagation (Chain runs the nearest visible enemy only; this behavior stays GM-managed)');
+        }
+        const count = pParams.count;
+        const range = pParams.range;
+        const decay = pParams.decay === undefined ? 0 : pParams.decay;
+        if (!Number.isSafeInteger(count) || count < 1) refuse('propagation (chain count must be >= 1)');
+        if (count > chainPolicy.MAX_CHAIN_JUMPS) refuse(`propagation (Chain runs up to ${chainPolicy.MAX_CHAIN_JUMPS} additional targets; this spell asks for ${count}, so it stays GM-managed and nothing is truncated)`);
+        if (!Number.isSafeInteger(range) || range < 1 || range > 300) refuse('propagation (chain hop range must be 1..300 ft)');
+        if (!Number.isSafeInteger(decay) || decay < 0 || decay > chainPolicy.MAX_DECAY_PERCENT) refuse(`propagation (chain decay must be 0..${chainPolicy.MAX_DECAY_PERCENT}%)`);
+        chainConfig = { method: 'chain', behavior: d.propagation.behavior, maxJumps: count, hopRangeFeet: range, decayPercent: decay };
+      } else {
+        if (d.propagation.method !== 'none' || d.propagation.behavior !== '') refuse('propagation');
+      }
     }
-    if (!hasRollableTable && (effect ? ['damage', 'healing'].some(k => k !== direct && !empty(d[`${k}Config`])) : (!empty(d[kind === 'damage' ? 'healingConfig' : 'damageConfig']) || (condition && !empty(d.healingConfig))))) refuse('mixed effect configuration');
-    if (d.targetingMode !== undefined && d.targetingMode !== 'unified') refuse('targetingMode');
-    if (!condition && !effect && !empty(d.durationConfig) && canonical(d.durationConfig) !== '{"durationType":"instant"}') refuse('durationConfig');
-    if ((condition || effect) && canonical(record.durationConfig ?? null) !== canonical(d.durationConfig ?? null)) refuse('library/draft durationConfig');
+    if (!hasRollableTable && !isTwoTargetDraft && ((effect || nativeBuffDebuff) ? ['damage', 'healing'].some(k => k !== bundleDirect && !empty(d[`${k}Config`])) : (!empty(d[kind === 'damage' ? 'healingConfig' : 'damageConfig']) || (condition && !empty(d.healingConfig))))) refuse('mixed effect configuration');
+    if (d.targetingMode !== undefined && d.targetingMode !== (isTwoTargetDraft ? 'effect' : 'unified')) refuse('targetingMode');
+    if (!condition && !effect && !nativeBuffDebuff && !empty(d.durationConfig) && canonical(d.durationConfig) !== '{"durationType":"instant"}') refuse('durationConfig');
+    if ((condition || effect || nativeBuffDebuff) && canonical(record.durationConfig ?? null) !== canonical(d.durationConfig ?? null)) refuse('library/draft durationConfig');
     const mech = d.mechanicsConfig;
     const defaultMech = { cards: null, combos: null, coins: null, stateRequirements: [], stateOptions: { thresholds: [] } };
     let hasHunterFlow = false;
@@ -755,7 +890,7 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
     }
     const watchShape = componentWatchShape(d.triggerConfig);
     if (watchShape && !componentScope.approved()) { refuse(`triggers (${componentScope.UNAPPROVED_REASON})`); }
-    if (watchShape && (condition || (!effect && kind !== 'damage'))) { refuse('triggers (Follow-up After My Damage is watched only on a Direct Damage part: a single-target immediate damage spell, or a direct damage part next to one supported effect)'); }
+    if (watchShape && (condition || (nativeBuffDebuff && buffDebuffDirect !== 'damage') || (!effect && !nativeBuffDebuff && kind !== 'damage'))) { refuse('triggers (Follow-up After My Damage is watched only on a Direct Damage part: a single-target immediate damage spell, or a direct damage part next to one supported effect)'); }
     const critGate = critGateShape(d.triggerConfig);
     if (critGate && !effect) { refuse('triggers (Critical Hit on an effect is supported on a composed authored-effect:v1 follow-up with a single-die Direct Damage part only)'); }
     const followUp = (watchShape || critGate) ? null : followUpTriggerFor(d.triggerConfig);
@@ -775,35 +910,46 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
     // Rider-save cooldowns: a movement OR Stunned bundle may also keep its existing rider-local "negates" save (with a plain or, under the
     // formula-rider save cooldown labels, an attribute-scaled immediate part). The cooldown starts in the one successful cast commit on either recorded outcome; no other save shape.
     const authoredEffect = d.controlConfig?.authoredCondition;
-    const effectCooldown = effect && ['periodic', 'movement', 'stunned', 'attribute', 'damageReduction'].includes(authoredEffect?.effect) &&
-      (authoredEffect?.save === undefined || ['movement', 'stunned'].includes(authoredEffect?.effect));
-    if (combatCooldown && (condition || (effect && !effectCooldown) || d.targetingConfig?.targetingType !== 'single')) refuse('Cooldowns currently require one creature target and one of: immediate damage OR healing; a periodic effect, optionally with an immediate part of the same kind; or a movement, Stunned, supported attribute or positive flat DR effect, optionally with an immediate damage OR healing part (a save only on a movement or Stunned effect, negating that effect)');
+    const nativeBuffDebuffCooldownOk = nativeBuffDebuff && (!buffDebuffHasDebuff || d.debuffConfig?.hasSavingThrow !== true || (Array.isArray(d.debuffConfig?.statPenalties) && d.debuffConfig.statPenalties[0]?.id === 'movement_speed'));
+    const effectCooldown = (effect && ['periodic', 'movement', 'stunned', 'attribute', 'damageReduction'].includes(authoredEffect?.effect) &&
+      (authoredEffect?.save === undefined || ['movement', 'stunned'].includes(authoredEffect?.effect))) || nativeBuffDebuffCooldownOk;
+    if (combatCooldown && (condition || ((effect || nativeBuffDebuff) && !effectCooldown) || d.targetingConfig?.targetingType !== 'single')) refuse('Cooldowns currently require one creature target and one of: immediate damage OR healing; a periodic effect, optionally with an immediate part of the same kind; or a movement, Stunned, supported attribute or positive flat DR effect, optionally with an immediate damage OR healing part (a save only on a movement or Stunned effect, negating that effect)');
     const isAreaTarget = !condition && !effect && !hasRollableTable && d.targetingConfig?.targetingType === 'area';
     if (hasRollableTable && (combatCooldown || followUp || watchShape || critGate || hasHunterFlow || d.targetingConfig?.targetingType === 'area')) {
       refuse('rollableTable (outcome-branched spells currently require single-target creature targeting without cooldowns, triggers, or class mechanics)');
     }
-    if (hasHunterFlow && (isAreaTarget || condition || effect)) {
+    if (hasHunterFlow && (isAreaTarget || condition || effect || nativeBuffDebuff)) {
       refuse('mechanicsConfig (Hunter Flow Slice 1 supports plain single-target Quick Draw only)');
+    }
+    if (chainConfig && (creatureSource || condition || effect || nativeBuffDebuff || hasRollableTable || hasHunterFlow || combatCooldown || followUp || watchShape || critGate || isAreaTarget)) {
+      refuse('propagation (Chain execution currently supports primary PC immediate single-target damage without cooldowns, triggers, riders, or class mechanics)');
     }
     const cost = d.resourceCost;
     // Arbitrary Wizard-authored definitions (single-target or area) cannot grant themselves class payments or class-resource gains;
     // typed class payments require a reviewed, hash-pinned catalogue profile via record.catalogueSource.
-    only(cost, ['actionPoints', 'actionPointsSelected', 'mana', 'components', 'materialComponents', 'resourceTypes', 'resourceValues', 'resourceFormulas', 'useFormulas', 'primaryResourceType'], 'resourceCost');
+    only(cost, ['actionPoints', 'actionPointsSelected', 'mana', 'components', 'materialComponents', 'materialComponentRefs', 'verbalText', 'somaticText', 'materialText', 'resourceTypes', 'resourceValues', 'resourceFormulas', 'useFormulas', 'primaryResourceType'], 'resourceCost');
     if (cost.useFormulas !== undefined) only(cost.useFormulas, ['mana', 'actionPoints'], 'resourceCost.useFormulas');
     if (cost.resourceValues !== undefined) only(cost.resourceValues, ['mana', 'actionPoints'], 'resourceCost.resourceValues');
-    if (!int(cost.actionPoints, 20) || !empty(cost.components) || (cost.materialComponents !== undefined && cost.materialComponents !== '') || !empty(cost.resourceFormulas) || Object.values(cost.useFormulas || {}).some(v => v !== false)) refuse('Explicit AP price / components / formulas');
+    const components = readCastComponents(cost, creatureSource);
+    if (!int(cost.actionPoints, 20) || !empty(cost.resourceFormulas) || Object.values(cost.useFormulas || {}).some(v => v !== false)) refuse('Explicit AP price / formulas');
     if ((cost.resourceTypes || []).some(t => !['mana', 'actionPoints'].includes(t)) || Object.keys(cost.resourceValues || {}).some(k => !['mana', 'actionPoints'].includes(k)) || (cost.primaryResourceType !== undefined && !['mana', 'actionPoints'].includes(cost.primaryResourceType))) refuse('resource types');
     if (cost.resourceValues?.actionPoints !== undefined && cost.resourceValues.actionPoints !== cost.actionPoints) refuse('conflicting AP encodings');
     // The Step 5 number input stores an authored 0 in resourceValues while a legacy empty field may remain at `mana`.
     // An empty field is unauthored; a real numeric conflict still refuses below.
     const manaValues = [cost.mana, cost.resourceValues?.mana].filter(v => v !== undefined && v !== '');
     if (!manaValues.length || manaValues.some(v => !int(v, 10000)) || new Set(manaValues).size !== 1) refuse('Explicit mana price');
+    if (isTwoTargetDraft) {
+      if (creatureSource) refuse(creatureSourceRefusal({ capability: TWO_TARGET_CAPABILITY }).reason);
+      if (hasHunterFlow || combatCooldown || followUp || watchShape || critGate) refuse('triggers / cooldowns / mechanicsConfig (not supported on two-target immediate composition)');
+      return compileTwoTargetFromWizard(d, record, { roomId, definitionVersion, classId, cost, mana: manaValues[0], withRider: isRiderTwoTarget });
+    }
     const t = d.targetingConfig;
     only(t, ['targetingType', 'rangeType', 'rangeDistance', 'maxTargets', 'targetRestrictions', 'targetRestriction', 'selectionMethod', 'targetSelectionMethod', 'movementBehavior', 'aoeShape', 'aoeType', 'aoeParameters'], 'targetingConfig');
     if (isAreaTarget) {
-      if (!['circle', 'line'].includes(t.aoeShape)) refuse('area shape (circle required; bounded damage line also supported)');
+      if (!['circle', 'line', 'cone'].includes(t.aoeShape)) refuse('area shape (circle, 90° cone, or bounded damage line supported)');
       if (t.aoeShape === 'circle' && t.aoeType !== undefined && !['', 'sphere', 'circle'].includes(t.aoeType)) refuse('area shape (circle required)');
       if (t.aoeShape === 'line' && t.aoeType !== undefined && !['', 'sphere', 'circle', 'line'].includes(t.aoeType)) refuse('area shape (line aoeType invalid)');
+      if (t.aoeShape === 'cone' && t.aoeType !== undefined && !['', 'cone'].includes(t.aoeType)) refuse('area shape (cone aoeType invalid)');
       if (t.aoeShape === 'line') {
         only(t.aoeParameters, ['radius', 'size', 'range', 'angle', 'length', 'width', 'height'], 'aoeParameters');
         if (t.aoeParameters.length === undefined || t.aoeParameters.width === undefined) refuse('area shape (line requires explicit length and width in aoeParameters)');
@@ -811,6 +957,10 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
         if (!int(t.aoeParameters.length, 120) || t.aoeParameters.length < 5 || t.aoeParameters.length % 5 !== 0) refuse('aoeParameters.length (5..120 ft multiple of 5 required)');
         if (!int(t.aoeParameters.width, 20) || t.aoeParameters.width < 5 || t.aoeParameters.width % 5 !== 0) refuse('aoeParameters.width (5..20 ft multiple of 5 required)');
         for (const [k, v] of Object.entries(t.aoeParameters)) if (!['length', 'width'].includes(k) && !int(v, 10000)) refuse(`aoeParameters.${k}`);
+      } else if (t.aoeShape === 'cone') {
+        // X04: reach is the authored rangeDistance; legacy angle/range parameters are display-only.
+        only(t.aoeParameters, ['radius', 'size', 'range', 'angle', 'length', 'width', 'height'], 'aoeParameters');
+        for (const [k, v] of Object.entries(t.aoeParameters)) if (!int(v, 10000)) refuse(`aoeParameters.${k}`);
       } else {
         only(t.aoeParameters, ['radius', 'size', 'range', 'angle', 'length', 'width', 'height'], 'aoeParameters');
         if (!int(t.aoeParameters.radius, 60) || t.aoeParameters.radius < 5 || t.aoeParameters.radius % 5 !== 0) refuse('aoeParameters.radius (5..60 ft multiple of 5 required)');
@@ -834,12 +984,14 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
       const maxTargets = t.maxTargets !== undefined && t.maxTargets > 1 ? t.maxTargets : MAX_AREA_TARGETS;
       const areaTargeting = t.aoeShape === 'line'
         ? { kind: 'area', aoeShape: 'line', lengthFeet: t.aoeParameters.length, widthFeet: t.aoeParameters.width, rangeFeet: t.rangeDistance, maxTargets, restriction: restrictions[0] }
-        : { kind: 'area', aoeShape: 'circle', radiusFeet: t.aoeParameters.radius, rangeFeet: t.rangeDistance, maxTargets, restriction: restrictions[0] };
+        : t.aoeShape === 'cone'
+          ? { kind: 'area', aoeShape: 'cone', rangeFeet: t.rangeDistance, maxTargets, restriction: restrictions[0] }
+          : { kind: 'area', aoeShape: 'circle', radiusFeet: t.aoeParameters.radius, rangeFeet: t.rangeDistance, maxTargets, restriction: restrictions[0] };
       return { ok: true, definition: Object.assign({
         schemaVersion: 5, capability: AREA_CAPABILITY, scope: { roomId }, definitionId: record.authoredDefinitionId, definitionVersion,
         name: d.name, description: d.description, binding: { rulesetId: 'prism', rulesetVersion: 'cr-a1a-pilot-1', classId }, spellType: 'ACTION', castTimeType: 'IMMEDIATE',
         targeting: areaTargeting,
-        resourceCost: { actionPoints: cost.actionPoints, mana: manaValues[0] },
+        resourceCost: priceWithComponents(cost, manaValues[0], components),
         effect: kind === 'damage' ? { kind, formula: directEffect.formula, damageTypes: directEffect.damageTypes } : { kind, formula: directEffect.formula }
       }, followUp ? { followUp: followUp } : {}) };
     }
@@ -862,6 +1014,34 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
     const selectionMethod = draftSel;
     const restrictions = t.targetRestrictions;
     if (!Array.isArray(restrictions) || restrictions.length !== 1 || !['self', 'ally', 'enemy', 'any'].includes(restrictions[0]) || (t.targetRestriction && t.targetRestriction !== restrictions[0])) refuse('targetRestrictions');
+    if (chainConfig) {
+      if (selectionMethod !== 'manual' || !['ranged', 'melee', 'touch'].includes(t.rangeType) || t.rangeDistance < 1 || restrictions[0] === 'self') {
+        refuse('propagation (Chain requires manual primary target selection, a distinct enemy target and 1..300 ft range)');
+      }
+      if (!chainPolicy.APPROVED_RESTRICTIONS.includes(restrictions[0])) refuse('propagation (Chain targets enemies only; other restrictions stay GM-managed)');
+      if (!chainPolicy.APPROVED_EFFECT_KINDS.includes(kind)) refuse('propagation (Chain currently runs immediate Damage only; Healing stays GM-managed)');
+      if (!empty(d.effectResolutions) && canonical(d.effectResolutions) !== canonical({ [kind]: 'DICE' })) refuse('effectResolutions');
+      const chainDirect = readDirect(d, record, kind, true, false, false, false, false);
+      return {
+        ok: true,
+        definition: {
+          schemaVersion: 12,
+          capability: CHAIN_CAPABILITY,
+          scope: { roomId },
+          definitionId: record.authoredDefinitionId,
+          definitionVersion,
+          name: d.name,
+          description: d.description,
+          binding: { rulesetId: 'prism', rulesetVersion: 'cr-a1a-pilot-1', classId },
+          spellType: 'ACTION',
+          castTimeType: 'IMMEDIATE',
+          targeting: { kind: 'single', maxTargets: 1, rangeFeet: t.rangeDistance, restriction: restrictions[0] },
+          propagation: chainConfig,
+          resourceCost: priceWithComponents(cost, manaValues[0], components),
+          effect: kind === 'damage' ? { kind, formula: chainDirect.formula, damageTypes: chainDirect.damageTypes } : { kind, formula: chainDirect.formula }
+        }
+      };
+    }
     if (hasRollableTable) {
       if (selectionMethod !== 'manual') refuse('selectionMethod (outcome-branched spells currently require manual single-target selection)');
       if (restrictions[0] === 'self' || t.rangeDistance === 0) refuse('distinct creature targeting required');
@@ -884,7 +1064,7 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
           spellType: 'ACTION',
           castTimeType: 'IMMEDIATE',
           targeting: { kind: 'single', maxTargets: 1, rangeFeet: t.rangeDistance, restriction: restrictions[0] },
-          resourceCost: { actionPoints: cost.actionPoints, mana: manaValues[0] },
+          resourceCost: priceWithComponents(cost, manaValues[0], components),
           outcomeTable: compiledTable.outcomeTable
         }
       };
@@ -895,6 +1075,16 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
     const singleTargeting = selectionMethod === 'lowest_health'
       ? { kind: 'single', maxTargets: 1, rangeFeet: t.rangeDistance, restriction: restrictions[0], selectionMethod: 'lowest_health' }
       : { kind: 'single', maxTargets: 1, rangeFeet: t.rangeDistance, restriction: restrictions[0] };
+    function isInstantDurationConfig(dc) {
+      if (!dc || typeof dc !== 'object' || Array.isArray(dc)) return false;
+      const keys = Object.keys(dc);
+      for (let i = 0; i < keys.length; i += 1) {
+        if (!['durationType', 'durationValue', 'durationUnit'].includes(keys[i])) return false;
+      }
+      return dc.durationType === 'instant' &&
+        (dc.durationValue === undefined || dc.durationValue === 0) &&
+        (dc.durationUnit === undefined || dc.durationUnit === 'instant');
+    }
     if (effect) {
       only(d.controlConfig, ['authoredCondition'], 'controlConfig (use the explicit authored effect profile)');
       const c = d.controlConfig.authoredCondition;
@@ -902,7 +1092,7 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
       const conditionEffect = parsed.conditionEffect;
       const save = parsed.save;
       // Review finding 1: a second, structured Wizard duration would contradict the explicit expiry policy.
-      if (!empty(d.durationConfig) && canonical(d.durationConfig) !== '{"durationType":"instant"}') refuse('durationConfig (the explicit expiry policy is the only executed duration)');
+      if (!empty(d.durationConfig) && !isInstantDurationConfig(d.durationConfig)) refuse('durationConfig (the explicit expiry policy is the only executed duration)');
       const wantResolutions = direct ? { control: 'MANUAL', [direct]: 'DICE' } : { control: 'MANUAL' };
       // Formula riders: next to a movement OR Stunned effect the immediate part may also use the M4A attribute vocabulary (same reader,
       // owner-attested inputs and caster-snapshot binding as the M5 composition). Other rider families keep plain dice; the
@@ -942,11 +1132,12 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
         if (!placement || placement.shape !== 'bundle') { refuse('triggers (unsupported watched part)'); }
         componentWatch = { contract: COMPONENT_WATCH, componentId: part.componentId, wizardKey: watchShape.wizardKey };
       }
+      const authoredDuration = empty(d.durationConfig) ? (d.durationConfig ?? null) : { durationType: 'instant' };
       return { ok: true, definition: Object.assign({ schemaVersion: 3, capability: EFFECT_CAPABILITY, scope: { roomId }, definitionId: record.authoredDefinitionId, definitionVersion,
         name: d.name, description: d.description, binding: { rulesetId: 'prism', rulesetVersion: 'cr-a1a-pilot-1', classId }, spellType: 'ACTION', castTimeType: 'IMMEDIATE',
-        targeting: singleTargeting, resourceCost: { actionPoints: cost.actionPoints, mana: manaValues[0] },
+        targeting: singleTargeting, resourceCost: priceWithComponents(cost, manaValues[0], components),
         effects: Object.assign({ direct: directPart, condition: conditionEffect }, save ? { save } : {}, critGate ? { critGate: Object.assign({}, CRIT_GATE_SPEC) } : {}),
-        timing: Object.assign({ expiryPolicy: c.expiryPolicy, durationText: c.durationText, authoredDuration: d.durationConfig ?? null, gmNote: c.gmNote }, COUNTED_EXPIRY_POLICIES.includes(c.expiryPolicy) ? { occurrences: c.occurrences } : {}) },
+        timing: Object.assign({ expiryPolicy: c.expiryPolicy, durationText: c.durationText, authoredDuration, gmNote: c.gmNote }, COUNTED_EXPIRY_POLICIES.includes(c.expiryPolicy) ? { occurrences: c.occurrences } : {}) },
         combatCooldown ? { cooldown: cd } : {}, followUp ? { followUp: followUp } : {}, componentWatch ? { componentWatch: componentWatch } : {}) };
     }
     if (condition) {
@@ -958,16 +1149,53 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
       if (restrictions[0] === 'self' || t.rangeDistance === 0) refuse('distinct creature targeting required');
       return { ok: true, definition: Object.assign({ schemaVersion: 2, capability: CONDITION_CAPABILITY, scope: { roomId }, definitionId: record.authoredDefinitionId, definitionVersion,
         name: d.name, description: d.description, binding: { rulesetId: 'prism', rulesetVersion: 'cr-a1a-pilot-1', classId }, spellType: 'ACTION', castTimeType: 'IMMEDIATE',
-        targeting: { kind: 'single', maxTargets: 1, rangeFeet: t.rangeDistance, restriction: restrictions[0] }, resourceCost: { actionPoints: cost.actionPoints, mana: manaValues[0] },
+        targeting: { kind: 'single', maxTargets: 1, rangeFeet: t.rangeDistance, restriction: restrictions[0] }, resourceCost: priceWithComponents(cost, manaValues[0], components),
         effect: { kind: 'condition', conditionKey: c.conditionKey }, timing: { expiryPolicy: c.expiryPolicy, durationText: c.durationText, authoredDuration: d.durationConfig ?? null, gmNote: c.gmNote }
       }, followUp ? { followUp: followUp } : {}) };
     }
-    if (!empty(d.effectResolutions) && canonical(d.effectResolutions) !== canonical({ [kind]: 'DICE' })) refuse('effectResolutions');
-    if (hasHunterFlow && (isAreaTarget || condition || effect)) {
+    if (!nativeBuffDebuff && !empty(d.effectResolutions) && canonical(d.effectResolutions) !== canonical({ [kind]: 'DICE' })) refuse('effectResolutions');
+    if (hasHunterFlow && (isAreaTarget || condition || effect || nativeBuffDebuff)) {
       refuse('mechanicsConfig (Hunter Flow Slice 1 supports plain single-target Quick Draw only)');
+    }
+    if (chainConfig && (creatureSource || condition || effect || nativeBuffDebuff || hasRollableTable || hasHunterFlow || combatCooldown || followUp || watchShape || critGate || isAreaTarget)) {
+      refuse('propagation (Chain execution currently supports primary PC immediate single-target damage without cooldowns, triggers, riders, or class mechanics)');
     }
     if (hasHunterFlow && (creatureSource || classId !== 'hunter' || kind !== 'damage' || cost.actionPoints !== 1 || manaValues[0] !== 0 || combatCooldown || followUp || watchShape)) {
       refuse('mechanicsConfig (Hunter Flow Slice 1 currently enables Hunter Quick Draw only; other Flow abilities stay manual pending creator decisions.)');
+    }
+    if (nativeBuffDebuff) {
+      return buffDebuffEffectAdapter.compileNativeBuffDebuffFromWizard(d, record, {
+        roomId,
+        definitionVersion,
+        classId,
+        creatureSource,
+        cost,
+        components: components.components,
+        materials: components.materials,
+        mana: manaValues[0],
+        rangeDistance: t.rangeDistance,
+        selectionMethod,
+        singleTargeting,
+        restrictions,
+        combatCooldown,
+        cd,
+        followUp,
+        watchShape,
+        critGate,
+        hasHunterFlow,
+        readDirect,
+        readFormula,
+        readScaledFormula,
+        formulaAttributes,
+        formulaContract,
+        COMPONENT_WATCH,
+        COMPONENT_WATCH_PARTS,
+        componentWatchPlacement,
+        refuse,
+        only,
+        empty,
+        disabled
+      });
     }
     const directEffect = readDirect(d, record, kind, true, true, true, kind === 'damage', hasHunterFlow);
     const save = directEffect.directSave || null;
@@ -1033,7 +1261,7 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
           spellType: 'ACTION',
           castTimeType: 'IMMEDIATE',
           targeting: { kind: 'single', maxTargets: 1, rangeFeet: t.rangeDistance, restriction: restrictions[0] },
-          resourceCost: { actionPoints: cost.actionPoints, mana: manaValues[0] },
+          resourceCost: priceWithComponents(cost, manaValues[0], components),
           effect: { kind: 'damage', formula: directEffect.formula, damageTypes: directEffect.damageTypes },
           hunterFlow: {
             version: 1,
@@ -1051,9 +1279,103 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
     // Keep the shared CommonJS module free of object-spread helper imports (CRA marks those as ESM).
     return { ok: true, definition: Object.assign({ schemaVersion: deterministic ? 7 : health ? 6 : scaled || combatCooldown ? 4 : 1, scope: { roomId }, definitionId: record.authoredDefinitionId, definitionVersion,
       name: d.name, description: d.description, binding: { rulesetId: 'prism', rulesetVersion: 'cr-a1a-pilot-1', classId }, spellType: 'ACTION', castTimeType: 'IMMEDIATE',
-      targeting: singleTargeting, resourceCost: { actionPoints: cost.actionPoints, mana: manaValues[0] },
+      targeting: singleTargeting, resourceCost: priceWithComponents(cost, manaValues[0], components),
        effect: kind === 'damage' ? { kind, formula: directEffect.formula, damageTypes: directEffect.damageTypes } : { kind, formula: directEffect.formula } }, deterministic ? { capability: DETERMINISTIC_CAPABILITY } : health ? { capability: HEALTH_CAPABILITY } : scaled || combatCooldown ? { capability: FORMULA_CAPABILITY } : {}, combatCooldown ? { cooldown: cd } : {}, followUp ? { followUp: followUp } : {}, immediateWatch ? { componentWatch: immediateWatch } : {}, save ? { save: save } : {}) };
   } catch (error) { return { ok: false, code: 'unsupported_wizard_record', reason: error.message }; }
+}
+function readEffectUnitTarget(t, recordTarget, expectedRestriction, label) {
+  only(t, ['targetingType', 'rangeType', 'rangeDistance', 'maxTargets', 'targetRestrictions', 'targetRestriction', 'selectionMethod', 'targetSelectionMethod', 'movementBehavior', 'aoeShape', 'aoeType', 'aoeParameters', 'propagation'], 'effectTargeting.' + label);
+  if (recordTarget !== undefined && canonical(recordTarget) !== canonical(t)) refuse('library/draft effectTargeting.' + label);
+  if (t.targetingType !== 'single') refuse('effectTargeting.' + label + '.targetingType (single target required)');
+  if (t.maxTargets !== undefined && t.maxTargets !== 1) refuse('effectTargeting.' + label + '.maxTargets');
+  if (!['ranged', 'melee', 'touch'].includes(t.rangeType)) refuse('effectTargeting.' + label + '.rangeType');
+  if (!Number.isSafeInteger(t.rangeDistance) || t.rangeDistance < 1 || t.rangeDistance > 300) refuse('effectTargeting.' + label + '.rangeDistance');
+  const restrictions = t.targetRestrictions;
+  if (!Array.isArray(restrictions) || restrictions.length !== 1 || restrictions[0] !== expectedRestriction || (t.targetRestriction && t.targetRestriction !== expectedRestriction)) {
+    refuse('effectTargeting.' + label + '.targetRestrictions (' + expectedRestriction + ' required)');
+  }
+  if ((t.selectionMethod !== undefined && t.selectionMethod !== 'manual') || (t.targetSelectionMethod !== undefined && t.targetSelectionMethod !== 'manual')) {
+    refuse('effectTargeting.' + label + '.selectionMethod');
+  }
+  if (t.movementBehavior !== undefined && t.movementBehavior !== 'static') refuse('effectTargeting.' + label + '.movementBehavior');
+  if (!empty(t.aoeParameters) || (t.aoeShape !== undefined && !['', 'circle'].includes(t.aoeShape)) || (t.aoeType !== undefined && !['', 'sphere', 'circle'].includes(t.aoeType))) {
+    refuse('effectTargeting.' + label + ' (inactive area required)');
+  }
+  if (!empty(t.propagation)) {
+    only(t.propagation, ['method', 'behavior', 'parameters'], 'effectTargeting.' + label + '.propagation');
+    if (t.propagation.method !== 'none' || (t.propagation.behavior !== undefined && t.propagation.behavior !== '')) refuse('effectTargeting.' + label + '.propagation');
+    only(t.propagation.parameters || {}, ['count', 'range', 'decay', 'secondaryRadius', 'spreadRate', 'forkCount'], 'inactive propagation parameters');
+    if (Object.values(t.propagation.parameters || {}).some(v => !int(v, 10000))) refuse('inactive propagation parameters');
+  }
+  return { kind: 'single', maxTargets: 1, rangeType: t.rangeType, rangeFeet: t.rangeDistance, restriction: expectedRestriction };
+}
+function compileTwoTargetFromWizard(d, record, { roomId, definitionVersion, classId, cost, mana, withRider = false }) {
+  if (typeof d.name !== 'string' || !d.name.trim() || d.name.length > 120 || (d.description !== undefined && (typeof d.description !== 'string' || d.description.length > 4000))) {
+    refuse('Spell name and description required');
+  }
+  if (record.targetingMode !== undefined && record.targetingMode !== 'effect') refuse('library/draft targetingMode');
+  if (d.targetingConfig !== undefined && (!d.targetingConfig || typeof d.targetingConfig !== 'object' || Array.isArray(d.targetingConfig))) refuse('targetingConfig');
+  if (d.targetingConfig !== undefined && record.targetingConfig !== undefined && canonical(d.targetingConfig) !== canonical(record.targetingConfig)) refuse('library/draft targetingConfig');
+  if (!withRider) {
+    if (!empty(d.effectResolutions) && Object.keys(d.effectResolutions).some(k => !['damage', 'healing'].includes(k) || d.effectResolutions[k] !== 'DICE')) refuse('effectResolutions');
+    if (!d.effectTargeting || typeof d.effectTargeting !== 'object' || Array.isArray(d.effectTargeting) || canonical(Object.keys(d.effectTargeting).sort()) !== '["damage","healing"]') {
+      refuse('effectTargeting (damage and healing per-effect targets required)');
+    }
+  } else {
+    if (!empty(d.effectResolutions) && Object.entries(d.effectResolutions).some(([k, v]) => (['damage', 'healing'].includes(k) ? v !== 'DICE' : k === 'control' ? v !== 'MANUAL' : true))) refuse('effectResolutions');
+    const targetKeys = d.effectTargeting && typeof d.effectTargeting === 'object' && !Array.isArray(d.effectTargeting) ? canonical(Object.keys(d.effectTargeting).sort()) : '';
+    if (targetKeys !== '["damage","healing"]' && targetKeys !== '["control","damage","healing"]') {
+      refuse('effectTargeting (damage and healing per-effect targets required)');
+    }
+  }
+  const dmgTargeting = readEffectUnitTarget(d.effectTargeting.damage, record.effectTargeting && record.effectTargeting.damage, 'enemy', 'damage');
+  const healTargeting = readEffectUnitTarget(d.effectTargeting.healing, record.effectTargeting && record.effectTargeting.healing, 'ally', 'healing');
+  const damageEffect = readDirect(d, record, 'damage', false, false, false, false, false);
+  const healingEffect = readDirect(d, record, 'healing', false, false, false, false, false);
+  let riderEffects = null;
+  let riderTiming = null;
+  if (withRider) {
+    if (d.effectTargeting.control !== undefined) {
+      const ctrlTargeting = readEffectUnitTarget(d.effectTargeting.control, record.effectTargeting && record.effectTargeting.control, 'enemy', 'control');
+      if (canonical(ctrlTargeting) !== canonical(dmgTargeting)) refuse('effectTargeting.control (rider attaches to the enemy damage target)');
+    }
+    if (!empty(d.durationConfig) && canonical(d.durationConfig) !== '{"durationType":"instant"}') refuse('durationConfig (the explicit expiry policy is the only executed duration)');
+    if (!d.controlConfig || typeof d.controlConfig !== 'object' || Array.isArray(d.controlConfig)) refuse('controlConfig');
+    only(d.controlConfig, ['authoredCondition'], 'controlConfig');
+    if (canonical(record.controlConfig ?? null) !== canonical(d.controlConfig ?? null)) refuse('library/draft controlConfig');
+    const c = d.controlConfig.authoredCondition;
+    const parsed = readAuthoredConditionEffect(c, d, ['enemy'], 'damage', { allowPeriodic: true, allowSave: false });
+    if (!['movement', 'stunned'].includes(parsed.conditionEffect.kind)) refuse('Two-target timed riders currently support movement or Stunned only');
+    riderEffects = parsed.conditionEffect;
+    riderTiming = Object.assign(
+      { expiryPolicy: c.expiryPolicy, durationText: c.durationText, authoredDuration: d.durationConfig ?? null, gmNote: c.gmNote },
+      COUNTED_EXPIRY_POLICIES.includes(c.expiryPolicy) ? { occurrences: c.occurrences } : {}
+    );
+  }
+  const effects = withRider ? {
+    damage: { kind: 'damage', formula: damageEffect.formula, damageTypes: damageEffect.damageTypes, targeting: dmgTargeting },
+    healing: { kind: 'healing', formula: healingEffect.formula, targeting: healTargeting },
+    condition: riderEffects
+  } : {
+    damage: { kind: 'damage', formula: damageEffect.formula, damageTypes: damageEffect.damageTypes, targeting: dmgTargeting },
+    healing: { kind: 'healing', formula: healingEffect.formula, targeting: healTargeting }
+  };
+  const definition = {
+    schemaVersion: 12,
+    capability: TWO_TARGET_CAPABILITY,
+    scope: { roomId },
+    definitionId: record.authoredDefinitionId,
+    definitionVersion,
+    name: d.name.trim(),
+    description: typeof d.description === 'string' ? d.description : '',
+    binding: { rulesetId: 'prism', rulesetVersion: 'cr-a1a-pilot-1', classId },
+    spellType: 'ACTION',
+    castTimeType: 'IMMEDIATE',
+    resourceCost: { actionPoints: cost.actionPoints, mana },
+    effects
+  };
+  if (riderTiming) definition.timing = riderTiming;
+  return { ok: true, definition };
 }
 // M5 composition: an immediate part next to a periodic tick may use the existing M4A attribute vocabulary (readScaledFormula).
 // Formula riders: likewise next to a movement OR Stunned effect (FORMULA_BUNDLE_CONDITIONS).
@@ -1213,6 +1535,25 @@ function circleCellOverlap(origin, radius, cell, gridSize, offsetX, offsetY) {
   const epsilon = gridSize * 1e-8;
   return distance < radius - epsilon ? 'candidate' : distance <= radius + epsilon ? 'edge' : 'outside';
 }
+/** X04 signed AREA_CONE: target-centre membership in a 90° circular sector.
+ *  Boundary-inclusive on both rays and the far arc; footprint/cell contact never widens the cone. */
+function conePointOverlap(origin, aim, range, angleDegrees, point, epsilon) {
+  const eps = Number.isFinite(epsilon) ? Math.abs(epsilon) : 1e-8;
+  if (!origin || !aim || !point ||
+      ![origin.x, origin.y, aim.x, aim.y, range, angleDegrees, point.x, point.y].every(Number.isFinite) ||
+      range <= 0 || angleDegrees <= 0 || angleDegrees > 180) return 'manual';
+  const aimX = aim.x - origin.x;
+  const aimY = aim.y - origin.y;
+  const aimDistance = Math.hypot(aimX, aimY);
+  if (aimDistance <= eps) return 'manual';
+  const dx = point.x - origin.x;
+  const dy = point.y - origin.y;
+  const distance = Math.hypot(dx, dy);
+  if (distance > range + eps) return 'outside';
+  if (distance <= eps) return 'candidate';
+  const cosine = (dx * aimX + dy * aimY) / (distance * aimDistance);
+  return cosine >= Math.cos((angleDegrees * Math.PI / 180) / 2) - 1e-9 ? 'candidate' : 'outside';
+}
 /** Analytic 2D rectangle-vs-cell SAT overlap for Line AoE. Boundary/tangent contact alone returns 'edge' (G3/G3a). */
 function lineCellOverlap(origin, target, length, width, cell, gridSize, offsetX, offsetY) {
   const ox = offsetX === undefined ? 0 : offsetX;
@@ -1271,6 +1612,12 @@ function lineCellOverlap(origin, target, length, width, cell, gridSize, offsetX,
 // One display summary for every installed/mapped definition shape (immediate, A7 condition, A10 bundle, M6A area, passive entry).
 function definitionSummary(d) {
   if (!d) return '';
+  if (d.capability === TWO_TARGET_CAPABILITY) {
+    const dmg = d.effects?.damage, heal = d.effects?.healing;
+    const base = `${dmg?.formula} ${dmg?.damageTypes?.length ? `${dmg.damageTypes.join('/')} ` : ''}damage (${dmg?.targeting?.rangeFeet} ft ${dmg?.targeting?.restriction}) + ${heal?.formula} healing (${heal?.targeting?.rangeFeet} ft ${heal?.targeting?.restriction})`;
+    if (!d.effects?.condition || !d.timing) return base;
+    return `${base} + ${require('./authoredEffect').describe({ direct: null, condition: d.effects.condition, timing: d.timing })} on damage target`;
+  }
   if (d.capability === CHANNELED_CAPABILITY) return authoredChanneled.describe(authoredChanneled.termsFor(d));
   if (d.capability === OUTCOME_CAPABILITY) return randomOutcome.describeOutcomeTable(d.outcomeTable);
   if (d.capability === PASSIVE_ENTRY_CAPABILITY) return `Passive (${d.targeting.radiusFeet} ft radius, ${d.targeting.restriction} moves in) · ${require('./authoredEffect').describe({ direct: null, condition: d.effects.condition, timing: d.timing })}`;
@@ -1281,15 +1628,27 @@ function definitionSummary(d) {
     if (d.targeting?.aoeShape === 'line') {
       return `${d.effect?.kind} · ${d.effect?.formula}${d.effect?.damageTypes?.length ? ` ${d.effect.damageTypes.join('/')}` : ''} · line ${d.targeting?.lengthFeet}×${d.targeting?.widthFeet} ft (up to ${d.targeting?.maxTargets} creatures)`;
     }
+    if (d.targeting?.aoeShape === 'cone') {
+      return `${d.effect?.kind} · ${d.effect?.formula}${d.effect?.damageTypes?.length ? ` ${d.effect.damageTypes.join('/')}` : ''} · 90° cone ${d.targeting?.rangeFeet} ft from the caster (up to ${d.targeting?.maxTargets} creatures)`;
+    }
     return `${d.effect?.kind} · ${d.effect?.formula}${d.effect?.damageTypes?.length ? ` ${d.effect.damageTypes.join('/')}` : ''} · circle ${d.targeting?.radiusFeet} ft (up to ${d.targeting?.maxTargets} creatures)`;
+  }
+  if (d.capability === CHAIN_CAPABILITY) {
+    return `${d.effect?.kind} · ${d.effect?.formula}${d.effect?.damageTypes?.length ? ` ${d.effect.damageTypes.join('/')}` : ''} · chain (${d.propagation?.behavior}, +${d.propagation?.maxJumps} hops within ${d.propagation?.hopRangeFeet} ft, ${d.propagation?.decayPercent}% decay)`;
+  }
+  if (d.capability === FLOW_CAPABILITY) {
+    return `${d.effect?.kind} · ${d.effect?.formula}${d.effect?.damageTypes?.length ? ` ${d.effect.damageTypes.join('/')}` : ''} · Hunter Flow 2d6 (+${d.hunterFlow?.bonusDamageOnHit ?? 2} on hit)`;
   }
   return `${d.effect?.kind} · ${d.effect?.formula}${d.effect?.damageTypes?.length ? ` ${d.effect.damageTypes.join('/')}` : ''}`;
 }
-module.exports = { HEALTH_CAPABILITY, HEALTH_COMPILER, readHealthFormula, isHealth, definitionSummary, CAPABILITY, FORMULA_CAPABILITY, FORMULA_COMPILER, AREA_CAPABILITY, AREA_COMPILER, MAX_AREA_TARGETS, MAX_AREA_ACTORS, AREA_ROLL_PROCEDURE, AREA_ROLL_POLICY, AREA_ROLL_UNAPPROVED_REASON, isAreaRollProcedureApproved, setAreaRollProposalForTest, setAreaRollApprovalForTest, readScaledFormula, formulaAttributes, isFormula, isArea, CONDITION_CAPABILITY, EFFECT_CAPABILITY, EFFECT_EXPIRY_POLICIES, COUNTED_EXPIRY_POLICIES, PASSIVE_ENTRY_CAPABILITY, PASSIVE_ENTRY_COMPILER, PASSIVE_ENTRY_TRIGGER_ID, PASSIVE_ENTRY_TRIGGER, PASSIVE_ENTRY_OPEN_RULES, isPassiveEntry, passiveEntryTriggerFor, PASSIVE_TURN_CAPABILITY, PASSIVE_TURN_COMPILER, PASSIVE_TURN_TRIGGER_IDS, PASSIVE_TURN_WHOSE_VALUES, PASSIVE_TURN_TRIGGER, isPassiveTurn, passiveTurnTriggerFor, ADAPTER_VERSION, CLASS_IDS, FOLLOWUP_TRIGGER, FOLLOWUP_TRIGGER_ID, FOLLOWUP_HEALING_TRIGGER, FOLLOWUP_HEALING_TRIGGER_ID, FOLLOWUP_MARKERS, followUpTrigger, followUpTriggerFor, COMPONENT_WATCH, COMPONENT_WATCH_PARTS, COMPONENT_WATCH_PLACEMENTS, componentWatchPlacement, COMPONENT_WATCH_CONDITIONS, componentWatchShape, SELECTION_METHODS, CRIT_GATE_TRIGGER_ID, CRIT_GATE_SPEC, critGateShape, evaluateLowestHealthCandidates, readFormula, definitionFromWizard, actionId, isAuthored, creatureSelfHealing, ownerSelfHealing };
+module.exports = { TWO_TARGET_CAPABILITY, TWO_TARGET_COMPILER, isTwoTarget, HEALTH_CAPABILITY, HEALTH_COMPILER, readHealthFormula, isHealth, definitionSummary, CAPABILITY, FORMULA_CAPABILITY, FORMULA_COMPILER, AREA_CAPABILITY, AREA_COMPILER, MAX_AREA_TARGETS, MAX_AREA_ACTORS, AREA_ROLL_PROCEDURE, AREA_ROLL_POLICY, AREA_ROLL_UNAPPROVED_REASON, isAreaRollProcedureApproved, setAreaRollProposalForTest, setAreaRollApprovalForTest, readScaledFormula, formulaAttributes, isFormula, isArea, CONDITION_CAPABILITY, EFFECT_CAPABILITY, EFFECT_EXPIRY_POLICIES, COUNTED_EXPIRY_POLICIES, PASSIVE_ENTRY_CAPABILITY, PASSIVE_ENTRY_COMPILER, PASSIVE_ENTRY_TRIGGER_ID, PASSIVE_ENTRY_TRIGGER, PASSIVE_ENTRY_OPEN_RULES, isPassiveEntry, passiveEntryTriggerFor, PASSIVE_TURN_CAPABILITY, PASSIVE_TURN_COMPILER, PASSIVE_TURN_TRIGGER_IDS, PASSIVE_TURN_WHOSE_VALUES, PASSIVE_TURN_TRIGGER, isPassiveTurn, passiveTurnTriggerFor, ADAPTER_VERSION, NATIVE_BUFF_DEBUFF_ADAPTER, CLASS_IDS, FOLLOWUP_TRIGGER, FOLLOWUP_TRIGGER_ID, FOLLOWUP_HEALING_TRIGGER, FOLLOWUP_HEALING_TRIGGER_ID, FOLLOWUP_MARKERS, followUpTrigger, followUpTriggerFor, COMPONENT_WATCH, COMPONENT_WATCH_PARTS, COMPONENT_WATCH_PLACEMENTS, componentWatchPlacement, COMPONENT_WATCH_CONDITIONS, componentWatchShape, SELECTION_METHODS, CRIT_GATE_TRIGGER_ID, CRIT_GATE_SPEC, critGateShape, evaluateLowestHealthCandidates, readFormula, definitionFromWizard, actionId, isAuthored, creatureSelfHealing, ownerSelfHealing };
 /** Creature-source eligibility of an already definition-compatible ability: null, or the exact refusal the room server applies at
  * creature admission and at every approval. Single source for server admission and the Bestiary card; the server stays the authority. */
 function creatureSourceRefusal(d) {
   if (!d) return null;
+  if (d.resourceCost && Array.isArray(d.resourceCost.materials) && d.resourceCost.materials.length > 0) { return { code: 'unsupported_source_route', reason: 'Material component transactions currently require a primary owner PC source; creature sources remain manual.' }; }
+  if (d.capability === TWO_TARGET_CAPABILITY) { return { code: 'unsupported_source_route', reason: 'Two-target immediate damage and healing compositions currently require a primary owner PC source; the whole creature ability remains manual.' }; }
+  if (d.capability === FLOW_CAPABILITY) { return { code: 'unsupported_source_route', reason: 'Hunter Flow abilities require a primary Hunter owner PC source; creature sources remain manual.' }; }
   if (d.capability === OUTCOME_CAPABILITY) { return { code: 'unsupported_source_route', reason: 'Outcome-branched spells currently require a primary owner PC source; the whole creature ability remains manual.' }; }
   if (d.capability === PASSIVE_ENTRY_CAPABILITY) { return { code: 'unsupported_source_route', reason: 'Authored passive movement-entry abilities currently require a primary owner PC source.' }; }
   if (d.capability === PASSIVE_TURN_CAPABILITY) { return { code: 'unsupported_source_route', reason: 'Authored passive turn-boundary abilities currently require a primary owner PC source.' }; }
@@ -1299,6 +1658,7 @@ function creatureSourceRefusal(d) {
   if (d.capability === undefined && d.save !== undefined) { return { code: 'unsupported_source_route', reason: 'A GM-recorded save on the Direct Damage part currently requires a primary owner PC source; the whole creature ability remains manual.' }; }
   if (FOLLOWUP_MARKERS.includes(d.followUp)) { return { code: 'unsupported_source_route', reason: 'An authored follow-up trigger currently requires a primary owner PC source; the whole creature ability remains manual.' }; }
   if ([FORMULA_CAPABILITY, HEALTH_CAPABILITY, DETERMINISTIC_CAPABILITY, AREA_CAPABILITY].includes(d.capability)) return { code: 'unsupported_source_route', reason: 'This formula version currently requires a primary owner PC source; the whole creature ability remains manual.' };
+  if (d.capability === CHAIN_CAPABILITY) { return { code: 'unsupported_source_route', reason: 'Chain spells currently require a primary owner PC source; the whole creature ability remains manual.' }; }
   if (d.capability === EFFECT_CAPABILITY && d.effects && d.effects.save !== undefined) return { code: 'unsupported_source_route', reason: 'A GM-recorded save branch currently requires a primary owner PC source; the whole creature ability remains manual.' };
   if (d.capability === EFFECT_CAPABILITY && d.effects && d.effects.direct && d.effects.condition && d.effects.condition.kind === 'periodic') return { code: 'unsupported_source_route', reason: 'An immediate + periodic ability currently requires a primary owner PC source; the whole creature ability remains manual.' };
   // Formula riders: owner-attested caster scores exist only for a primary owner PC source.
@@ -1310,4 +1670,4 @@ function creatureSourceRefusal(d) {
 
 /** Direct-damage save: the admitted save term an immediate approval must carry (null for every other definition). */
 const directSaveOf = definition => (definition && definition.capability === undefined && definition.save !== undefined ? definition.save : null);
-Object.assign(module.exports, { DETERMINISTIC_CAPABILITY, DETERMINISTIC_COMPILER, readDeterministicFormula, isDeterministic, isFormulaBundle, FORMULA_BUNDLE_CONDITIONS, creatureSourceRefusal, directSaveOf, FLOW_CAPABILITY, FLOW_COMPILER, isHunterFlow, OUTCOME_CAPABILITY, OUTCOME_COMPILER, isOutcome, CHANNELED_CAPABILITY, CHANNELED_COMPILER, isChanneled, CREATURE_SIZE_FOOTPRINTS, footprintFromSize, hasKnownTokenFootprint, tokenFootprintForArea, getFootprintTiles, occupiedGridCells, circleCellOverlap, lineCellOverlap });
+Object.assign(module.exports, { TWO_TARGET_CAPABILITY, TWO_TARGET_COMPILER, TWO_TARGET_RIDER_COMPILER, isTwoTarget, DETERMINISTIC_CAPABILITY, DETERMINISTIC_COMPILER, readDeterministicFormula, isDeterministic, isFormulaBundle, FORMULA_BUNDLE_CONDITIONS, creatureSourceRefusal, directSaveOf, FLOW_CAPABILITY, FLOW_COMPILER, isHunterFlow, OUTCOME_CAPABILITY, OUTCOME_COMPILER, isOutcome, CHANNELED_CAPABILITY, CHANNELED_COMPILER, isChanneled, CHAIN_CAPABILITY, CHAIN_COMPILER, MAX_CHAIN_TARGETS, isChain, CREATURE_SIZE_FOOTPRINTS, footprintFromSize, hasKnownTokenFootprint, tokenFootprintForArea, getFootprintTiles, occupiedGridCells, circleCellOverlap, lineCellOverlap, conePointOverlap });

@@ -5245,6 +5245,10 @@
           "description": "Casting process, components, and disruption",
           "sections": [
             {
+              "title": "Channeled Spells",
+              "content": "Some spells are not cast and forgotten. A **channel** holds one weave open across turns and pays out in **ticks**. The full AP and mana price is paid once, when the channel starts; a tick never charges again.\n\n- **When a tick resolves**: Ticks fall on the caster's turn boundary chosen when the spell was authored — the **start** or **end** of the caster's turn. The first eligible boundary after the channel begins is Tick 1; a turn already in progress does not count. When that boundary arrives, the tick is **awaiting resolution**: roll the formula shown on the Combat Tracker, apply it once, and record it. In a shared room the GM resolves the tick.\n- **What can interrupt a channel**: the caster becoming **Stunned**, falling to 0 HP or otherwise leaving the fight, the target moving beyond the spell's range, or the channel being removed. Taking damage may also break concentration; see **Concentration** below.\n- **Ending early**: when a channel ends before its final tick, any tick still awaiting resolution is dismissed and deals no damage or healing. No tick resolves after the channel ends."
+            },
+            {
               "title": "Casting a Spell",
               "content": "Magic in Mythrill is not spoken lightly. Every incantation is a transaction with forces older than the world, and those forces demand payment in AP, Mana, or blood.\n\n1. **Declare** the spell and your intended target.\n2. **Spend** the required AP and Mana (or class resource).\n3. **Resolve** any attack rolls or saving throws as specified by the spell.\n4. **Apply** the spell's effects, damage, conditions, buffs, or terrain alterations.\n\nThe spell entry on your action bar handles cost calculation automatically. You cannot cast if you lack sufficient AP or resources."
             },

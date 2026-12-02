@@ -7,6 +7,15 @@
   width: 100%;
 }
 
+.component-text-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--my-text-xs);
+  font-weight: var(--my-font-bold);
+  color: var(--my-text-secondary);
+  font-family: var(--my-font-ui);
+}
+
 .component-text-input {
   width: 100%;
   padding: 10px;
@@ -203,6 +212,11 @@
   box-shadow: var(--my-shadow-md);
 }
 
+.selected-material-item--unresolved {
+  border-style: dashed;
+  opacity: 0.92;
+}
+
 .material-item-icon {
   width: 40px;
   height: 40px;
@@ -212,6 +226,14 @@
   flex-shrink: 0;
   border: var(--my-border-width) solid var(--my-brown-light);
   background: var(--my-gradient-parchment);
+}
+
+.material-item-icon--unresolved {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--my-text-muted);
+  font-size: 16px;
 }
 
 .material-item-icon img {
@@ -523,3 +545,143 @@
 }
 
 /* Components Help Section */
+
+/* MYTHRILL B37/B42 linked-material ownership, focus/ingredient mode, and quantity */
+.selected-material-item {
+  flex-wrap: wrap;
+  gap: var(--my-space-2);
+}
+
+.selected-material-item--unresolved,
+.unresolved-material-item {
+  border-style: dashed;
+  opacity: 0.92;
+}
+
+.material-item-details {
+  min-width: 0;
+}
+
+.material-item-ownership {
+  font-size: var(--my-text-xs);
+  margin-top: 2px;
+  font-family: var(--my-font-ui);
+}
+
+.material-item-ownership.is-owned,
+.material-ownership-badge.is-owned {
+  color: #2c662d;
+  font-weight: 600;
+}
+
+.material-item-ownership.is-missing,
+.material-ownership-badge.is-missing {
+  color: #8b3a2b;
+  font-weight: 600;
+}
+
+.material-requirement-summary {
+  margin-top: 2px;
+  font-size: var(--my-text-xs);
+  color: var(--my-text-secondary);
+  font-family: var(--my-font-ui);
+  font-weight: 600;
+}
+
+.material-item-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--my-space-2);
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.material-mode-control,
+.material-quantity-control {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.material-control-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--my-text-muted);
+  font-family: var(--my-font-ui);
+  font-weight: var(--my-font-bold);
+}
+
+.material-mode-select,
+.material-quantity-input {
+  background: var(--my-gradient-parchment-light);
+  border: var(--my-border-width) solid var(--my-brown-medium);
+  border-radius: var(--my-border-radius);
+  color: var(--my-text-primary);
+  font-family: var(--my-font-ui);
+  font-size: var(--my-text-sm);
+  padding: 4px 6px;
+  min-height: 30px;
+}
+
+.material-mode-select {
+  max-width: 170px;
+}
+
+.material-quantity-input {
+  width: 64px;
+}
+
+.material-limit-message {
+  margin-bottom: var(--my-space-2);
+  padding: var(--my-space-2) var(--my-space-3);
+  border-radius: var(--my-border-radius);
+  border: var(--my-border-width) solid var(--my-brown-light);
+  background: var(--my-gradient-parchment-light);
+  color: var(--my-text-secondary);
+  font-size: var(--my-text-sm);
+  font-family: var(--my-font-ui);
+}
+
+.material-ownership-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.material-compat-status {
+  font-size: 11px;
+  color: var(--my-text-secondary);
+  font-style: italic;
+}
+
+.material-requirement-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.material-requirement-entry {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--my-space-2);
+  font-size: var(--my-text-sm);
+}
+
+.material-requirement-entry.is-owned .material-requirement-status {
+  color: #2c662d;
+  font-weight: 600;
+}
+
+.material-requirement-entry.is-missing .material-requirement-status {
+  color: #8b3a2b;
+  font-weight: 600;
+}
+
+.material-requirement-rule-note,
+.material-requirement-notes {
+  font-size: 11px;
+  color: var(--my-text-muted);
+}

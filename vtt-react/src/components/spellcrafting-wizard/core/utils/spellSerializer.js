@@ -27,7 +27,11 @@ import {
  } from '../../data/enhancedEffectSystemData';
 
  import { calculateTotalResources } from '../mechanics/resourceManager';
- import { APPROVAL_REVISION_METADATA_KEYS } from '../../utils/canonicalSpellContract';
+ import {
+  APPROVAL_REVISION_METADATA_KEYS,
+  normalizePropagationConfig,
+  normalizeSpellRecordPropagation
+} from '../../utils/canonicalSpellContract';
 
  /**
   * Serialize a spell configuration to JSON
@@ -53,6 +57,9 @@ import {
    // Parse JSON string
    const config = JSON.parse(jsonString);
 
+   if (config && typeof config === 'object' && !Array.isArray(config)) {
+    return normalizeSpellRecordPropagation(config);
+   }
    return config;
   } catch (error) {
    console.error('Error deserializing spell:', error);
@@ -637,7 +644,7 @@ for (const [value] of Object.entries(config._validation.warnings)) {
    }
   }
 
-  return cleanConfig;
+  return normalizeSpellRecordPropagation(cleanConfig);
  }
 
  /**
@@ -885,6 +892,13 @@ for (const [value] of Object.entries(config._validation.warnings)) {
     shape: tc.aoeShape || 'circle',
     size: tc.aoeParameters?.radius ?? 10
    };
+  }
+
+  const normalizedPropagation = normalizePropagationConfig(
+   spellConfig.propagation ?? spellConfig.authoredDraft?.propagation ?? tc.propagation ?? null
+  );
+  if (normalizedPropagation && normalizedPropagation.method && normalizedPropagation.method !== 'none') {
+   targeting.propagation = normalizedPropagation;
   }
 
   // Add information about effect-specific or tag-based targeting

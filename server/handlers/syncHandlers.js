@@ -196,6 +196,7 @@ function registerSyncHandlers(ctx) {
     // Requested map first (when supplied), then the player's current map, then
     // the room default. Never serve another map's state under this map ID.
     const requestedMapId = (data && data.mapId) || player.currentMapId || gs.defaultMapId || 'default';
+    const syncViewer = { uid: socket.data?.userId || player.userId || null, isGM: !!player.isGM, room, mapId: requestedMapId };
     const maps = isPlainRecord(gs.maps) ? gs.maps : {};
     const hasPerMapStores = Object.keys(maps).length > 0;
     // Own-property lookup only: prototype keys such as constructor/__proto__
@@ -239,8 +240,8 @@ function registerSyncHandlers(ctx) {
         roomId: room.id, actorProjection: require('../services/actorProjection').current(room),
         mapId: requestedMapId,
         legacyFallback: true,
-        tokens: roomAccess.projectGameStateForClient({ tokens: gs.tokens || {} }).tokens,
-        characterTokens: roomAccess.projectGameStateForClient({ characterTokens: gs.characterTokens || {} }).characterTokens,
+        tokens: roomAccess.projectGameStateForClient({ tokens: gs.tokens || {} }, syncViewer).tokens,
+        characterTokens: roomAccess.projectGameStateForClient({ characterTokens: gs.characterTokens || {} }, syncViewer).characterTokens,
         gridItems: gs.gridItems || {},
         fogOfWar: gs.fogOfWarData || gs.fogOfWar,
         mapData: gs.mapData ? roomAccess.projectRootMapDataForClient(gs.mapData) : null,
@@ -265,7 +266,7 @@ function registerSyncHandlers(ctx) {
       return;
     }
 
-    const projectedMap = roomAccess.projectGameStateForClient({ maps: { [requestedMapId]: { ...ownMap } } }).maps[requestedMapId];
+    const projectedMap = roomAccess.projectGameStateForClient({ maps: { [requestedMapId]: { ...ownMap } } }, syncViewer).maps[requestedMapId];
     socket.emit('full_game_state_sync', {
       roomId: room.id, actorProjection: require('../services/actorProjection').current(room),
       mapId: requestedMapId,

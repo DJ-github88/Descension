@@ -298,6 +298,7 @@ Now the ritual continues. The Selunis-rite is performed every night in scattered
             id: 'vashir_astril',
             name: 'Lumian',
         crest: '/assets/images/crests/astril_stargazer_crest.png',
+            portrait: '/assets/images/races/astril_stargazer_portrait_bust.jpg',
             illustration: '/assets/images/races/astril_stargazer_portrait_bust.jpg',
             illustrationCaption: 'Lumian Racial Heritage — Carrying the biological starlight memory of Lumia in shifting crystalline lines across pale skin, seeking quiet communion under a starless sky.',
             illustrations: [
@@ -474,9 +475,14 @@ Now the ritual continues. The Selunis-rite is performed every night in scattered
             id: 'silath_astril',
             name: 'Kordak',
         crest: '/assets/images/crests/astril_brutish_crest.png',
+            portrait: '/assets/images/races/astril_brutish_portrait_bust.jpg',
             illustration: '/assets/images/races/astril_brutish_city_settlement.jpg',
             illustrationCaption: 'Crater-Hold & The Impact-Forge — Monumental caldera fortress built into the meteor crater where the Kordak bloodlines temper void-iron into unbreakable bulwarks.',
             illustrations: [
+              {
+                src: '/assets/images/races/astril_brutish_portrait_bust.jpg',
+                caption: 'Kordak Astril — Crater-Hold warrior crowned with a fused circlet of faceted obsidian bone and bearing a star-carved war-maul.'
+              },
                 {
                     src: '/assets/images/races/astril_brutish_city_settlement.jpg',
                     caption: 'Crater-Hold & The Impact-Forge — Monumental caldera fortress built into the meteor crater where the Kordak bloodlines temper void-iron into unbreakable bulwarks.'

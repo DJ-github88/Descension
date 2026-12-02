@@ -61,6 +61,7 @@ export const SPELL_RESOURCE_KEY_TO_ENGINE_ID = {
   // Pyrofiend
   inferno_veil: 'infernoVeil',
   inferno_ascend: 'infernoVeil',
+  inferno_descend: 'infernoVeil',
   inferno_required: 'infernoVeil',
   // Deathcaller
   dead_muster: 'dead-muster',

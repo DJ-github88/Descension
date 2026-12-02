@@ -50,7 +50,17 @@ test('flat DR is separate from armor; critical and combined DR stay GM-adjudicat
   expect(critical.automated).toBeNull(); expect(critical.manual[0].text).toContain('armor bypass is not a flat-DR rule');
   expect(critical.obsolete[0]).toContain('obsolete');
   const tier = { resistances: { slicing: 25 } };
-  expect(defenses({ target: targetWithDR, loaded: tier, bundled: tier }).manual[0].source).toBe('condition');
+  expect(defenses({ target: targetWithDR, loaded: tier, bundled: tier })).toMatchObject({
+    automated: {
+      kind: 'signedOrder',
+      steps: [
+        { kind: 'flatDr', amount: 3, recordId: 'dr' },
+        { kind: 'resistance', percent: 25 }
+      ]
+    },
+    afterDefense: 3,
+    manual: []
+  });
   for (const damageReduction of [-1, 1.5, 1001, '3']) expect(defenses({ target: { ...foe, state: { ...foe.state, conditions: [{ id: 'dr', effects: { damageReduction } }] } } }).manual).toHaveLength(1);
 });
 test('manual proficiency never inferred or added; complete outcome and public category-only defense record', () => {

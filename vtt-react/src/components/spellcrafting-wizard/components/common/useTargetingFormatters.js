@@ -1,5 +1,105 @@
 import { formatAoeShape, formatDurationText } from './spellFormatterUtils';
 import { extractPeriodicTiming, formatPeriodicDuration, formatCombatCooldown, formatAuthoredExpiry } from './spellTimingPresentation';
+import { normalizePropagationConfig } from '../../utils/canonicalSpellContract';
+import {
+  readTickFormulas,
+  tickKindForEffectTypes,
+  hasVariedTickFormulas
+} from '../../utils/channelTickFormulas';
+
+const PROPAGATION_METHOD_NAMES = Object.freeze({
+  chain: 'Chain Effect',
+  bounce: 'Bounce Effect',
+  seeking: 'Seeking Effect',
+  explosion: 'Explosion on Impact',
+  spreading: 'Spreading Effect',
+  forking: 'Forking Paths'
+});
+
+const PROPAGATION_BEHAVIOR_NAMES = Object.freeze({
+  nearest: 'Nearest',
+  farthest: 'Farthest',
+  random: 'Random',
+  lowest_health: 'Lowest HP',
+  highest_health: 'Highest HP',
+  ricocheting: 'Ricocheting',
+  accelerating: 'Accelerating',
+  decelerating: 'Decelerating',
+  aggressive: 'Aggressive',
+  opportunistic: 'Opportunistic',
+  thorough: 'Thorough',
+  prioritized: 'Prioritized',
+  intelligent: 'Intelligent',
+  standard: 'Standard',
+  shaped: 'Shaped Charge',
+  delayed: 'Delayed',
+  chain_reaction: 'Chain Reaction',
+  elemental: 'Elemental',
+  aoe: 'AoE',
+  contagion: 'Contagion',
+  expanding: 'Expanding',
+  creeping: 'Creeping',
+  pulsing: 'Pulsing',
+  consuming: 'Consuming',
+  equal: 'Equal Split',
+  targeted: 'Targeted Split',
+  cascading: 'Cascading Split',
+  converging: 'Converging',
+  bounce: 'Bounce'
+});
+
+function formatPropagationBehaviorLabel(behavior) {
+  if (!behavior || typeof behavior !== 'string') return '';
+  const trimmed = behavior.trim();
+  if (!trimmed) return '';
+  if (PROPAGATION_BEHAVIOR_NAMES[trimmed]) return PROPAGATION_BEHAVIOR_NAMES[trimmed];
+  return trimmed
+    .split('_')
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+function formatPropagationSummary(rawPropagation) {
+  const propagation = normalizePropagationConfig(rawPropagation);
+  if (!propagation || !propagation.method || propagation.method === 'none') {
+    return '';
+  }
+
+  const { method, behavior, parameters } = propagation;
+  const methodName = PROPAGATION_METHOD_NAMES[method] || (
+    `${method.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')} Effect`
+  );
+  const behaviorName = formatPropagationBehaviorLabel(behavior);
+  let result = behaviorName ? `${methodName} (${behaviorName})` : methodName;
+
+  if (parameters) {
+    const parts = [];
+    if (method === 'chain' || method === 'bounce') {
+      if (Number.isFinite(parameters.count) && parameters.count > 0) parts.push(`x${parameters.count}`);
+      if (Number.isFinite(parameters.range) && parameters.range > 0) parts.push(`${parameters.range}ft`);
+      if (Number.isFinite(parameters.decay) && parameters.decay >= 0) parts.push(`${parameters.decay}% decay`);
+    } else if (method === 'seeking') {
+      if (Number.isFinite(parameters.range) && parameters.range > 0) parts.push(`${parameters.range}ft`);
+    } else if (method === 'explosion') {
+      if (Number.isFinite(parameters.secondaryRadius) && parameters.secondaryRadius > 0) {
+        parts.push(`${parameters.secondaryRadius}ft radius`);
+      }
+    } else if (method === 'spreading') {
+      if (Number.isFinite(parameters.spreadRate) && parameters.spreadRate > 0) {
+        parts.push(`${parameters.spreadRate}ft/s`);
+      }
+    } else if (method === 'forking') {
+      if (Number.isFinite(parameters.forkCount) && parameters.forkCount > 0) {
+        parts.push(`x${parameters.forkCount}`);
+      }
+    }
+    if (parts.length > 0) {
+      result += ` - ${parts.join(', ')}`;
+    }
+  }
+
+  return result;
+}
 
 const useTargetingFormatters = ({ spell }) => {
   const formatCastTime = () => {
@@ -101,9 +201,10 @@ const useTargetingFormatters = ({ spell }) => {
       if (shape) {
         const shapeInfo = formatAoeShape(shape, params);
         if (shapeInfo) {
-          // For line/cone effects, if rangeDistance equals the length, replace range with shape info instead of appending
-          if ((shape === 'line' || shape === 'cone') && params.length && rangeDistance && 
-              Math.abs(rangeDistance - params.length) < 1) {
+          // For line/cone effects, if rangeDistance equals the shape reach, replace range with shape info.
+          const shapeReach = params.length || params.range;
+          if ((shape === 'line' || shape === 'cone') && shapeReach && rangeDistance &&
+              Math.abs(rangeDistance - shapeReach) < 1) {
             rangeStr = shapeInfo; // Replace range with shape info (e.g., "60ft line" instead of "60 ft (60ft line)")
           } else {
             rangeStr += ` (${shapeInfo})`;
@@ -227,10 +328,11 @@ const useTargetingFormatters = ({ spell }) => {
         if (shapeInfo && shapeInfo.trim() !== '') {
           targetingInfo = shapeInfo;
           
-          // For line/cone effects, if rangeDistance equals the length, don't show redundant range
-          if ((shape === 'line' || shape === 'cone') && params.length && rangeDistance && 
-              Math.abs(rangeDistance - params.length) < 1) {
-            // Suppress the range string since it's redundant with the line/cone length
+          // For line/cone effects, if rangeDistance equals the shape reach, don't show redundant range.
+          const shapeReach = params.length || params.range;
+          if ((shape === 'line' || shape === 'cone') && shapeReach && rangeDistance &&
+              Math.abs(rangeDistance - shapeReach) < 1) {
+            // Suppress the range string since it's redundant with the line/cone reach
             rangeStr = '';
           }
         } else {
@@ -296,109 +398,12 @@ const useTargetingFormatters = ({ spell }) => {
     }
 
     // Add propagation info if it exists (check both effect-specific and unified)
-    let propagationInfo = '';
-    const propagation = effectConfig.propagation || (spell?.targetingMode === 'unified' ? spell?.propagation : null);
-    if (propagation && propagation.method && propagation.method !== 'none') {
-      const { method, behavior, parameters } = propagation;
-      
-      // Define propagation method names
-      const propagationMethods = {
-        'chain': 'Chain Effect',
-        'bounce': 'Bounce Effect',
-        'seeking': 'Seeking Effect',
-        'explosion': 'Explosion on Impact',
-        'spreading': 'Spreading Effect',
-        'forking': 'Forking Effect'
-      };
-
-      // Define behavior names
-      const behaviorNames = {
-        // Chain behaviors
-        'nearest': 'Nearest',
-        'farthest': 'Farthest',
-        'random': 'Random',
-        'lowest_health': 'Lowest HP',
-        'highest_health': 'Highest HP',
-
-        // Bounce behaviors
-        'ricocheting': 'Ricocheting',
-        'accelerating': 'Accelerating',
-        'decelerating': 'Decelerating',
-
-        // Seeking behaviors
-        'aggressive': 'Aggressive',
-        'opportunistic': 'Opportunistic',
-        'thorough': 'Thorough',
-        'prioritized': 'Prioritized',
-        'intelligent': 'Intelligent',
-
-        // Explosion behaviors
-        'standard': 'Standard',
-        'shaped': 'Shaped Charge',
-        'delayed': 'Delayed',
-        'chain_reaction': 'Chain Reaction',
-        'elemental': 'Elemental',
-
-        // Spreading behaviors
-        'contagion': 'Contagion',
-        'expanding': 'Expanding',
-        'creeping': 'Creeping',
-        'pulsing': 'Pulsing',
-        'consuming': 'Consuming',
-
-        // Forking behaviors
-        'equal': 'Equal Split',
-        'targeted': 'Targeted Split',
-        'cascading': 'Cascading Split',
-        'converging': 'Converging'
-      };
-
-      // Get method name, with fallback capitalization
-      let methodName = propagationMethods[method];
-      if (!methodName) {
-        // Capitalize and format method name if not in map
-        methodName = method.split('_').map(word => 
-          word.charAt(0).toUpperCase() + word.slice(1)
-        ).join(' ') + ' Effect';
-      }
-      
-      // Build the result string
-      let result = methodName;
-      
-      // Add behavior if present (show behavior prominently)
-      if (behavior && behaviorNames[behavior]) {
-        result = `${methodName} (${behaviorNames[behavior]})`;
-      } else if (behavior) {
-        // Fallback if behavior not in map
-        const behaviorName = behavior.split('_').map(word => 
-          word.charAt(0).toUpperCase() + word.slice(1)
-        ).join(' ');
-        result = `${methodName} (${behaviorName})`;
-      }
-      
-      // Add parameter information
-      if (parameters) {
-        const parts = [];
-        if (method === 'chain' || method === 'bounce') {
-          if (parameters.count) parts.push(`x${parameters.count}`);
-          if (parameters.range) parts.push(`${parameters.range}ft`);
-          if (parameters.decay && parameters.decay > 0) parts.push(`${parameters.decay}% decay`);
-        } else if (method === 'seeking') {
-          if (parameters.range) parts.push(`${parameters.range}ft`);
-        } else if (method === 'explosion') {
-          if (parameters.secondaryRadius) parts.push(`${parameters.secondaryRadius}ft radius`);
-        } else if (method === 'spreading') {
-          if (parameters.spreadRate) parts.push(`${parameters.spreadRate}ft/s`);
-        } else if (method === 'forking') {
-          if (parameters.forkCount) parts.push(`x${parameters.forkCount}`);
-        }
-        if (parts.length > 0) {
-          result += ` - ${parts.join(', ')}`;
-        }
-      }
-      
-      propagationInfo = result;
-    }
+    const rawPropagation = effectConfig.propagation || (
+      spell?.targetingMode === 'unified'
+        ? (spell?.propagation ?? spell?.authoredDraft?.propagation ?? spell?.targetingConfig?.propagation)
+        : null
+    );
+    const propagationInfo = formatPropagationSummary(rawPropagation);
 
     // Only return if we have at least one piece of info to display
     if (!rangeStr && !targetingInfo && !restrictionsInfo && !propagationInfo) {
@@ -544,100 +549,10 @@ const useTargetingFormatters = ({ spell }) => {
     if (spell?.targetingMode === 'effect' && spell.effectTargeting && Object.keys(spell.effectTargeting).length > 0) {
       return '';
     }
-    
-    if (!spell?.propagation || spell.propagation.method === 'none') {
-      return '';
-    }
 
-    const { method, behavior, parameters } = spell.propagation;
-
-    // Define propagation method names
-    const propagationMethods = {
-      'chain': 'Chain Effect',
-      'bounce': 'Bounce Effect',
-      'seeking': 'Seeking Effect',
-      'explosion': 'Explosion on Impact',
-      'spreading': 'Spreading Effect',
-      'forking': 'Forking Effect'
-    };
-
-    // Define behavior names
-    const behaviorNames = {
-      // Chain behaviors
-      'nearest': 'Nearest',
-      'farthest': 'Farthest',
-      'random': 'Random',
-      'lowest_health': 'Lowest HP',
-      'highest_health': 'Highest HP',
-
-      // Bounce behaviors
-      'ricocheting': 'Ricocheting',
-      'accelerating': 'Accelerating',
-      'decelerating': 'Decelerating',
-
-      // Seeking behaviors
-      'aggressive': 'Aggressive',
-      'opportunistic': 'Opportunistic',
-      'thorough': 'Thorough',
-      'prioritized': 'Prioritized',
-      'intelligent': 'Intelligent',
-
-      // Explosion behaviors
-      'standard': 'Standard',
-      'shaped': 'Shaped Charge',
-      'delayed': 'Delayed',
-      'chain_reaction': 'Chain Reaction',
-      'elemental': 'Elemental',
-
-      // Spreading behaviors
-      'contagion': 'Contagion',
-      'expanding': 'Expanding',
-      'creeping': 'Creeping',
-      'pulsing': 'Pulsing',
-      'consuming': 'Consuming',
-
-      // Forking behaviors
-      'equal': 'Equal Split',
-      'targeted': 'Targeted Split',
-      'cascading': 'Cascading Split',
-      'converging': 'Converging'
-    };
-
-    let result = propagationMethods[method] || method;
-
-    // Add parameter information in a cleaner format
-    if (parameters) {
-      const parts = [];
-
-      if (method === 'chain' || method === 'bounce') {
-        if (parameters.count) parts.push(`x${parameters.count}`);
-        if (parameters.range) parts.push(`${parameters.range}ft`);
-        if (parameters.decay && parameters.decay > 0) parts.push(`-${parameters.decay}%`);
-      } else if (method === 'explosion') {
-        if (parameters.secondaryRadius) parts.push(`${parameters.secondaryRadius}ft`);
-      } else if (method === 'forking') {
-        if (parameters.forkCount) parts.push(`x${parameters.forkCount}`);
-      } else if (method === 'spreading') {
-        if (parameters.spreadRate) parts.push(`${parameters.spreadRate}ft/s`);
-      } else if (method === 'seeking') {
-        if (parameters.range) parts.push(`${parameters.range}ft`);
-      }
-
-      if (parts.length > 0) {
-        result += ` ${parts.join(' ')}`;
-      }
-    }
-
-    // Add behavior in parentheses if there's space
-    if (behavior && behaviorNames[behavior]) {
-      const withBehavior = `${result} (${behaviorNames[behavior]})`;
-      // Only add behavior if the total length is reasonable
-      if (withBehavior.length <= 25) {
-        result = withBehavior;
-      }
-    }
-
-    return result;
+    return formatPropagationSummary(
+      spell?.propagation ?? spell?.authoredDraft?.propagation ?? spell?.targetingConfig?.propagation ?? null
+    );
   };
 
   const formatDuration = () => {
@@ -825,6 +740,20 @@ const useTargetingFormatters = ({ spell }) => {
 
         if (typeConfig.breakEffect && typeConfig.breakEffect !== 'none') {
           bullets.push(`break: ${typeConfig.breakEffect}`);
+        }
+
+        // Authored per-tick formulas, in scheduled order.
+        const tickKind = tickKindForEffectTypes(spell.effectTypes);
+        if (tickKind) {
+          const tickRead = readTickFormulas(
+            spell.channelingConfig?.perRoundFormulas,
+            maxDuration,
+            tickKind,
+            tickKind === 'healing' ? spell.healingConfig?.formula : spell.damageConfig?.formula
+          );
+          if (tickRead.ok && !tickRead.absent && hasVariedTickFormulas(tickRead.formulas)) {
+            bullets.push(`Tick formulas: ${tickRead.formulas.join(' → ')}`);
+          }
         }
 
         // Show channeling stages (staged channeling)
@@ -1024,44 +953,63 @@ const useTargetingFormatters = ({ spell }) => {
     }
 
     // Add propagation information as bullets (applies to all spell types)
-    if (spell?.propagation && spell.propagation.method !== 'none') {
-      const { method, behavior, parameters } = spell.propagation;
+    const isEffectSpecificTargeting = Boolean(
+      spell?.targetingMode === 'effect' && spell.effectTargeting && Object.keys(spell.effectTargeting).length > 0
+    );
+    const normalizedProp = isEffectSpecificTargeting
+      ? null
+      : normalizePropagationConfig(
+          spell?.propagation ?? spell?.authoredDraft?.propagation ?? spell?.targetingConfig?.propagation ?? null
+        );
+    if (normalizedProp && normalizedProp.method && normalizedProp.method !== 'none') {
+      const { method, behavior, parameters } = normalizedProp;
 
       // Add method-specific bullets
       switch (method) {
         case 'chain':
-          if (parameters?.count) {
-            bullets.push(`chains to ${parameters.count} targets`);
+          if (Number.isFinite(parameters?.count) && parameters.count > 0) {
+            bullets.push(`chains to ${parameters.count} target${parameters.count === 1 ? '' : 's'}`);
           }
-          if (parameters?.decay && parameters.decay > 0) {
+          if (Number.isFinite(parameters?.range) && parameters.range > 0) {
+            bullets.push(`within ${parameters.range}ft`);
+          }
+          if (Number.isFinite(parameters?.decay) && parameters.decay >= 0) {
             bullets.push(`${parameters.decay}% decay per jump`);
           }
           break;
 
         case 'bounce':
-          if (parameters?.count) {
-            bullets.push(`bounces ${parameters.count} times`);
+          if (Number.isFinite(parameters?.count) && parameters.count > 0) {
+            bullets.push(`bounces ${parameters.count} time${parameters.count === 1 ? '' : 's'}`);
+          }
+          if (Number.isFinite(parameters?.range) && parameters.range > 0) {
+            bullets.push(`within ${parameters.range}ft`);
+          }
+          if (Number.isFinite(parameters?.decay) && parameters.decay >= 0) {
+            bullets.push(`${parameters.decay}% decay per bounce`);
           }
           break;
 
         case 'explosion':
-          // Don't add explosion bullet - it's already shown in the propagation badge
+          if (Number.isFinite(parameters?.secondaryRadius) && parameters.secondaryRadius > 0) {
+            bullets.push(`${parameters.secondaryRadius}ft explosion radius`);
+          }
           break;
 
         case 'forking':
-          if (parameters?.forkCount) {
+          if (Number.isFinite(parameters?.forkCount) && parameters.forkCount > 0) {
             bullets.push(`splits into ${parameters.forkCount} forks`);
           }
           break;
 
         case 'spreading':
-          if (parameters?.spreadRate) {
+          if (Number.isFinite(parameters?.spreadRate) && parameters.spreadRate > 0) {
             bullets.push(`spreads at ${parameters.spreadRate}ft/s`);
           }
           break;
 
         case 'seeking':
-          if (parameters?.range) {
+          if (Number.isFinite(parameters?.range) && parameters.range > 0) {
             bullets.push(`seeks targets within ${parameters.range}ft`);
           }
           break;
@@ -1098,8 +1046,13 @@ const useTargetingFormatters = ({ spell }) => {
             bullets.push('ricochets off surfaces');
             break;
 
-          default:
+          default: {
+            const label = formatPropagationBehaviorLabel(behavior);
+            if (label) {
+              bullets.push(`behavior: ${label}`);
+            }
             break;
+          }
         }
       }
     }

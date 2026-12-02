@@ -76,22 +76,32 @@ const useCreatureStore = create((set, get) => ({
       return;
     }
 
-    set(state => ({
-      creatures: [...(state.creatures || []), {
+    set(state => {
+      const nextCreature = {
         ...creature,
+        ...(Array.isArray(creature.abilities) ? { abilities: JSON.parse(JSON.stringify(creature.abilities)) } : {}),
+        ...(creature.stats ? { stats: JSON.parse(JSON.stringify(creature.stats)) } : {}),
         ...(creature.authoredAbility !== undefined ? { authoredAbility: JSON.parse(JSON.stringify(creature.authoredAbility)) } : {}),
         id: creature.id || `creature_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
         dateCreated: new Date().toISOString(),
         lastModified: new Date().toISOString()
-      }]
-    }));
+      };
+      if (Object.prototype.hasOwnProperty.call(nextCreature, 'authoredAbility') && nextCreature.authoredAbility === undefined) {
+        delete nextCreature.authoredAbility;
+      }
+      return {
+        creatures: [...(state.creatures || []), nextCreature]
+      };
+    });
   },
 
   // Add creature token to the grid
   addCreatureToken: (creature, position, sendToServer = true, forcedTokenIdOrSync = null, isSyncEvent = false, targetMapId = null) => {
     // Handle overloaded arguments from addToken alias
     const forcedTokenId = typeof forcedTokenIdOrSync === 'string' ? forcedTokenIdOrSync : null;
-    const forcedState = typeof forcedTokenIdOrSync === 'object' ? forcedTokenIdOrSync : (typeof isSyncEvent === 'object' ? isSyncEvent : null);
+    const forcedState = (forcedTokenIdOrSync && typeof forcedTokenIdOrSync === 'object')
+      ? forcedTokenIdOrSync
+      : ((isSyncEvent && typeof isSyncEvent === 'object') ? isSyncEvent : null);
 
     // CRITICAL: isSync should be true if either isSyncEvent is true OR if it's an object (state from server)
     // AND p4 (forcedTokenIdOrSync) is a string (tokenId from server).
@@ -144,10 +154,21 @@ const useCreatureStore = create((set, get) => ({
     // This ensures all tokens have proper state structure
     // MUST be computed BEFORE sync block (line 136) to avoid ReferenceError
     const normalizedCreature = normalizeTokenData(creatureData, 'creature');
+    if (Array.isArray(creatureData.abilities)) {
+      normalizedCreature.abilities = creatureData.abilities.map((ability) =>
+        (ability && typeof ability === 'object') ? JSON.parse(JSON.stringify(ability)) : ability
+      );
+    }
+    if (creatureData.stats && typeof creatureData.stats === 'object') {
+      normalizedCreature.stats = JSON.parse(JSON.stringify(creatureData.stats));
+    }
     // An explicit undefined means the association was removed from the template; it is not clonable, so skip it.
     if (creatureData.authoredAbility !== undefined) {
       normalizedCreature.authoredAbility = JSON.parse(JSON.stringify(creatureData.authoredAbility));
     }
+    const initialTokenState = forcedState
+      ? { ...normalizedCreature.state, ...JSON.parse(JSON.stringify(forcedState)) }
+      : normalizedCreature.state;
 
     set((state) => {
       // Use captured mapId unless creature specifically defines one
@@ -209,17 +230,17 @@ const useCreatureStore = create((set, get) => ({
           const gameStore = useGameStore.getState();
           if (gameStore.isInMultiplayer && gameStore.multiplayerSocket && gameStore.multiplayerSocket.connected) {
 
-            // CRITICAL FIX: Include normalized state in token sync data
-            // Use normalizedCreature.state to ensure state is properly initialized
+            // CRITICAL FIX: Include normalized state and roomId in token sync data
             const tokenSyncData = {
+              roomId: gameStore.multiplayerRoom?.id,
               token: {
                 id: tokenId,
                 creatureId: creatureId,
-                state: normalizedCreature.state, // CRITICAL FIX: Use normalized state
+                state: initialTokenState, // CRITICAL FIX: Use normalized state
                 mapId: currentMapId, // CRITICAL: Standard field name
                 targetMapId: currentMapId // Keep for backward compatibility
               },
-              creature: creatureData,
+              creature: JSON.parse(JSON.stringify(creatureData)),
               position: finalPosition,
               tokenId: tokenId,
               mapId: currentMapId, // CRITICAL: Standard field name
@@ -238,7 +259,7 @@ const useCreatureStore = create((set, get) => ({
         id: tokenId,
         creatureId: creatureId,
         position: finalPosition,
-        state: forcedState || normalizedCreature.state,
+        state: initialTokenState,
         addedAt: Date.now(),
         mapId: currentMapId || 'default' // Add mapId for isolation
       };
@@ -444,7 +465,13 @@ const useCreatureStore = create((set, get) => ({
     // Update library creatures array
     const updatedLibrary = (state.creatures || []).map(c => {
       if (c.id !== creatureId) return c;
-      const next = { ...c, ...updates, lastModified: new Date().toISOString() };
+      const next = {
+        ...c,
+        ...updates,
+        ...(Array.isArray(updates.abilities) ? { abilities: JSON.parse(JSON.stringify(updates.abilities)) } : {}),
+        ...(updates.stats && typeof updates.stats === 'object' ? { stats: JSON.parse(JSON.stringify(updates.stats)) } : {}),
+        lastModified: new Date().toISOString()
+      };
       // The Creature Wizard sends an explicit undefined when the GM removed the template's ability association.
       // Drop the key so it cannot linger; placed instances keep their own detached copy (excluded above).
       if (Object.prototype.hasOwnProperty.call(updates, 'authoredAbility') && updates.authoredAbility === undefined) delete next.authoredAbility;
@@ -452,11 +479,23 @@ const useCreatureStore = create((set, get) => ({
     });
 
     // Update all grid tokens that reference this creature (by creatureId OR token id)
-    const updatedTokens = (state.creatureTokens || []).map(token =>
-      (token.id === creatureId || token.creatureId === creatureId)
-        ? { ...token, ...instanceUpdates }
-        : token
-    );
+    const updatedTokens = (state.creatureTokens || []).map(token => {
+      if (token.id !== creatureId && token.creatureId !== creatureId) return token;
+      return {
+        ...token,
+        ...instanceUpdates,
+        ...(Array.isArray(instanceUpdates.abilities)
+          ? {
+              abilities: instanceUpdates.abilities.map((ability) =>
+                (ability && typeof ability === 'object') ? JSON.parse(JSON.stringify(ability)) : ability
+              )
+            }
+          : {}),
+        ...(instanceUpdates.stats && typeof instanceUpdates.stats === 'object'
+          ? { stats: JSON.parse(JSON.stringify(instanceUpdates.stats)) }
+          : {})
+      };
+    });
 
     console.log(`ðŸ”„ [creatureStore] updateCreature: Updated library + ${updatedTokens.filter(t => t.creatureId === creatureId || t.id === creatureId).length} grid token(s) for creature ${creatureId}`);
 

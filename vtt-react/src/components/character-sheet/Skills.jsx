@@ -11,12 +11,15 @@ import { showAchievementNotification } from '../../utils/achievementNotification
 import usePresenceStore from '../../store/presenceStore';
 import useSettingsStore from '../../store/settingsStore';
 import useDiceStore from '../../store/diceStore';
+import useConditionStore from '../../store/conditionStore';
+import useCharacterTokenStore from '../../store/characterTokenStore';
 import ChargeableRollButton from '../dice/ChargeableRollButton';
 import DiceThemeSelector from '../dice/DiceThemeSelector';
 import { getIconUrl, getCustomIconUrl } from '../../utils/assetManager';
 import { getWeaponArchetype, getWeaponSimpleTable, WEAPON_TYPE_TIERS, WEAPON_TYPE_SIMPLE_TABLES } from '../../constants/weaponTypeSimpleTables';
 import { getLegacySharedWeaponRank, getStoredWeaponRank, resolveWeaponRank, WEAPON_MASTERY_SKILL_ID } from '../../utils/weaponProficiency';
 import { SKILL_OPEN_RULES, SKILL_VTT_SCOPE, STANDARD_ADVANCEMENT_TEXT, ADVANCED_ADVANCEMENT_TEXT, WEAPON_PROFICIENCY_TEXT } from '../../constants/skillProgressionCopy';
+import { resolveSkillCheck } from '../../utils/canonicalStatCheck';
 
 import '../../styles/skills.css';
 import '../../styles/skillProficiency.css';
@@ -84,17 +87,66 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
     const isSimpleMode = skillSystemMode === 'simple';
 
     const {
-        stats,
+        stats = {},
+        baseStats,
+        statsModel,
+        levelUpHistory = {},
+        race = null,
+        subrace = null,
+        ancestry = null,
+        background = null,
+        equipment = {},
         equipmentBonuses,
         skillProgress = {},
         skillRanks = {},
         exhaustionLevel,
+        traitConditions = {},
+        activeEffects = {},
+        conditions: sourceConditions = [],
+        activeTransformation: sourceActiveTransformation = null,
         updateSkillProgress,
         setSkillRank
     } = dataSource;
 
-    const getEquipmentStatBonus = (stat) =>
-        equipmentBonuses?.[stat] ?? equipmentBonuses?.[EQUIPMENT_STAT_KEY_MAP[stat]] ?? 0;
+    const activeBuffs = useConditionStore(state => state.activeBuffs);
+    const activeDebuffs = useConditionStore(state => state.activeDebuffs);
+    const getActiveEffects = useConditionStore(state => state.getActiveEffects);
+    const characterTokens = useCharacterTokenStore(state => state.characterTokens);
+
+    const playerToken = useMemo(() => (
+        !inspectionData
+            ? (characterTokens.find(t => t.isPlayerToken) || characterTokens[0] || null)
+            : null
+    ), [inspectionData, characterTokens]);
+
+    const skillCharacterContext = useMemo(() => ({
+        stats,
+        baseStats,
+        statsModel,
+        levelUpHistory,
+        race,
+        subrace,
+        ancestry,
+        background,
+        equipment,
+        equipmentBonuses,
+        skillProgress,
+        skillRanks,
+        exhaustionLevel: exhaustionLevel || 0,
+        traitConditions,
+        activeEffects,
+        conditions: sourceConditions,
+        activeTransformation: playerToken?.state?.activeTransformation || sourceActiveTransformation || null,
+        ...(!inspectionData ? {
+            buffEffects: getActiveEffects('buff'),
+            debuffEffects: getActiveEffects('debuff')
+        } : {})
+    }), [
+        stats, baseStats, statsModel, levelUpHistory, race, subrace, ancestry, background,
+        equipment, equipmentBonuses, skillProgress, skillRanks, exhaustionLevel, traitConditions,
+        activeEffects, sourceConditions, playerToken, sourceActiveTransformation, inspectionData,
+        activeBuffs, activeDebuffs, getActiveEffects
+    ]);
 
     const DIE_SIZE_MAP = {
         UNTRAINED: 4,
@@ -587,54 +639,17 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
         );
     };
 
-    // Calculate full breakdown of skill modifier
+    // Calculate full breakdown of skill modifier using the canonical A06 stat/check contract
     const getSkillModifierBreakdown = (skillObj, skillId) => {
         const resolvedSkillId = skillId || selectedSkill;
-        const isWeaponMastery = resolvedSkillId === 'weaponMastery';
-        const weaponMeta = isWeaponMastery ? (WEAPON_TYPE_META[selectedWeaponType] || {}) : null;
-
-        const primaryStat = isWeaponMastery
-            ? (weaponMeta?.primaryStat || 'strength')
-            : (skillObj?.primaryStat || 'strength');
-        const secondaryStat = isWeaponMastery
-            ? (weaponMeta?.secondaryStat || null)
-            : (skillObj?.secondaryStat || null);
-        
-        const primaryStatVal = (stats[primaryStat] || 10) + getEquipmentStatBonus(primaryStat);
-        const primaryMod = calculateStatModifier(primaryStatVal);
-        
-        const secondaryStatVal = secondaryStat ? (stats[secondaryStat] || 10) + getEquipmentStatBonus(secondaryStat) : 0;
-        const secondaryMod = secondaryStat ? calculateStatModifier(secondaryStatVal) : 0;
-        const secondaryHalf = Math.floor(secondaryMod / 2);
-        
-        const rank = isWeaponMastery ? getWeaponTypeRank(selectedWeaponType) : getSkillRank(resolvedSkillId);
-        const rankKeys = Object.keys(SKILL_RANKS);
-        const rankIndex = Math.max(0, rankKeys.indexOf(rank?.key || 'UNTRAINED'));
-
-        // Rebalanced modifier rules (mirror the damage-scaling philosophy):
-        // - dual-stat skills AVERAGE their stat mods: floor((primary + secondary) / 2)
-        // - single-stat skills add the primary mod (x1)
-        // - rank contributes a halved ladder (0, 0, 1, 1, 2, 2, 3) instead of 0-6,
-        //   so a maxed mastery no longer stacks +12 onto a d20 roll.
-        const statMod = secondaryStat
-            ? Math.floor((primaryMod + secondaryMod) / 2)
-            : primaryMod;
-        const rankBonus = Math.floor(rankIndex / 2);
-
-        const totalMod = statMod + rankBonus;
-        return {
-            primaryStat,
-            primaryStatVal,
-            primaryMod,
-            secondaryStat,
-            secondaryStatVal,
-            secondaryMod,
-            secondaryHalf,
-            statMod,
-            rank,
-            rankBonus,
-            totalMod
-        };
+        return resolveSkillCheck({
+            skillId: resolvedSkillId,
+            skillDef: skillObj,
+            weaponType: selectedWeaponType,
+            character: skillCharacterContext,
+            rollMode: getRollMode(resolvedSkillId),
+            options: { includeLiveConditions: false, includeEncumbrance: false }
+        });
     };
 
     // Calculate skill modifier
@@ -874,7 +889,7 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
                             <div className="skill-simple-attrs">
                                 <span 
                                     className="skill-attr-badge primary" 
-                                    title={`${modBreakdown.primaryStat.toUpperCase()} Score: ${modBreakdown.primaryStatVal} → Modifier: ${modBreakdown.primaryMod >= 0 ? `+${modBreakdown.primaryMod}` : modBreakdown.primaryMod}`}
+                                    title={modBreakdown.primaryBreakdown?.summary || `${modBreakdown.primaryStat.toUpperCase()} Score: ${modBreakdown.primaryStatVal} → Modifier: ${modBreakdown.primaryMod >= 0 ? `+${modBreakdown.primaryMod}` : modBreakdown.primaryMod}`}
                                 >
                                     <i className="fas fa-star"></i> {modBreakdown.primaryStat.toUpperCase()} ({modBreakdown.primaryMod >= 0 ? `+${modBreakdown.primaryMod}` : modBreakdown.primaryMod})
                                 </span>
@@ -883,7 +898,7 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
                                         <span className="skill-attr-operator">+</span>
                                         <span 
                                             className="skill-attr-badge secondary" 
-                                            title={`${modBreakdown.secondaryStat.toUpperCase()} Score: ${modBreakdown.secondaryStatVal} (Mod: ${modBreakdown.secondaryMod >= 0 ? `+${modBreakdown.secondaryMod}` : modBreakdown.secondaryMod}) → Averaged with ${modBreakdown.primaryStat.toUpperCase()}`}
+                                            title={modBreakdown.secondaryBreakdown?.summary || `${modBreakdown.secondaryStat.toUpperCase()} Score: ${modBreakdown.secondaryStatVal} (Mod: ${modBreakdown.secondaryMod >= 0 ? `+${modBreakdown.secondaryMod}` : modBreakdown.secondaryMod}) → Averaged with ${modBreakdown.primaryStat.toUpperCase()}`}
                                         >
                                             <i className="fas fa-shield"></i> {modBreakdown.secondaryStat.toUpperCase()} ({modBreakdown.secondaryMod >= 0 ? `+${modBreakdown.secondaryMod}` : modBreakdown.secondaryMod})
                                         </span>
@@ -906,7 +921,7 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
                                 <span className="skill-attr-operator">=</span>
                                 <span 
                                     className="skill-attr-badge modifier" 
-                                    title={`Total Modifier = Stats (${modBreakdown.statMod >= 0 ? `+${modBreakdown.statMod}` : modBreakdown.statMod}) + Rank (${modBreakdown.rankBonus >= 0 ? `+${modBreakdown.rankBonus}` : modBreakdown.rankBonus}) = ${modifier >= 0 ? `+${modifier}` : modifier}`}
+                                    title={modBreakdown.breakdownSummary || `Total Modifier = Stats (${modBreakdown.statMod >= 0 ? `+${modBreakdown.statMod}` : modBreakdown.statMod}) + Rank (${modBreakdown.rankBonus >= 0 ? `+${modBreakdown.rankBonus}` : modBreakdown.rankBonus}) = ${modifier >= 0 ? `+${modifier}` : modifier}`}
                                 >
                                     <i className="fas fa-shield-halved"></i> MODIFIER: {modifier >= 0 ? `+${modifier}` : modifier}
                                 </span>
@@ -963,7 +978,7 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
                             <div className="skill-simple-attrs">
                                 <span 
                                     className="skill-attr-badge primary" 
-                                    title={`${modBreakdown.primaryStat.toUpperCase()} Score: ${modBreakdown.primaryStatVal} → Modifier: ${modBreakdown.primaryMod >= 0 ? `+${modBreakdown.primaryMod}` : modBreakdown.primaryMod}`}
+                                    title={modBreakdown.primaryBreakdown?.summary || `${modBreakdown.primaryStat.toUpperCase()} Score: ${modBreakdown.primaryStatVal} → Modifier: ${modBreakdown.primaryMod >= 0 ? `+${modBreakdown.primaryMod}` : modBreakdown.primaryMod}`}
                                 >
                                     <i className="fas fa-star"></i> {modBreakdown.primaryStat.toUpperCase()} ({modBreakdown.primaryMod >= 0 ? `+${modBreakdown.primaryMod}` : modBreakdown.primaryMod})
                                 </span>
@@ -972,7 +987,7 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
                                         <span className="skill-attr-operator">+</span>
                                         <span 
                                             className="skill-attr-badge secondary" 
-                                            title={`${modBreakdown.secondaryStat.toUpperCase()} Score: ${modBreakdown.secondaryStatVal} (Mod: ${modBreakdown.secondaryMod >= 0 ? `+${modBreakdown.secondaryMod}` : modBreakdown.secondaryMod}) → Averaged with ${modBreakdown.primaryStat.toUpperCase()}`}
+                                            title={modBreakdown.secondaryBreakdown?.summary || `${modBreakdown.secondaryStat.toUpperCase()} Score: ${modBreakdown.secondaryStatVal} (Mod: ${modBreakdown.secondaryMod >= 0 ? `+${modBreakdown.secondaryMod}` : modBreakdown.secondaryMod}) → Averaged with ${modBreakdown.primaryStat.toUpperCase()}`}
                                         >
                                             <i className="fas fa-shield"></i> {modBreakdown.secondaryStat.toUpperCase()} ({modBreakdown.secondaryMod >= 0 ? `+${modBreakdown.secondaryMod}` : modBreakdown.secondaryMod})
                                         </span>
@@ -995,7 +1010,7 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
                                 <span className="skill-attr-operator">=</span>
                                 <span 
                                     className="skill-attr-badge modifier" 
-                                    title={`Total Modifier = Stats (${modBreakdown.statMod >= 0 ? `+${modBreakdown.statMod}` : modBreakdown.statMod}) + Rank (${modBreakdown.rankBonus >= 0 ? `+${modBreakdown.rankBonus}` : modBreakdown.rankBonus}) = ${modifier >= 0 ? `+${modifier}` : modifier}`}
+                                    title={modBreakdown.breakdownSummary || `Total Modifier = Stats (${modBreakdown.statMod >= 0 ? `+${modBreakdown.statMod}` : modBreakdown.statMod}) + Rank (${modBreakdown.rankBonus >= 0 ? `+${modBreakdown.rankBonus}` : modBreakdown.rankBonus}) = ${modifier >= 0 ? `+${modifier}` : modifier}`}
                                 >
                                     <i className="fas fa-shield-halved"></i> MODIFIER: {modifier >= 0 ? `+${modifier}` : modifier}
                                 </span>
@@ -1133,7 +1148,7 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
                                             <div className="skill-simple-attrs" style={{ marginTop: '4px' }}>
                                                 <span 
                                                     className="skill-attr-badge primary" 
-                                                    title={`${wBreakdown.primaryStat.toUpperCase()} Score: ${wBreakdown.primaryStatVal} → Modifier: ${wBreakdown.primaryMod >= 0 ? `+${wBreakdown.primaryMod}` : wBreakdown.primaryMod}`}
+                                                    title={wBreakdown.primaryBreakdown?.summary || `${wBreakdown.primaryStat.toUpperCase()} Score: ${wBreakdown.primaryStatVal} → Modifier: ${wBreakdown.primaryMod >= 0 ? `+${wBreakdown.primaryMod}` : wBreakdown.primaryMod}`}
                                                 >
                                                     <i className="fas fa-star"></i> {wBreakdown.primaryStat.toUpperCase()} ({wBreakdown.primaryMod >= 0 ? `+${wBreakdown.primaryMod}` : wBreakdown.primaryMod})
                                                 </span>
@@ -1142,7 +1157,7 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
                                                         <span className="skill-attr-operator">+</span>
                                                         <span 
                                                             className="skill-attr-badge secondary" 
-                                                            title={`${wBreakdown.secondaryStat.toUpperCase()} Score: ${wBreakdown.secondaryStatVal} (Mod: ${wBreakdown.secondaryMod >= 0 ? `+${wBreakdown.secondaryMod}` : wBreakdown.secondaryMod}) → Averaged with ${wBreakdown.primaryStat.toUpperCase()}`}
+                                                            title={wBreakdown.secondaryBreakdown?.summary || `${wBreakdown.secondaryStat.toUpperCase()} Score: ${wBreakdown.secondaryStatVal} (Mod: ${wBreakdown.secondaryMod >= 0 ? `+${wBreakdown.secondaryMod}` : wBreakdown.secondaryMod}) → Averaged with ${wBreakdown.primaryStat.toUpperCase()}`}
                                                         >
                                                             <i className="fas fa-shield"></i> {wBreakdown.secondaryStat.toUpperCase()} ({wBreakdown.secondaryMod >= 0 ? `+${wBreakdown.secondaryMod}` : wBreakdown.secondaryMod})
                                                         </span>
@@ -1165,7 +1180,7 @@ export default function Skills({ selectedSkill: propSelectedSkill, setSelectedSk
                                                 <span className="skill-attr-operator">=</span>
                                                 <span 
                                                     className="skill-attr-badge modifier" 
-                                                    title={`Total Modifier = Stats (${wBreakdown.statMod >= 0 ? `+${wBreakdown.statMod}` : wBreakdown.statMod}) + Rank (${wBreakdown.rankBonus >= 0 ? `+${wBreakdown.rankBonus}` : wBreakdown.rankBonus}) = ${wBreakdown.totalMod >= 0 ? `+${wBreakdown.totalMod}` : wBreakdown.totalMod}`}
+                                                    title={wBreakdown.breakdownSummary || `Total Modifier = Stats (${wBreakdown.statMod >= 0 ? `+${wBreakdown.statMod}` : wBreakdown.statMod}) + Rank (${wBreakdown.rankBonus >= 0 ? `+${wBreakdown.rankBonus}` : wBreakdown.rankBonus}) = ${wBreakdown.totalMod >= 0 ? `+${wBreakdown.totalMod}` : wBreakdown.totalMod}`}
                                                 >
                                                     <i className="fas fa-shield-halved"></i> MODIFIER: {wBreakdown.totalMod >= 0 ? `+${wBreakdown.totalMod}` : wBreakdown.totalMod}
                                                 </span>

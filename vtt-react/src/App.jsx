@@ -1099,9 +1099,18 @@ export default function App() {
     const handleKeyDown = (event) => {
       // Escape: close topmost open window (stacked Esc dismissal)
       if (event.key === 'Escape') {
+        if (
+          event.defaultPrevented ||
+          event.target?.closest?.('input, textarea, select, [contenteditable="true"], [role="dialog"], .p9-overlay, .rw-overlay, .unified-context-menu, .context-menu-container, dialog[open]')
+        ) {
+          return;
+        }
         const handled = useWindowManagerStore.getState().closeTopmostWindow();
         if (handled) {
           event.preventDefault();
+          if (typeof event.stopImmediatePropagation === 'function') {
+            event.stopImmediatePropagation();
+          }
           return;
         }
       }

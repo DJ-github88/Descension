@@ -31,4 +31,5 @@
 .item-ability ::selection { color: #fff9ed; background: #624224; }
 .item-ability-numbers { display: flex; flex-wrap: wrap; gap: 12px; }
 .item-ability-numbers label { flex: 1 1 100px; }
+.item-ability-location-tag { font-weight: 500; font-size: 0.9em; color: #624224; }
 .item-card:focus-visible, .item-list-row:focus-visible, .wow-progress-segment:focus-visible { outline: 3px solid #624224; outline-offset: -3px; }

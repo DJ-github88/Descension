@@ -210,12 +210,18 @@ describe('client combat and sheet consumers: P12A strike, PC sheet + F7 switch/r
     expect(critDef.afterDefense).toBe(11);
     expect(critDef.manual).toEqual([expect.objectContaining({ source: 'condition', name: 'Aegis Ward' })]);
 
-    // 3. Coexistence with bundled resistance tier (50% stabbing): tier occupies automated, flat DR moves to manual['condition'] (D-DR-3 open).
+    // 3. Coexistence with bundled resistance tier (50% stabbing): signed order applies flat DR first (7 - 3 = 4), then 50% resistance -> 2.
     const tierCreature = { resistances: { stabbing: 50 }, vulnerabilities: {} };
     const tierDef = classifyDefenses({ approval: hitApproval, target: foeToken, loaded: tierCreature, bundled: tierCreature });
-    expect(tierDef.automated).toEqual({ kind: 'resistance', percent: 50 });
-    expect(tierDef.afterDefense).toBe(3); // floor(7 * 0.5) = 3
-    expect(tierDef.manual).toEqual([expect.objectContaining({ source: 'condition', name: 'Aegis Ward' })]);
+    expect(tierDef.automated).toEqual({
+      kind: 'signedOrder',
+      steps: [
+        { kind: 'flatDr', amount: 3, recordId: ID },
+        { kind: 'resistance', percent: 50 }
+      ]
+    });
+    expect(tierDef.afterDefense).toBe(2); // floor((7 - 3) * 0.5) = 2
+    expect(tierDef.manual).toEqual([]);
   });
 
   test('PC sheet + F7 character switching/reload: flat DR reaches getTotalStatsWithEffects().damageReduction once, leaves base stats untouched, never leaks across characters, and restores on removal', () => {

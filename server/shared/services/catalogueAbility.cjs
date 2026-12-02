@@ -5,9 +5,11 @@ const { readFormula, formulaAttributes, ATTRIBUTES } = require('./classEffect');
 const profileData = require('../data/catalogueAbilityProfiles.json');
 
 const CAPABILITY = 'authored-immediate:v2';
+const HEALTH_CAPABILITY = 'authored-immediate:v3';
 const AREA_CAPABILITY = 'authored-area:v1';
 const MAX_AREA_TARGETS = 8;
-const CLASS_DOMAIN = Object.freeze({ arcanoneer: 'elementalSpheres', minstrel: 'musicalNotes', martyr: 'devotionGauge' });
+// Berserker has no typed class-resource payment; its signed action is AP / 0 Mana only.
+const CLASS_DOMAIN = Object.freeze({ arcanoneer: 'elementalSpheres', minstrel: 'musicalNotes', martyr: 'devotionGauge', berserker: null });
 const DOMAINS = Object.freeze(['elementalSpheres', 'musicalNotes', 'devotionGauge']);
 const PITCHES = Object.freeze(['I', 'II', 'III', 'IV', 'V', 'VI', 'VII']);
 const SPHERE_ALIASES = Object.freeze({ holy: 'sacred', necrotic: 'blight', lightning: 'storm' });
@@ -19,7 +21,7 @@ const TYPE_KEYS = Object.freeze(['school', 'icon', 'tags', 'castTime', 'castTime
 const TARGET_KEYS = Object.freeze(['targetingType', 'rangeType', 'rangeDistance', 'maxTargets', 'targetRestrictions', 'targetRestriction',
   'selectionMethod', 'targetSelectionMethod', 'movementBehavior', 'aoeShape', 'aoeType', 'aoeParameters']);
 const COST_KEYS = Object.freeze(['actionPoints', 'mana', 'resourceTypes', 'resourceValues', 'useFormulas', 'components', 'verbalText',
-  'somaticText', 'materialText', 'materialComponents', 'classResource', 'spheres', 'notes']);
+  'somaticText', 'materialText', 'materialComponents', 'materialComponentRefs', 'classResource', 'spheres', 'notes']);
 const DAMAGE_KEYS = Object.freeze(['formula', 'damageTypes', 'resolution', 'description', 'elementType']);
 const HEALING_KEYS = Object.freeze(['formula', 'healingType', 'hasHotEffect', 'description', 'resolution']);
 const int = (value, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
@@ -39,7 +41,7 @@ function profileFor(source, expectedCapability = null) {
     .filter(entry => entry.recordHash === recordHash && entry.classId === classId && entry.spellId === spellId);
   if (matches.length !== 1) return refuse('No reviewed catalogue profile pins this exact class/spell record (it may have changed); manual play only.');
   const entry = matches[0];
-  if (![CAPABILITY, AREA_CAPABILITY, 'authored-effect:v1'].includes(entry.capability)) return refuse('Catalogue profile capability mismatch.');
+  if (![CAPABILITY, HEALTH_CAPABILITY, AREA_CAPABILITY, 'authored-effect:v1'].includes(entry.capability)) return refuse('Catalogue profile capability mismatch.');
   if (expectedCapability && entry.capability !== expectedCapability) return refuse('Catalogue profile capability mismatch.');
   return { ok: true, entry };
 }
@@ -192,7 +194,7 @@ function classPaymentFor(record, classId) {
 function catalogueExecutable(record, classId, { roomId, definitionId, definitionVersion } = {}) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return refuse('A whole catalogue record is required.');
   if (!text(record.id, 120) || !text(record.name, 120) || typeof record.description !== 'string' || record.description.length > 4000) return refuse('Catalogue identity or description is incomplete.');
-  if (!CLASS_DOMAIN[classId]) return refuse('This class has no M4B typed payment domain.');
+  if (!Object.prototype.hasOwnProperty.call(CLASS_DOMAIN, classId)) return refuse('This class has no M4B typed payment domain.');
   const unknown = Object.keys(record).filter(key => !TOP_KEYS.includes(key));
   if (unknown.length) return refuse(`Catalogue fields ${unknown.join(', ')} are not covered by this route.`);
   if (record.spellType !== 'ACTION' || record.typeConfig?.castTimeType !== 'IMMEDIATE' || !keysOnly(record.typeConfig, TYPE_KEYS)) return refuse('An immediate ACTION is required.');
@@ -252,13 +254,15 @@ function catalogueExecutable(record, classId, { roomId, definitionId, definition
   if (kind === 'healing' && (config.healingType !== 'direct' || config.hasHotEffect === true)) return refuse('Only direct healing is supported.');
   if (!isArea && kind === 'healing' && targeting.targetRestrictions[0] !== 'ally') return refuse('M4B catalogue healing requires an ally target.');
   if (!isArea && kind === 'damage' && targeting.targetRestrictions[0] === 'ally') return refuse('Damage cannot use the healing ally route.');
-  const reading = readFormula(config.formula, Object.fromEntries(ATTRIBUTES.map(name => [name, 10])), { integerScaling: true });
-  if (!reading.supported || (!isArea && !formulaAttributes(config.formula).length)) return refuse(reading.reason || 'The formula must use at least one caster score.');
+  const reading = readFormula(config.formula, Object.fromEntries(ATTRIBUTES.map(name => [name, 10])), { integerScaling: true, missingHealth: { current: 0, max: 0 } });
+  const health = reading.supported === true && reading.readsHealth === true;
+  if (!reading.supported || (!isArea && !health && !formulaAttributes(config.formula).length)) return refuse(reading.reason || 'The formula must use at least one caster score or the signed missing-health term.');
   const paymentResult = classPaymentFor(record, classId);
   if (paymentResult && !paymentResult.ok) return paymentResult;
   const payment = paymentResult?.payment || null;
+  if (health && payment) return refuse('The signed missing-health action is AP / 0 Mana only; a typed class payment is not a reviewed combination.');
   const catalogueSource = { spellId: record.id, classId, recordHash: sha256Hex(canonical(record)) };
-  const targetCapability = isArea ? AREA_CAPABILITY : CAPABILITY;
+  const targetCapability = isArea ? AREA_CAPABILITY : health ? HEALTH_CAPABILITY : CAPABILITY;
   const pinned = profileFor(catalogueSource, targetCapability);
   if (!pinned.ok) return pinned;
   const maxTargets = isArea ? (targeting.maxTargets !== undefined && targeting.maxTargets > 1 ? targeting.maxTargets : MAX_AREA_TARGETS) : 1;
@@ -273,7 +277,7 @@ function catalogueExecutable(record, classId, { roomId, definitionId, definition
     ...(payment ? { classPayment: payment } : {}),
     catalogueSource
   } : {
-    schemaVersion: 4, capability: CAPABILITY, scope: { roomId }, definitionId, definitionVersion,
+    schemaVersion: health ? 6 : 4, capability: health ? HEALTH_CAPABILITY : CAPABILITY, scope: { roomId }, definitionId, definitionVersion,
     name: record.name, description: record.description,
     binding: { rulesetId: 'prism', rulesetVersion: 'cr-a1a-pilot-1', classId },
     spellType: 'ACTION', castTimeType: 'IMMEDIATE',
@@ -328,6 +332,7 @@ function catalogueDraft(record, classId, { authoredDefinitionId, id } = {}) {
       const verbalText = sourceCost.verbalText !== undefined ? sourceCost.verbalText : record.verbalText;
       const somaticText = sourceCost.somaticText !== undefined ? sourceCost.somaticText : record.somaticText;
       const materialComponents = sourceCost.materialComponents !== undefined ? sourceCost.materialComponents : record.materialComponents;
+      const materialComponentRefs = sourceCost.materialComponentRefs !== undefined ? sourceCost.materialComponentRefs : record.materialComponentRefs;
       const materialText = sourceCost.materialText !== undefined ? sourceCost.materialText : record.materialText;
       return {
         actionPoints: definition.resourceCost.actionPoints,
@@ -339,6 +344,7 @@ function catalogueDraft(record, classId, { authoredDefinitionId, id } = {}) {
         ...(verbalText !== undefined ? { verbalText } : {}),
         ...(somaticText !== undefined ? { somaticText } : {}),
         ...(materialComponents !== undefined ? { materialComponents } : {}),
+        ...(materialComponentRefs !== undefined ? { materialComponentRefs } : {}),
         ...(materialText !== undefined ? { materialText } : {})
       };
     })(),
@@ -353,5 +359,5 @@ function catalogueDraft(record, classId, { authoredDefinitionId, id } = {}) {
   return { ok: true, draft, definition: executable.definition, classPayment: executable.classPayment, targetRoute: executable.targetRoute };
 }
 
-module.exports = { CAPABILITY, AREA_CAPABILITY, MAX_AREA_TARGETS, CLASS_DOMAIN, DOMAINS, catalogueExecutable, catalogueDraft, classPaymentFor,
+module.exports = { CAPABILITY, HEALTH_CAPABILITY, AREA_CAPABILITY, MAX_AREA_TARGETS, CLASS_DOMAIN, DOMAINS, catalogueExecutable, catalogueDraft, classPaymentFor,
   cataloguePinFor, profileFor, verifyRecord, verifyDefinition, definitionProjection };

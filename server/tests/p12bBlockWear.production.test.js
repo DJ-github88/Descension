@@ -336,7 +336,7 @@ describe('P12B creature hit → owner block → atomic HP and wear (registered p
     const orphan = approval({ commandId: crypto.randomUUID(), attackHash: other.attackHash }, 3);
     assert.equal((await ack(owner, 'actor_block_approve', orphan)).code, 'offer_not_found');
   });
-  it('B8 GM-adjudicated branches: critical vs armor refused, critical vs shield and non-physical need a ruling', async() => {
+  it('B8 signed shield critical & non-physical branches: critical vs armor refused, critical vs eligible shield applies usual DR and wear, non-physical needs a ruling', async() => {
     await declare([ARMOR, SHIELD]);
     const critAttack = { outcome: 'critical', roll: { mode: 'physical', dice: '1d10', faces: [10, 4] }, proposedDamage: 14 };
     // Approved: no block roll against favored armor on a critical — refused at offer and at approval.
@@ -350,10 +350,16 @@ describe('P12B creature hit → owner block → atomic HP and wear (registered p
     await declare([SHIELD, ARMOR]);
     const shieldCrit = await offer({ outcome: 'critical', roll: { mode: 'physical', dice: '1d10', faces: [10, 4] }, proposedDamage: 14 });
     const shield = await register(shieldCrit, 1);
-    assert.equal((await ack(gm, 'actor_consequence', gmCommand(shieldCrit, shield))).code, 'block_ruling_required');
-    const ruled = await ack(gm, 'actor_consequence', gmCommand(shieldCrit, shield, { manual: [{ category: 'critical-shield', note: 'GM: the shield rolls' }] }));
-    assert.equal(ruled.success, true, JSON.stringify(ruled));
+    const shieldApplied = await ack(gm, 'actor_consequence', gmCommand(shieldCrit, shield));
+    assert.equal(shieldApplied.success, true, JSON.stringify(shieldApplied));
+    assert.equal(shieldApplied.receipt.adjudication.finalAmount, 13);
     assert.equal(declaration().pieces[0].currentDie, 'd6');
+    const shieldCrit2 = await offer({ outcome: 'critical', roll: { mode: 'physical', dice: '1d10', faces: [10, 4] }, proposedDamage: 14 });
+    const shield2 = await register(shieldCrit2, 2);
+    const shieldUnworn = await ack(gm, 'actor_consequence', gmCommand(shieldCrit2, shield2));
+    assert.equal(shieldUnworn.success, true, JSON.stringify(shieldUnworn));
+    assert.equal(shieldUnworn.receipt.adjudication.finalAmount, 12);
+    assert.equal(declaration().pieces[0].currentDie, 'd6', 'face 2 on shield does not wear');
     const ember = await offer({ damageType: 'ember' });
     const fire = await register(ember, 4);
     assert.equal((await ack(gm, 'actor_consequence', gmCommand(ember, fire))).code, 'block_ruling_required');
@@ -633,5 +639,88 @@ describe('P12B creature hit → owner block → atomic HP and wear (registered p
     assert.equal((await ack(gm, 'actor_block_list', { roomId: room.id })).pending.length, 0);
     assert.equal(JSON.stringify(live().gameState), before, 'nothing applied under the new epoch');
     assert.equal(actors.ledger(live()).receipts.length, receipts);
+  });
+  it('B26 mirrors shield wear & breakage onto room equipment across checkpoint and reconnect without double wear or declaration leaks', async() => {
+    const codec = require('../services/roomCheckpoint');
+    pcToken().character.equipment.offHand = {
+      id: SHIELD.itemId,
+      name: SHIELD.name,
+      type: 'armor',
+      subtype: 'SHIELD',
+      durability: 'd6',
+      maxDurability: 'd8',
+      broken: false
+    };
+    await declare([{ ...SHIELD, currentDie: 'd6' }]);
+
+    // 1. First qualifying hit (shield rolls face 1) wears shield exactly once: d6 -> d4
+    const hit1 = await block(1);
+    assert.equal(hit1.result.success, true, JSON.stringify(hit1.result));
+    assert.equal(declaration().pieces[0].currentDie, 'd4');
+    assert.equal(pcToken().character.equipment.offHand.durability, 'd4');
+    assert.equal(pcToken().character.equipment.offHand.broken, false);
+    assert.equal(declaration().pieces[0].broken, false);
+
+    // Privacy check: other client cannot read blocking declaration view
+    const otherView = await ack(other, 'actor_blocking_view', { roomId: room.id, ref: pcRef });
+    assert.equal(otherView.success, false);
+    assert.equal(otherView.code, 'forbidden');
+
+    // 2. Save checkpoint, restore fresh runtime room (pruning receipt history), and reconnect owner + other
+    const built = codec.buildCheckpointDocuments({ roomId: room.id, gameState: live().gameState, revision: 1 });
+    const decoded = codec.decodeCanonicalCheckpoint({
+      checkpoint: built.manifest,
+      globalDoc: built.global.data,
+      mapDocsById: Object.fromEntries(built.maps.map(doc => [doc.mapId, doc.data]))
+    });
+    assert.equal(decoded.ok, true);
+    const restored = {
+      ...live(),
+      gameState: { ...decoded.global, maps: decoded.maps, ...codec.deriveRootMirrors(decoded.maps) },
+      checkpointRevision: 1
+    };
+    restored.gameState.actorConsequences.receipts = [];
+    restored.gameState.actorConsequences.replayFloor = restored.gameState.actorConsequences.commitSequence;
+    server.rooms.set(room.id, restored);
+
+    owner.disconnect();
+    const reconnectedOwner = server.connect({ token: 'owner' });
+    clients.push(reconnectedOwner);
+    await once(reconnectedOwner, 'connect');
+    const ownerJoinedPromise = once(reconnectedOwner, 'room_joined');
+    reconnectedOwner.emit('join_room', { roomId: room.id, playerName: 'Owner', password: '' });
+    const ownerJoined = await ownerJoinedPromise;
+
+    const joinedOffHand = ownerJoined.room.gameState.maps.default.characterTokens.pc.character.equipment.offHand;
+    assert.equal(joinedOffHand.durability, 'd4');
+    assert.equal(joinedOffHand.broken, false);
+
+    // Reconnecting must NOT re-apply wear or leak declarations to unrelated client
+    const ownerViewAfter = await ack(reconnectedOwner, 'actor_blocking_view', { roomId: room.id, ref: pcRef });
+    assert.equal(ownerViewAfter.success, true, JSON.stringify(ownerViewAfter));
+    assert.equal(ownerViewAfter.declaration.pieces[0].currentDie, 'd4');
+    assert.equal(pcToken().character.equipment.offHand.durability, 'd4');
+
+    const otherViewAfter = await ack(other, 'actor_blocking_view', { roomId: room.id, ref: pcRef });
+    assert.equal(otherViewAfter.code, 'forbidden');
+
+    // 3. Second qualifying hit (shield rolls face 1) on restored room breaks shield: d4 -> broken
+    epoch = (await ack(reconnectedOwner, 'actor_snapshot', { roomId: room.id })).actionEpoch;
+    const offered2 = await offer();
+    const approved2 = approval(offered2, 1);
+    const reg2 = await ack(reconnectedOwner, 'actor_block_approve', approved2);
+    assert.equal(reg2.code, 'awaiting_gm', JSON.stringify(reg2));
+    const hit2 = await ack(gm, 'actor_consequence', gmCommand(offered2, { approved: approved2, contentHash: reg2.contentHash }));
+    assert.equal(hit2.success, true, JSON.stringify(hit2));
+
+    assert.equal(declaration().pieces[0].currentDie, 'broken');
+    assert.equal(declaration().pieces[0].broken, true);
+    assert.equal(pcToken().character.equipment.offHand.durability, 'broken');
+    assert.equal(pcToken().character.equipment.offHand.broken, true);
+
+    const gmViewAfter = await ack(gm, 'actor_blocking_view', { roomId: room.id, ref: pcRef });
+    assert.equal(gmViewAfter.success, true, JSON.stringify(gmViewAfter));
+    assert.equal(gmViewAfter.declaration.pieces[0].currentDie, 'broken');
+    assert.equal(gmViewAfter.declaration.pieces[0].broken, true);
   });
 });

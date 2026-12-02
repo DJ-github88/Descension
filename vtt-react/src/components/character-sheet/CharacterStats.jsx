@@ -5,13 +5,21 @@ import { useInspectionCharacter } from '../../contexts/InspectionContext';
 import useConditionStore from '../../store/conditionStore';
 import useGameStore from '../../store/gameStore';
 import useCharacterTokenStore from '../../store/characterTokenStore';
+import useLevelEditorStore from '../../store/levelEditorStore';
 import { calculateEquipmentBonuses, calculateDerivedStats } from '../../utils/characterUtils';
 import { normalizeEquipment } from '../../utils/equipmentUtils';
 import { calculateEffectiveMovementSpeed } from '../../utils/conditionUtils';
 import { getXPProgress, formatXP } from '../../utils/experienceUtils';
 import { getRacialStatModifiers } from '../../utils/raceDisciplineSpellUtils';
+import {
+    resolveAmbientTraitContext,
+    evaluateTraitModifierCondition,
+    resolveRacialPassiveEffects,
+    getAlwaysOnRacialStatBonus
+} from '../../utils/racialDerivedStats';
 import { getRacialSavingThrowModifiers } from '../../data/raceData';
 import { PC_BASE_ACTION_POINTS } from '../../data/firstTableRules';
+import { damageReductionBreakdown } from '../../services/sharedConditionProfile';
 import { SharedConditionEntry } from '../conditions/SharedDefendingEditor';
 import StatTooltip from '../tooltips/StatTooltip';
 import GeneralStatTooltip from '../tooltips/GeneralStatTooltip';
@@ -274,6 +282,7 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
         race,
         subrace,
         ancestry = null,
+        traitConditions = {},
         updateStat
     } = dataSource || {};
 
@@ -288,6 +297,7 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
     const { isGMMode } = useGameStore();
     const { encumbranceState: localEncumbranceState } = useInventoryStore();
     const { characterTokens } = useCharacterTokenStore();
+    const weatherEffects = useLevelEditorStore(state => state.weatherEffects);
 
     // Get derived stats and exhaustion level from character store (includes encumbrance effects)
     const { derivedStats, exhaustionLevel: localStoreExhaustionLevel } = useCharacterStore();
@@ -327,31 +337,63 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
         );
     }
 
+    // Resolve bound primary token first (matching roomActorProjection or characterId) before fallback
+    const resolveCharacterToken = () => {
+        if (!Array.isArray(characterTokens) || characterTokens.length === 0) return null;
+        const boundRef = !inspectionData ? characterStore?.roomActorProjection?.ref : null;
+        if (boundRef?.tokenId) {
+            const byRef = characterTokens.find(t =>
+                t.id === boundRef.tokenId ||
+                (t.state?.actorContract?.tokenId && t.state.actorContract.tokenId === boundRef.tokenId)
+            );
+            if (byRef) return byRef;
+        }
+        const targetCharId = dataSource?.id || dataSource?.currentCharacterId || null;
+        if (targetCharId) {
+            const byChar = characterTokens.find(t =>
+                (t.state?.actorContract?.primary && (t.state.actorContract.characterId === targetCharId || t.character?.id === targetCharId)) ||
+                t.character?.id === targetCharId ||
+                t.characterId === targetCharId
+            );
+            if (byChar) return byChar;
+        }
+        return characterTokens.find(t => t.isPlayerToken) || characterTokens[0] || null;
+    };
+
     // Calculate total stats including equipment and buff/debuff effects
     const getTotalStats = () => {
         const equipmentBonuses = calculateEquipmentBonuses(equipment);
         const buffEffects = getActiveEffects('buff');
         const debuffEffects = getActiveEffects('debuff');
+        const playerToken = resolveCharacterToken();
+        const conditions = playerToken?.state?.conditions || [];
 
         // Use encumbrance state from inventory store hook
         const currentEncumbranceState = encumbranceState || 'normal';
 
         const charContext = {
             stats,
+            baseStats: dataSource?.baseStats,
             equipment,
             race,
             subrace,
+            ancestry,
             level,
             levelUpHistory: dataSource?.levelUpHistory || {},
             background: dataSource?.background,
             statsModel: dataSource?.statsModel,
             activeEffects: dataSource?.activeEffects || {},
+            conditions,
+            ...(!inspectionData ? { buffEffects, debuffEffects } : {}),
             encumbranceState: currentEncumbranceState,
             exhaustionLevel: exhaustionLevel ?? storeExhaustionLevel ?? 0,
             health,
             mana,
+            traitConditions,
+            traitContext: { weatherEffects },
             talents: dataSource?.talents || []
         };
+        const resolvedTraitCtx = resolveAmbientTraitContext(charContext);
 
         const calculatedAttributes = {
             strength: getAttributeBreakdown('strength', charContext).finalValue,
@@ -362,11 +404,21 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
             charisma: getAttributeBreakdown('charisma', charContext).finalValue
         };
 
+        const preEncumbranceContext = { ...charContext, includeEncumbrance: false };
+        const preEncumbranceAttributes = {
+            strength: getAttributeBreakdown('strength', preEncumbranceContext).finalValue,
+            agility: getAttributeBreakdown('agility', preEncumbranceContext).finalValue,
+            constitution: getAttributeBreakdown('constitution', preEncumbranceContext).finalValue,
+            intelligence: getAttributeBreakdown('intelligence', preEncumbranceContext).finalValue,
+            spirit: getAttributeBreakdown('spirit', preEncumbranceContext).finalValue,
+            charisma: getAttributeBreakdown('charisma', preEncumbranceContext).finalValue
+        };
+
         const totalStats = { ...stats, ...calculatedAttributes };
 
-        // Calculate derived stats with equipment bonuses and encumbrance
+        // Calculate derived stats with equipment bonuses and encumbrance (using pre-encumbrance attributes so encumbrance is applied once)
         const finalExhaustionLevel = storeExhaustionLevel !== undefined ? storeExhaustionLevel : (exhaustionLevel !== undefined ? exhaustionLevel : (dataSource?.exhaustionLevel || 0));
-        const calculatedDerivedStats = calculateDerivedStats(totalStats, equipmentBonuses || {}, {}, currentEncumbranceState, finalExhaustionLevel, health, race, subrace, undefined, ancestry);
+        const calculatedDerivedStats = calculateDerivedStats({ ...stats, ...preEncumbranceAttributes }, equipmentBonuses || {}, {}, currentEncumbranceState, finalExhaustionLevel, health, race, subrace, undefined, ancestry, resolvedTraitCtx);
 
         totalStats.healthRegen = calculatedDerivedStats.healthRegen || 0;
         totalStats.manaRegen = calculatedDerivedStats.manaRegen || 0;
@@ -377,13 +429,20 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
         totalStats.slashingDamage = calculatedDerivedStats.slashingDamage || 0;
         totalStats.bludgeoningDamage = calculatedDerivedStats.bludgeoningDamage || 0;
         totalStats.piercingDamage = calculatedDerivedStats.piercingDamage || 0;
+        const conditionDr = damageReductionBreakdown(0, conditions)?.total || 0;
+        totalStats.durability = calculatedDerivedStats.durability || 0;
+        totalStats.damageReduction = Math.round((calculatedDerivedStats.damageReduction || 0) + conditionDr);
+        totalStats.visionRange = calculatedDerivedStats.visionRange ?? 60;
+        totalStats.darkvision = calculatedDerivedStats.darkvision ?? 0;
+        totalStats.initiativeRollMode = calculatedDerivedStats.initiativeRollMode || 'normal';
+        totalStats.racialResistances = calculatedDerivedStats.racialResistances || {};
         const resourceSnapshot = buildCharacterResourceSnapshot({
             ...charContext,
             baseStats: dataSource?.baseStats,
             inventory: dataSource?.inventory || { encumbranceState: currentEncumbranceState },
             health,
             mana
-        });
+        }, resolvedTraitCtx);
         totalStats.maxHealth = resourceSnapshot.health.max;
         totalStats.maxMana = resourceSnapshot.mana.max;
         totalStats.initiative = calculatedDerivedStats.initiative !== undefined ? calculatedDerivedStats.initiative : (Math.floor(((calculatedAttributes.agility || 10) - 10) / 2));
@@ -391,11 +450,6 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
         // Always use calculated values for movement speeds to ensure they reflect exhaustion effects
         const baseMovementSpeed = calculatedDerivedStats.moveSpeed || 0;
             
-        // Apply condition-based modifiers to movement speed
-        // Get character token conditions
-        const playerToken = characterTokens.find(t => t.isPlayerToken) || characterTokens[0];
-        const conditions = playerToken?.state?.conditions || [];
-        
         // Apply condition modifiers using the utility function
         totalStats.movementSpeed = calculateEffectiveMovementSpeed(baseMovementSpeed, conditions);
 
@@ -425,29 +479,11 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
             totalStats.climbSpeed = 0;
         }
 
-        // Apply encumbrance effects to base stats for display purposes
+        // Encumbrance is already included once inside calculatedAttributes via getAttributeBreakdown;
+        // retain the UI metadata flags here without double-applying encumbrance multipliers.
         const encumbranceEffects = calculatedDerivedStats.encumbranceEffects;
         if (encumbranceEffects) {
-            const effects = encumbranceEffects;
-
-            // Apply base stat multiplier to most stats for display
-            totalStats.agility = Math.floor(totalStats.agility * effects.baseStatMultiplier);
-            totalStats.intelligence = Math.floor(totalStats.intelligence * effects.baseStatMultiplier);
-            totalStats.spirit = Math.floor(totalStats.spirit * effects.baseStatMultiplier);
-            totalStats.charisma = Math.floor(totalStats.charisma * effects.baseStatMultiplier);
-
-            // Strength gets special treatment - it gets bonuses from encumbrance
-            if (currentEncumbranceState === 'encumbered') {
-                totalStats.strength = Math.floor(totalStats.strength * 1.05);
-            } else if (currentEncumbranceState === 'overencumbered') {
-                totalStats.strength = Math.floor(totalStats.strength * 1.15);
-            }
-
-            // Apply special constitution multiplier
-            totalStats.constitution = Math.floor(totalStats.constitution * effects.constitutionMultiplier);
-
-            // Store disadvantage info for UI
-            totalStats.hasEncumbranceDisadvantage = effects.hasDisadvantage;
+            totalStats.hasEncumbranceDisadvantage = encumbranceEffects.hasDisadvantage;
             totalStats.encumbranceState = currentEncumbranceState;
         }
 
@@ -481,8 +517,11 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
             }
         });
 
-        // Apply buff effects (positive)
+        const PRIMARY_ATTRIBUTE_KEYS = new Set(['strength', 'agility', 'constitution', 'intelligence', 'spirit', 'charisma']);
+
+        // Apply buff effects (positive) for non-primary derived/spell-power stats (primary attributes already include them via getAttributeBreakdown)
         Object.entries(buffEffects).forEach(([effectType, effects]) => {
+            if (PRIMARY_ATTRIBUTE_KEYS.has(effectType)) return;
             effects.forEach(effect => {
                 // Initialize stat if it doesn't exist (for spell power types)
                 if (!totalStats.hasOwnProperty(effectType)) {
@@ -492,8 +531,9 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
             });
         });
 
-        // Apply debuff effects (negative)
+        // Apply debuff effects (negative) for non-primary derived/spell-power stats (primary attributes already include them via getAttributeBreakdown)
         Object.entries(debuffEffects).forEach(([effectType, effects]) => {
+            if (PRIMARY_ATTRIBUTE_KEYS.has(effectType)) return;
             effects.forEach(effect => {
                 // Initialize stat if it doesn't exist (for spell power types)
                 if (!totalStats.hasOwnProperty(effectType)) {
@@ -510,18 +550,27 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
     const getStatComponents = (statName) => {
         const charContext = {
             stats,
+            baseStats: dataSource?.baseStats,
             equipment,
             race,
             subrace,
+            ancestry,
             level,
             levelUpHistory: dataSource?.levelUpHistory || {},
             background: dataSource?.background,
             statsModel: dataSource?.statsModel,
             activeEffects: dataSource?.activeEffects || {},
+            conditions: dataSource?.conditions || [],
+            ...(!inspectionData ? {
+                buffEffects: getActiveEffects('buff'),
+                debuffEffects: getActiveEffects('debuff')
+            } : {}),
             encumbranceState: encumbranceState || 'normal',
             exhaustionLevel: exhaustionLevel ?? storeExhaustionLevel ?? 0,
             health,
             mana,
+            traitConditions,
+            traitContext: { weatherEffects },
             talents: dataSource?.talents || []
         };
         return getAttributeBreakdown(statName, charContext);
@@ -742,6 +791,8 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
                     const { getRacialBaseStats } = require('../../data/raceData');
                     const racialBaseStats = getRacialBaseStats(race, subrace);
                     if (racialBaseStats.speed) racialSpeed = racialBaseStats.speed;
+                    const resolvedTraitCtx = resolveAmbientTraitContext({ health, traitConditions, traitContext: { weatherEffects } });
+                    racialSpeed += getAlwaysOnRacialStatBonus(race, subrace, ancestry, ['movement_speed', 'moveSpeed', 'speed'], resolvedTraitCtx).bonus;
                 } catch (e) {}
 
                 const equipmentSpeed = equipmentBonuses.moveSpeed || 0;
@@ -776,7 +827,7 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
             // Calculate what the base stat should be to achieve the desired total
             // Get all current components
             const components = getStatComponents(statName);
-            const nonBaseBonus = components.equipment + components.buffs + components.debuffs;
+            const nonBaseBonus = components.racial + (components.racialPassiveBonus || 0) + (components.origin || 0) + components.equipment + components.talents + components.buffs + components.debuffs;
 
             // Calculate new base stat to achieve desired total
             const newBaseStat = numValue - nonBaseBonus;
@@ -1140,6 +1191,7 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
                 {
                     label: 'Initiative',
                     value: Math.round(totalStats.initiative !== undefined ? totalStats.initiative : (Math.floor(((stats.agility || 10) - 10) / 2) || 0)),
+                    tooltipValue: Math.round(totalStats.initiative !== undefined ? totalStats.initiative : (Math.floor(((stats.agility || 10) - 10) / 2) || 0)),
                     baseValue: Math.round(Math.floor(((stats.agility || 10) - 10) / 2) || 0),
                     tooltip: true,
                     icon: getCustomIconUrl('Piercing/Dash Arrow', 'abilities'),
@@ -1174,8 +1226,8 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
                     description: 'Flying speed in feet per turn'
                 }
             ].filter(stat => {
-                // Always show Movement Speed even if it's 0 (stunned/paralyzed)
-                if (stat.label === 'Movement Speed') {
+                // Always show Movement Speed and Initiative even if 0 or negative
+                if (stat.label === 'Movement Speed' || stat.label === 'Initiative') {
                     return true;
                 }
                 // Filter out other stats with 0 value
@@ -1247,7 +1299,17 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
 
         if (stat === 'Movement Speed') return `${roundedValue} ft`;
         if (stat === 'Swim Speed') return `${roundedValue} ft`;
+        if (stat === 'Climb Speed') return `${roundedValue} ft`;
         if (stat === 'Vision Range') return `${roundedValue} ft`;
+        if (stat === 'Initiative') {
+            const sign = roundedValue >= 0 ? '+' : '';
+            const modeTag = totalStats.initiativeRollMode === 'disadvantage'
+                ? ' (Disadv.)'
+                : totalStats.initiativeRollMode === 'advantage'
+                    ? ' (Adv.)'
+                    : '';
+            return `${sign}${roundedValue}${modeTag}`;
+        }
         if (stat.includes('Resistance')) return `${roundedValue}%`;
 
         return roundedValue;
@@ -1281,204 +1343,12 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
 
     // Get sources of resistance modifications (passives, equipment, etc.)
     const getResistanceSources = (damageType) => {
-        const sources = [];
-        
-        // Get passive modifiers from race/subrace
-        if (race && subrace) {
-            const passiveModifiers = getRacialStatModifiers(race, subrace, ancestry);
-            const healthPercentage = health ? (health.current / health.max) * 100 : 100;
-            
-            passiveModifiers.forEach(modifier => {
-                // Check if this passive affects this damage type
-                let shouldApply = true;
-                
-                // Check conditional triggers
-                if (modifier.triggerConfig?.global?.compoundTriggers && health) {
-                    const healthTrigger = modifier.triggerConfig.global.compoundTriggers.find(t => t.id === 'health_threshold');
-                    if (healthTrigger?.parameters) {
-                        const threshold = healthTrigger.parameters.percentage;
-                        const comparison = healthTrigger.parameters.comparison;
-                        
-                        if (comparison === 'less_than' || comparison === 'below') {
-                            shouldApply = healthPercentage <= threshold;
-                        } else if (comparison === 'greater_than' || comparison === 'above') {
-                            shouldApply = healthPercentage >= threshold;
-                        } else if (comparison === 'equal' || comparison === 'exactly') {
-                            shouldApply = Math.abs(healthPercentage - threshold) < 1;
-                        }
-                    }
-                }
-                
-                if (shouldApply) {
-                    // Check buff config for resistances and immunities
-                    if (modifier.buffConfig?.effects) {
-                        modifier.buffConfig.effects.forEach(effect => {
-                            // Handle stat modifiers (resistances)
-                            if (effect.statModifier) {
-                                const statName = effect.statModifier.stat;
-                                const magnitude = effect.statModifier.magnitude;
-                                const magnitudeType = effect.statModifier.magnitudeType;
-                                
-                                const resistanceMap = {
-                                    'smashing_resistance': 'smashing',
-                                    'bludgeoning_resistance': 'smashing',
-                                    'physical_resistance': 'smashing',
-                                    'stabbing_resistance': 'stabbing',
-                                    'piercing_resistance': 'stabbing',
-                                    'ranged_resistance': 'stabbing',
-                                    'arrow_resistance': 'stabbing',
-                                    'slicing_resistance': 'slicing',
-                                    'slashing_resistance': 'slicing',
-                                    'ember_resistance': 'ember',
-                                    'fire_resistance': 'ember',
-                                    'radiant_resistance': 'sacred',
-                                    'holy_resistance': 'sacred',
-                                    'divine_resistance': 'sacred',
-                                    'sacred_resistance': 'sacred',
-                                    'rime_resistance': 'rime',
-                                    'frost_resistance': 'rime',
-                                    'cold_resistance': 'rime',
-                                    'ice_resistance': 'rime',
-                                    'storm_resistance': 'storm',
-                                    'lightning_resistance': 'storm',
-                                    'thunder_resistance': 'storm',
-                                    'electric_resistance': 'storm',
-                                    'arcane_resistance': 'arcane',
-                                    'force_resistance': 'arcane',
-                                    'primal_resistance': 'primal',
-                                    'nature_resistance': 'primal',
-                                    'viscera_resistance': 'primal',
-                                    'blight_resistance': 'blight',
-                                    'necrotic_resistance': 'blight',
-                                    'shadow_resistance': 'blight',
-                                    'void_resistance': 'blight',
-                                    'silence_resistance': 'blight',
-                                    'poison_resistance': 'blight',
-                                    'acid_resistance': 'blight',
-                                    'wyrd_resistance': 'wyrd',
-                                    'psychic_resistance': 'wyrd',
-                                    'chaos_resistance': 'wyrd'
-                                };
-                                
-                                const resistanceType = resistanceMap[statName];
-                                if (resistanceType === damageType && magnitudeType === 'percentage') {
-                                    const conditionText = modifier.triggerConfig?.global?.compoundTriggers?.find(t => t.id === 'health_threshold') 
-                                        ? ` (at ${healthPercentage.toFixed(0)}% HP)` 
-                                        : '';
-                                    const passiveName = modifier.name || 'Racial Passive';
-                                    sources.push({
-                                        name: `${passiveName} (Racial Passive)`,
-                                        value: magnitude,
-                                        type: magnitude >= 100 ? 'immunity' : 'resistance',
-                                        condition: conditionText
-                                    });
-                                }
-                            }
-                            
-                            // Handle statusEffect immunities (like Deep Frost)
-                            if (effect.statusEffect && effect.statusEffect.level === 'extreme') {
-                                const effectName = (effect.name || '').toLowerCase();
-                                const effectDesc = (effect.description || '').toLowerCase();
-                                
-                                // Check if this is an immunity effect
-                                if (effectName.includes('immunity') || effectName.includes('immune') || 
-                                    effectDesc.includes('immune') || effectDesc.includes('immunity')) {
-                                    
-                                    // Map immunity names to damage types
-                                    const immunityMap = {
-                                        'frost': 'rime',
-                                        'cold': 'rime',
-                                        'ice': 'rime',
-                                        'rime': 'rime',
-                                        'fire': 'ember',
-                                        'ember': 'ember',
-                                        'lightning': 'storm',
-                                        'thunder': 'storm',
-                                        'electric': 'storm',
-                                        'storm': 'storm',
-                                        'acid': 'blight',
-                                        'force': 'arcane',
-                                        'necrotic': 'blight',
-                                        'shadow': 'blight',
-                                        'void': 'blight',
-                                        'silence': 'blight',
-                                        'poison': 'blight',
-                                        'blight': 'blight',
-                                        'radiant': 'sacred',
-                                        'holy': 'sacred',
-                                        'divine': 'sacred',
-                                        'sacred': 'sacred',
-                                        'psychic': 'wyrd',
-                                        'chaos': 'wyrd',
-                                        'wyrd': 'wyrd',
-                                        'nature': 'primal',
-                                        'viscera': 'primal',
-                                        'primal': 'primal',
-                                        'arcane': 'arcane',
-                                        'bludgeoning': 'smashing',
-                                        'smashing': 'smashing',
-                                        'piercing': 'stabbing',
-                                        'stabbing': 'stabbing',
-                                        'ranged': 'stabbing',
-                                        'arrow': 'stabbing',
-                                        'slashing': 'slicing',
-                                        'slicing': 'slicing',
-                                        'physical': 'smashing'
-                                    };
-                                    
-                                    // Check if this immunity matches the damage type
-                                    let matchesDamageType = false;
-                                    for (const [key, value] of Object.entries(immunityMap)) {
-                                        if ((effectName.includes(key) || effectDesc.includes(key)) && value === damageType) {
-                                            matchesDamageType = true;
-                                            break;
-                                        }
-                                    }
-                                    
-                                    if (matchesDamageType) {
-                                        const conditionText = modifier.triggerConfig?.global?.compoundTriggers?.find(t => t.id === 'health_threshold') 
-                                            ? ` (at ${healthPercentage.toFixed(0)}% HP)` 
-                                            : '';
-                                        const passiveName = modifier.name || 'Racial Passive';
-                                        sources.push({
-                                            name: `${passiveName} (Racial Passive)`,
-                                            value: 100,
-                                            type: 'immunity',
-                                            condition: conditionText
-                                        });
-                                    }
-                                }
-                            }
-                        });
-                    }
-                    
-                    // Check debuff config for vulnerabilities
-                    if (modifier.debuffConfig?.effects) {
-                        modifier.debuffConfig.effects.forEach(effect => {
-                            let vulnerabilityType = effect.statusEffect?.vulnerabilityType;
-                            // Map legacy 'cold' to 'frost' for vulnerabilities
-                            if (vulnerabilityType === 'cold') {
-                                vulnerabilityType = 'frost';
-                            }
-                            if (vulnerabilityType === damageType) {
-                                const vulnerabilityPercent = effect.statusEffect.vulnerabilityPercent || 0;
-                                const conditionText = modifier.triggerConfig?.global?.compoundTriggers?.find(t => t.id === 'health_threshold') 
-                                    ? ` (at ${healthPercentage.toFixed(0)}% HP)` 
-                                    : '';
-                                const passiveName = modifier.name || 'Racial Passive';
-                                sources.push({
-                                    name: `${passiveName} (Racial Passive)`,
-                                    value: vulnerabilityPercent,
-                                    type: 'vulnerability',
-                                    condition: conditionText
-                                });
-                            }
-                        });
-                    }
-                }
-            });
-        }
-        
+        const resolvedTraitCtx = resolveAmbientTraitContext({ health, traitConditions, traitContext: { weatherEffects } });
+        const racialPassiveResult = (race && subrace)
+            ? resolveRacialPassiveEffects(race, subrace, ancestry, resolvedTraitCtx)
+            : null;
+        const sources = [...(racialPassiveResult?.resistanceSources?.[damageType] || [])];
+
         // Check equipment resistances
         const equipmentBonuses = calculateEquipmentBonuses(equipment);
         const equipmentResistances = equipmentBonuses?.resistances || {};
@@ -1507,72 +1377,80 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
         // Get passive modifiers from race/subrace
         if (race && subrace) {
             const passiveModifiers = getRacialStatModifiers(race, subrace, ancestry);
-            const healthPercentage = health ? (health.current / health.max) * 100 : 100;
-            
+            const resolvedTraitCtx = resolveAmbientTraitContext({ health, traitConditions, traitContext: { weatherEffects } });
+            const statMap = {
+                'strength': 'Strength',
+                'agility': 'Agility',
+                'constitution': 'Constitution',
+                'intelligence': 'Intelligence',
+                'spirit': 'Spirit',
+                'charisma': 'Charisma',
+                'movement_speed': 'Movement Speed',
+                'moveSpeed': 'Movement Speed',
+                'speed': 'Movement Speed',
+                'swim_speed': 'Swim Speed',
+                'swimSpeed': 'Swim Speed',
+                'climb_speed': 'Climb Speed',
+                'climbSpeed': 'Climb Speed',
+                'initiative': 'Initiative',
+                'durability': 'Durability',
+                'damage_reduction': 'Damage Reduction (DR)',
+                'damageReduction': 'Damage Reduction (DR)',
+                'dr': 'Damage Reduction (DR)',
+                'darkvision': 'Darkvision',
+                'damage_taken': 'Damage Taken',
+                'weapon_damage': 'Weapon Damage'
+            };
+
             passiveModifiers.forEach(modifier => {
-                // Check if this passive affects this stat
-                let shouldApply = true;
-                
-                // Check conditional triggers
-                if (modifier.triggerConfig?.global?.compoundTriggers && health) {
-                    const healthTrigger = modifier.triggerConfig.global.compoundTriggers.find(t => t.id === 'health_threshold');
-                    if (healthTrigger?.parameters) {
-                        const threshold = healthTrigger.parameters.percentage;
-                        const comparison = healthTrigger.parameters.comparison;
-                        
-                        if (comparison === 'less_than' || comparison === 'below') {
-                            shouldApply = healthPercentage <= threshold;
-                        } else if (comparison === 'greater_than' || comparison === 'above') {
-                            shouldApply = healthPercentage >= threshold;
-                        } else if (comparison === 'equal' || comparison === 'exactly') {
-                            shouldApply = Math.abs(healthPercentage - threshold) < 1;
-                        }
-                    }
-                }
-                
-                if (shouldApply) {
-                    // Check buff config for stat modifiers
-                    if (modifier.buffConfig?.effects) {
-                        modifier.buffConfig.effects.forEach(effect => {
-                            if (effect.statModifier) {
-                                const statName = effect.statModifier.stat;
-                                const magnitude = effect.statModifier.magnitude;
-                                const magnitudeType = effect.statModifier.magnitudeType;
-                                
-                                // Map stat names to stat labels
-                                const statMap = {
-                                    'strength': 'Strength',
-                                    'agility': 'Agility',
-                                    'constitution': 'Constitution',
-                                    'intelligence': 'Intelligence',
-                                    'spirit': 'Spirit',
-                                    'charisma': 'Charisma',
-                                    'movement_speed': 'Movement Speed',
-                                    'moveSpeed': 'Movement Speed',
-                                    'speed': 'Movement Speed',
-                                    'damage_taken': 'Damage Taken',
-                                    'weapon_damage': 'Weapon Damage'
-                                };
-                                
-                                if (statMap[statName] === statLabel || statName === statLabel.toLowerCase()) {
-                                    const conditionText = modifier.triggerConfig?.global?.compoundTriggers?.find(t => t.id === 'health_threshold') 
-                                        ? ` (at ${healthPercentage.toFixed(0)}% HP)` 
-                                        : '';
-                                    const valueText = magnitudeType === 'percentage' 
-                                        ? `${magnitude > 0 ? '+' : ''}${magnitude}%`
-                                        : `${magnitude > 0 ? '+' : ''}${magnitude}`;
-                                    const passiveName = modifier.name || 'Racial Passive';
-                                    sources.push({
-                                        name: `${passiveName} (Racial Passive)`,
-                                        value: valueText,
-                                        type: 'passive',
-                                        condition: conditionText
-                                    });
-                                }
-                            }
+                const collectEffect = (effect) => {
+                    const sm = effect?.statModifier;
+                    if (!sm) return;
+                    const evalInfo = evaluateTraitModifierCondition(effect, modifier, resolvedTraitCtx, sm);
+                    if (!evalInfo.met) return;
+
+                    const passiveName = modifier.name || 'Racial Passive';
+                    const conditionText = evalInfo.isConditional && evalInfo.label ? ` (${evalInfo.label})` : '';
+
+                    if (statLabel === 'Durability' && Number.isFinite(sm.durability) && sm.durability !== 0) {
+                        sources.push({
+                            name: `${passiveName} (Racial Passive)`,
+                            value: `+${sm.durability}`,
+                            type: 'passive',
+                            condition: conditionText
                         });
                     }
-                }
+
+                    const magnitudeType = sm.magnitudeType || 'flat';
+                    if (magnitudeType === 'disadvantage' || magnitudeType === 'advantage') {
+                        if (statMap[sm.stat] === statLabel) {
+                            sources.push({
+                                name: `${passiveName} (Racial Passive)`,
+                                value: magnitudeType === 'disadvantage' ? 'Disadvantage' : 'Advantage',
+                                type: 'passive',
+                                condition: conditionText
+                            });
+                        }
+                        return;
+                    }
+
+                    const statName = sm.stat;
+                    const magnitude = sm.magnitude;
+                    if (statMap[statName] === statLabel || statName === statLabel.toLowerCase()) {
+                        const valueText = magnitudeType === 'percentage'
+                            ? `${magnitude > 0 ? '+' : ''}${magnitude}%`
+                            : `${magnitude > 0 ? '+' : ''}${magnitude}`;
+                        sources.push({
+                            name: `${passiveName} (Racial Passive)`,
+                            value: valueText,
+                            type: 'passive',
+                            condition: conditionText
+                        });
+                    }
+                };
+
+                (modifier.buffConfig?.effects || []).forEach(collectEffect);
+                (modifier.debuffConfig?.effects || []).forEach(collectEffect);
             });
         }
         
@@ -1675,11 +1553,13 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
             return (
                 <div className="stats-content">
                     {Object.entries(DAMAGE_TYPES).map(([type, data]) => {
-                        // Merge base resistances with equipment resistances
-                        const baseResistance = resistances[type];
+                        // Merge base/racial resistances with equipment resistances
+                        const storedRes = resistances[type];
+                        const racialRes = totalStats.racialResistances?.[type];
+                        const baseResistance = (storedRes && storedRes.level !== 100) ? storedRes : (racialRes || storedRes);
                         const equipmentResistance = equipmentResistances[type];
                         
-                        // Use equipment resistance if available, otherwise use base
+                        // Use equipment resistance if available, otherwise use base/racial
                         const resistanceData = equipmentResistance || baseResistance;
                         return (
                             <div key={type} className="stat-row enhanced-stat-row">
@@ -1715,9 +1595,11 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
                     {/* Tooltip logic for resistances */}
                     {hoveredStat && hoveredStat.endsWith('Resistance') && (() => {
                         const damageType = hoveredStat.split(' ')[0].toLowerCase();
-                        const baseResistance = resistances[damageType];
+                        const storedRes = resistances[damageType];
+                        const racialRes = totalStats.racialResistances?.[damageType];
+                        const baseResistance = (storedRes && storedRes.level !== 100) ? storedRes : (racialRes || storedRes);
                         const equipmentResistance = equipmentResistances[damageType];
-                        // Use equipment resistance if available, otherwise use base (same logic as display)
+                        // Use equipment resistance if available, otherwise use base/racial (same logic as display)
                         const mergedResistanceData = equipmentResistance || baseResistance || { level: 100, multiplier: 1.0 };
                         const flatReduction = flatDamageReductions[damageType] || 0;
                         
@@ -2456,6 +2338,8 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
                                         />
                                     ) : (
                                         (() => {
+                                            const playerToken = resolveCharacterToken();
+                                            const conditions = playerToken?.state?.conditions || [];
                                             const charContext = {
                                                 stats,
                                                 equipment,
@@ -2463,14 +2347,17 @@ export default function CharacterStats({ selectedStatGroup: propGroup, setSelect
                                                 subrace,
                                                 level,
                                                 levelUpHistory: dataSource?.levelUpHistory || {},
-            background: dataSource?.background,
-            statsModel: dataSource?.statsModel,
-            ancestry,
-            activeEffects: dataSource?.activeEffects || {},
+                                                background: dataSource?.background,
+                                                statsModel: dataSource?.statsModel,
+                                                ancestry,
+                                                activeEffects: dataSource?.activeEffects || {},
+                                                conditions,
                                                 encumbranceState: encumbranceState || 'normal',
                                                 exhaustionLevel: exhaustionLevel ?? storeExhaustionLevel ?? 0,
                                                 health,
                                                 mana,
+                                                traitConditions,
+                                                traitContext: { weatherEffects },
                                                 talents: dataSource?.talents || []
                                             };
                                             const derivedBreakdown = getDerivedStatBreakdown(stat.label, charContext);

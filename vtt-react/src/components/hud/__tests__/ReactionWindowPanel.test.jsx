@@ -1,4 +1,6 @@
 import React from 'react';
+import fs from 'fs';
+import path from 'path';
 import { render, screen, fireEvent, act, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import ReactionWindowHost from '../ReactionWindowPanel';
@@ -55,4 +57,29 @@ test('five retained windows keep an early open opportunity reachable and every o
   render(<ReactionWindowHost />);
   fireEvent.change(screen.getByLabelText('Retained opportunity'), { target: { value: 'window-0' } });
   expect(screen.getByText(/card-for-window-0/)).toBeInTheDocument();
+});
+test('surfaces hold notice on open pre-commit windows, competing-response manual ordering notice, and top overlay z-index', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'ReactionWindowPanel.css'), 'utf8');
+  expect(css).toMatch(/\.rw-overlay[^}]*z-index:\s*10100/);
+
+  useReactionWindowStore.setState({ windows: [{ ...window(), moment: 'on_hit', status: 'open' }] });
+  const openView = render(<ReactionWindowHost />);
+  expect(screen.getByText(/Pending action held while this 8-second window is open/)).toBeInTheDocument();
+  openView.unmount();
+
+  useGameStore.setState({ isGMMode: true });
+  useReactionWindowStore.setState({
+    windows: [{
+      ...window(),
+      moment: 'on_hit',
+      status: 'closed',
+      gmCommit: { note: '' },
+      review: [
+        { reactor: { kind: 'character', roomId: 'r', mapId: 'm', tokenId: 'pc1', instanceId: 'i1' }, cardKey: 'manual:parry', withdrawn: false, history: [] },
+        { reactor: { kind: 'character', roomId: 'r', mapId: 'm', tokenId: 'pc2', instanceId: 'i2' }, cardKey: 'manual:intervene', withdrawn: false, history: [] }
+      ]
+    }]
+  });
+  render(<ReactionWindowHost />);
+  expect(screen.getByText(/2 competing responses collected — display order is not resolution priority/)).toBeInTheDocument();
 });

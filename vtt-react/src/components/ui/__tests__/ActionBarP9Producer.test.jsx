@@ -98,18 +98,18 @@ test('offline play is unchanged: the supported spell uses the existing local con
 test('Wizard-saved manual-only spell shows its exact blocker reason and posts a manual notice with zero spend', () => {
   const addCombatNotification = jest.fn();
   registerStore('chatStore', hookOf({ notifications: { combat: [] }, addNotification: jest.fn(), addCombatNotification }));
-  const coneDraft = {
-    name: 'Searing Cone',
-    description: '20 ft fire cone.',
+  const cubeDraft = {
+    name: 'Searing Cube',
+    description: '20 ft fire cube.',
     spellType: 'ACTION',
     typeConfig: { castTimeType: 'IMMEDIATE', school: 'ember' },
     effectTypes: ['damage'],
     damageConfig: { damageType: 'direct', elementType: 'ember', formula: '2d6', resolution: 'DICE' },
     targetingConfig: {
       targetingType: 'area',
-      aoeShape: 'cone',
-      aoeType: 'cone',
-      aoeParameters: { range: 20, angle: 60 },
+      aoeShape: 'cube',
+      aoeType: 'cube',
+      aoeParameters: { size: 20 },
       rangeType: 'ranged',
       rangeDistance: 20,
       targetRestrictions: ['enemy'],
@@ -120,27 +120,92 @@ test('Wizard-saved manual-only spell shows its exact blocker reason and posts a 
     resourceCost: { actionPoints: 1, mana: 5 }
   };
   mockActionSlots[2] = {
-    ...JSON.parse(JSON.stringify(coneDraft)),
+    ...JSON.parse(JSON.stringify(cubeDraft)),
     type: 'spell',
-    id: 'searing-cone-slot',
+    id: 'searing-cube-slot',
     authoredDefinitionId: '00000000-0000-4000-8000-000000000099',
     cooldown: 0,
     maxCooldown: 0,
-    authoredDraft: JSON.parse(JSON.stringify(coneDraft))
+    authoredDraft: JSON.parse(JSON.stringify(cubeDraft))
   };
   const { container } = render(<ActionBar />);
   fireEvent.click(slotButton(container, 2), { button: 0 });
   expect(useSpellConsequenceStore.getState().owner).toBeNull();
   const note = screen.getByRole('note');
   expect(note.textContent).toMatch(/Manual — the VTT applies nothing in this room/);
-  expect(note.textContent).toMatch(/area shape \(circle required; bounded damage line also supported\)/i);
+  expect(note.textContent).toMatch(/area shape \(circle, 90° cone, or bounded damage line supported\)/i);
   expect(note.textContent).not.toMatch(/Use Admitted abilities/);
   fireEvent.click(screen.getByRole('button', { name: 'Post manual notice' }));
   expect(addCombatNotification).toHaveBeenCalledTimes(1);
-  expect(addCombatNotification.mock.calls[0][0].content).toMatch(/Ilse uses Searing Cone — manual: resolved at the table; nothing applied by the VTT \(area shape \(circle required; bounded damage line also supported\)/i);
+  expect(addCombatNotification.mock.calls[0][0].content).toMatch(/Ilse uses Searing Cube — manual: resolved at the table; nothing applied by the VTT \(area shape \(circle, 90° cone, or bounded damage line supported\)/i);
   expect(mockCharacter.updateResource).not.toHaveBeenCalled();
   expect(mockCharacter.consumeClassResource).not.toHaveBeenCalled();
   expect(mockCharacter.updateClassResource).not.toHaveBeenCalled();
   expect(mockGame.setCooldown).not.toHaveBeenCalled();
   expect(mockSocket.emit).not.toHaveBeenCalled();
+});
+
+test('saved 4-jump Chain spell brings full draft to GM with zero spend while ordinary supported spell routes through P9', () => {
+  const addCombatNotification = jest.fn();
+  registerStore('chatStore', hookOf({ notifications: { combat: [] }, addNotification: jest.fn(), addCombatNotification }));
+  const chain4Draft = {
+    name: 'Four-Jump Storm Chain',
+    description: 'Arcs to four additional enemies.',
+    spellType: 'ACTION',
+    typeConfig: { castTimeType: 'IMMEDIATE', school: 'storm' },
+    effectTypes: ['damage'],
+    damageConfig: { damageType: 'direct', elementType: 'storm', damageTypes: ['storm'], formula: '2d6+4', resolution: 'DICE' },
+    targetingConfig: {
+      targetingType: 'single',
+      rangeType: 'ranged',
+      rangeDistance: 40,
+      targetRestrictions: ['enemy'],
+      selectionMethod: 'manual',
+      targetSelectionMethod: 'manual',
+      movementBehavior: 'static'
+    },
+    propagation: { method: 'chain', behavior: 'nearest', parameters: { count: 4, range: 25, decay: 20 } },
+    resourceCost: { actionPoints: 2, mana: 8 }
+  };
+  mockActionSlots[3] = {
+    ...JSON.parse(JSON.stringify(chain4Draft)),
+    type: 'spell',
+    id: 'four-jump-chain-slot',
+    authoredDefinitionId: '00000000-0000-4000-8000-000000000098',
+    cooldown: 0,
+    maxCooldown: 0,
+    authoredDraft: JSON.parse(JSON.stringify(chain4Draft))
+  };
+
+  const { container } = render(<ActionBar />);
+  fireEvent.click(slotButton(container, 3), { button: 0 });
+  expect(useSpellConsequenceStore.getState().owner).toBeNull();
+  const note = screen.getByRole('note');
+  expect(note.textContent).toMatch(/Chain runs up to 2 additional targets; this spell asks for 4, so it stays GM-managed/i);
+  const draftBox = screen.getByTestId('manual-spell-draft-summary');
+  expect(draftBox.textContent).toContain('40 ft');
+  expect(draftBox.textContent).toContain('4 jumps (nearest, 25 ft hop)');
+  expect(draftBox.textContent).toContain('20% per jump');
+  expect(draftBox.textContent).toContain('2d6+4 storm damage');
+  expect(draftBox.textContent).toContain('2 AP, 8 Mana');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Post manual notice' }));
+  expect(addCombatNotification).toHaveBeenCalledTimes(1);
+  expect(addCombatNotification.mock.calls[0][0].manualNotice.spellDraft).toMatchObject({
+    rangeText: '40 ft',
+    jumps: 4,
+    hopRangeFeet: 25,
+    decayPercent: 20,
+    dice: '2d6+4',
+    listedCosts: { ap: 2, mana: 8 }
+  });
+  expect(mockCharacter.updateResource).not.toHaveBeenCalled();
+  expect(mockSocket.emit).not.toHaveBeenCalled();
+
+  // Control: ordinary supported spell still takes the usual P9 route
+  fireEvent.click(slotButton(container, 0), { button: 0 });
+  expect(useSpellConsequenceStore.getState().owner).toEqual({
+    spellId: 'arc_spark_bolt',
+    origin: { producer: 'hud', slotIndex: 0 }
+  });
 });

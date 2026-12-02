@@ -55,7 +55,7 @@ function scheduleItem(lifecycle, combat, ref, record) {
   const item = { combatId: lifecycle.id, ref: actors.clone(ref), recordId: record.recordId,
     recordHash: actors.hash(record), recordKey: profile.canonical(record), dueSequence, boundary: endBoundary ? 'end' : 'start' };
   if (casterAnchored) { item.anchorRef = actors.clone(anchorRef); }
-  if (profile.isChanneledTick(record)) { item.channeled = true; }
+  if (profile.isChanneledTick(record)) { item.channeled = true; item.nextTickIndex = 1; }
   if (occurrences > 1) { Object.assign(item, { occurrences, period: order.length }); }
   return item;
 }
@@ -118,7 +118,7 @@ function stage(room, player, uid, request, confirmedRevision) {
   if (actors.hash(combat) !== request.combatHash) actors.fail('stale_turn_state');
   const current = timing.clock(combat), nextIndex = (combat.currentTurnIndex + 1) % combat.turnOrder.length;
   let staged;
-  const expired = [], counted = [], ticks = [], endedChannels = [];
+  const expired = [], counted = [], ticks = [], endedChannels = [], scheduleNextTicks = [];
   if (request.mode === 'adopt') {
     if (current) actors.fail('turn_clock_already_active');
     const next = actors.clone(room.gameState);
@@ -131,7 +131,7 @@ function stage(room, player, uid, request, confirmedRevision) {
     const sequence = current.sequence + 1;
     if (!Number.isSafeInteger(sequence)) actors.fail('turn_clock_exhausted');
     const entries = new Map();
-    for (const item of Object.values(current.schedules || {})) {
+    for (const [scheduleKey, item] of Object.entries(current.schedules || {})) {
       const hit = item.combatId === current.id ? timing.occurrenceAt(item, sequence) : null;
       if (!hit && !(item.combatId === current.id && item.channeled)) continue;
       // M2A: a counted schedule is bound to the roster it was made for; any other length means the clock should already have retired.
@@ -159,9 +159,16 @@ function stage(room, player, uid, request, confirmedRevision) {
       }
       const boundaryRef = combat.turnOrder[item.boundary === 'start' ? nextIndex : combat.currentTurnIndex].actorRef;
       if (!profile.sameRef(boundaryRef, item.anchorRef || item.ref)) actors.fail('stale_turn_occurrence');
+      if (item.nextTickIndex !== undefined && (!Number.isSafeInteger(item.nextTickIndex) || item.nextTickIndex !== hit.occurrence)) {
+        actors.fail('stale_effect_schedule');
+      }
       // M5 / Channeled: every scheduled boundary — its last one included — records ONE due tick. No HP changes here.
       if (profile.isTickingEffect(record)) ticks.push(obligation(item, record, hit, sequence));
-      if (!hit.final) { counted.push({ recordId: item.recordId, occurrence: hit.occurrence, of: hit.of }); continue; } // counted, still active
+      if (!hit.final) {
+        if (item.channeled || item.nextTickIndex !== undefined) scheduleNextTicks.push([scheduleKey, hit.occurrence + 1]);
+        counted.push({ recordId: item.recordId, occurrence: hit.occurrence, of: hit.of });
+        continue;
+      } // counted, still active
       const key = actors.hash(item.ref);
       if (!entries.has(key)) entries.set(key, { ref: item.ref, expectedRevision: resolved.contract.revision, conditions: [] });
       entries.get(key).conditions.push({ op: 'remove', recordId: item.recordId }); expired.push(item.recordId);
@@ -190,6 +197,11 @@ function stage(room, player, uid, request, confirmedRevision) {
     next.currentTurnStartTime = Date.now(); // presentation only, never an expiry input
     next.effectLifecycle.sequence = sequence;
     next.effectLifecycle.positionKey = timing.positionKey(next);
+    for (const [scheduleKey, nextTickIndex] of scheduleNextTicks) {
+      if (next.effectLifecycle.schedules?.[scheduleKey]) {
+        next.effectLifecycle.schedules[scheduleKey].nextTickIndex = nextTickIndex;
+      }
+    }
     require('./authoredCooldowns').release(room, staged.next, sequence);
     if (ticks.length) {
       const open = Object.assign({}, next.effectLifecycle.dueTicks || {});
@@ -232,9 +244,11 @@ function retainOpenTicks(combat) {
 /** M5: one due tick, bound to its exact instance and the authenticated boundary that recorded it (pure function of both). */
 function obligation(item, record, hit, sequence) {
   const p = profile.tickOf(record);
+  const formula = profile.tickFormulaAt(record, hit.occurrence);
+  if (!p || !formula || !profile.validTickFormula(formula)) actors.fail('stale_effect_schedule');
   return Object.assign({ tickId: actors.hash(timing.tickKey(item, sequence)), combatId: item.combatId, sequence, occurrence: hit.occurrence, of: hit.of, final: hit.final,
     ref: actors.clone(item.ref), recordId: item.recordId, recordHash: item.recordHash, effectDefinition: record.effectDefinition, label: p.label,
-    tick: Object.assign({ kind: p.kind, formula: p.formula }, p.kind === 'damage' ? { damageType: p.damageType } : {}), rollPolicy: 'each-tick' },
+    tick: Object.assign({ kind: p.kind, formula }, p.kind === 'damage' ? { damageType: p.damageType } : {}), rollPolicy: 'each-tick' },
   profile.isChanneledTick(record) ? { channeled: true, sourceActor: actors.clone(record.sourceActor) } : {});
 }
 const RESOLVE_KEYS = ['version', 'roomId', 'commandId', 'actionEpoch', 'baseCommitSequence', 'tickId', 'mode', 'expectedRevision', 'roll', 'finalAmount', 'adjustmentReason'];
@@ -347,6 +361,11 @@ function reanchorForRoster(room, nextCombat) {
     const total = item.occurrences || 1;
     const left = timing.remaining(item, clock.sequence);
     if (left < 1 || left > total) { actors.fail('stale_effect_schedule'); }
+    if (item.channeled && item.nextTickIndex !== undefined) {
+      const expectedNext = total - left + 1;
+      if (!Number.isSafeInteger(item.nextTickIndex) || item.nextTickIndex !== expectedNext) { actors.fail('stale_effect_schedule'); }
+      item.nextTickIndex = expectedNext;
+    }
     const distance = (targetIndex - index + R) % R || R;
     const nextBoundary = clock.sequence + distance + (item.boundary === 'end' ? 1 : 0);
     if (!Number.isSafeInteger(nextBoundary)) { actors.fail('turn_clock_exhausted'); }

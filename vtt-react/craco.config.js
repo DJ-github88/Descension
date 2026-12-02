@@ -51,6 +51,11 @@ module.exports = {
       if (oneOf) {
         const fallbackIndex = oneOf.findIndex(rule => rule.type === 'asset/resource');
         oneOf.splice(fallbackIndex < 0 ? oneOf.length : fallbackIndex, 0, { test: /\.cjs$/, type: 'javascript/auto' });
+        for (const rule of oneOf) {
+          if (typeof rule.loader === 'string' && rule.loader.includes('babel-loader') && rule.options && !rule.options.sourceType) {
+            rule.options.sourceType = 'unambiguous';
+          }
+        }
       }
 
       // Fix chunk loading issues by ensuring correct public path

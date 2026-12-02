@@ -399,7 +399,9 @@ const BuffEffects = ({ state, dispatch, actionCreators }) => {
   const [selectedStatusEffect, setSelectedStatusEffect] = useState(null);
 
   // Default buff configuration
+  const EXPLICIT_PRISM_TIMINGS = ['gm_manual', 'target_turn_start', 'target_turn_end'];
   const defaultBuffConfig = {
+    label: '',
     duration: 1, // Legacy field
     durationValue: 1,
     durationType: 'rounds',
@@ -429,45 +431,57 @@ const BuffEffects = ({ state, dispatch, actionCreators }) => {
 
     // Only sync with global state if buffConfig is valid
     dispatch(actionCreators.updateBuffConfig(buffConfig));
+    if (EXPLICIT_PRISM_TIMINGS.includes(buffConfig.durationType)) {
+      dispatch(actionCreators.updateDurationConfig({ durationType: 'instant', durationValue: 0, durationUnit: 'instant' }));
+    }
   }, [buffConfig, dispatch]);
 
 
 
   // Update buff configuration state (global settings)
   const updateBuffConfig = (key, value) => {
-    const newConfig = {
-      ...buffConfig,
-      [key]: value
-    };
+    setBuffConfig(prev => {
+      const next = {
+        ...prev,
+        [key]: value
+      };
 
-    // Keep durationType and durationUnit in sync
-    if (key === 'durationType') {
-      if (value === 'turns' || value === 'rounds') {
-        newConfig.durationUnit = value;
-      } else if (value === 'time') {
-        newConfig.durationUnit = newConfig.durationUnit || 'minutes';
-      } else if (value === 'permanent') {
-        newConfig.durationUnit = 'permanent';
+      // Keep durationType and durationUnit in sync
+      if (key === 'durationType') {
+        if (value === 'turns' || value === 'rounds' || EXPLICIT_PRISM_TIMINGS.includes(value)) {
+          next.durationUnit = value;
+          if ((value === 'target_turn_start' || value === 'target_turn_end') &&
+              (!Number.isInteger(next.durationValue) || next.durationValue < 1 || next.durationValue > 10)) {
+            next.durationValue = 1;
+            next.duration = 1;
+          }
+        } else if (value === 'time') {
+          next.durationUnit = next.durationUnit || 'minutes';
+        } else if (value === 'permanent') {
+          next.durationUnit = 'permanent';
+        }
       }
-    }
-    if (key === 'durationUnit') {
-      newConfig.durationType = newConfig.durationType || value;
-    }
-    if (key === 'durationValue') {
-      newConfig.duration = value; // Legacy field
-    }
+      if (key === 'durationUnit') {
+        next.durationType = next.durationType || value;
+      }
+      if (key === 'durationValue') {
+        next.duration = value; // Legacy field
+      }
 
-    setBuffConfig(newConfig);
+      return next;
+    });
 
-    // Immediately dispatch to global state for preview updates
-    dispatch(actionCreators.updateBuffConfig(newConfig));
-
-    // Also sync duration fields to top-level durationConfig so the card updates immediately
-    if (['durationType', 'durationUnit', 'durationValue', 'duration'].includes(key)) {
+    if (!['durationType', 'durationUnit', 'durationValue', 'duration'].includes(key)) return;
+    const projectedType = key === 'durationType' ? value : buffConfig.durationType;
+    if (!EXPLICIT_PRISM_TIMINGS.includes(projectedType)) {
+      const projectedUnit = key === 'durationUnit'
+        ? value
+        : (projectedType === 'time' ? (buffConfig.durationUnit || 'minutes') : projectedType);
+      const projectedVal = key === 'durationValue' ? value : (key === 'duration' ? value : (buffConfig.durationValue || buffConfig.duration || 1));
       dispatch(actionCreators.updateDurationConfig({
-        durationType: newConfig.durationType || newConfig.durationUnit || 'rounds',
-        durationUnit: newConfig.durationUnit || newConfig.durationType || 'rounds',
-        durationValue: newConfig.durationValue || newConfig.duration || 1
+        durationType: projectedType || projectedUnit || 'rounds',
+        durationUnit: projectedUnit || projectedType || 'rounds',
+        durationValue: projectedVal
       }));
     }
   };
@@ -713,6 +727,7 @@ const BuffEffects = ({ state, dispatch, actionCreators }) => {
 
     // Define resistance modifiers with new scaling system
     const RESISTANCE_MODIFIERS = [
+      { id: 'damage_reduction', name: 'Flat Damage Reduction', icon: 'Utility/Shield', description: 'Reduces incoming damage by a flat integer (+1 to +20)', category: 'resistance', resistanceType: 'flat_dr' },
       { id: 'all_resistances', name: 'All Resistances', icon: 'Radiant/Radiant Golden Shield', description: 'Modifies resistance to all damage types', category: 'resistance', resistanceType: 'general' },
       { id: 'physical_resistance', name: 'Physical Resistance', icon: 'Utility/Shield', description: 'Modifies resistance to physical damage', category: 'resistance', resistanceType: 'standard' },
       { id: 'ember_resistance', name: 'Ember Resistance', icon: 'Fire/Flame Shield', description: 'Modifies resistance to ember damage', category: 'resistance', resistanceType: 'standard' },
@@ -798,12 +813,20 @@ const BuffEffects = ({ state, dispatch, actionCreators }) => {
   // Add a stat modifier
   const addStatModifier = (stat) => {
     const existingModifiers = [...(buffConfig.statModifiers || [])];
+    const defaultMag = stat.id === 'damage_reduction'
+      ? 3
+      : stat.id === 'movement_speed'
+        ? 10
+        : (buffConfig.magnitude || 2);
+    const defaultMagType = (stat.id === 'damage_reduction' || stat.id === 'movement_speed')
+      ? 'flat'
+      : (buffConfig.magnitudeType || 'flat');
 
     // Add the new modifier with its own magnitude and magnitudeType
     existingModifiers.push({
       ...stat,
-      magnitude: buffConfig.magnitude || 2,
-      magnitudeType: buffConfig.magnitudeType || 'flat'
+      magnitude: defaultMag,
+      magnitudeType: defaultMagType
     });
 
     const newConfig = {
@@ -1261,8 +1284,43 @@ const BuffEffects = ({ state, dispatch, actionCreators }) => {
           <h4 className="pf-config-title">Duration</h4>
 
           <div className="pf-config-option">
+            <label htmlFor="buff-effect-label-input">Effect Label (Combat Tracker &amp; Room Approval)</label>
+            <input
+              id="buff-effect-label-input"
+              aria-label="Buff effect label"
+              type="text"
+              maxLength={60}
+              value={buffConfig.label || ''}
+              placeholder="e.g., Aegis Ward or Aether Focus"
+              onChange={(e) => updateBuffConfig('label', e.target.value)}
+              className="pf-input"
+            />
+          </div>
+
+          <div className="pf-config-option">
             <label>Duration Type</label>
             <div className="pf-button-group">
+              <button
+                type="button"
+                className={`pf-button ${buffConfig.durationType === 'gm_manual' ? 'pf-button-selected' : ''}`}
+                onClick={() => updateBuffConfig('durationType', 'gm_manual')}
+              >
+                <span>GM Removes (Manual)</span>
+              </button>
+              <button
+                type="button"
+                className={`pf-button ${buffConfig.durationType === 'target_turn_start' ? 'pf-button-selected' : ''}`}
+                onClick={() => updateBuffConfig('durationType', 'target_turn_start')}
+              >
+                <span>Target Turn Start</span>
+              </button>
+              <button
+                type="button"
+                className={`pf-button ${buffConfig.durationType === 'target_turn_end' ? 'pf-button-selected' : ''}`}
+                onClick={() => updateBuffConfig('durationType', 'target_turn_end')}
+              >
+                <span>Target Turn End</span>
+              </button>
               <button
                 className={`pf-button ${buffConfig.durationType === 'turns' ? 'pf-button-selected' : ''}`}
                 onClick={() => updateBuffConfig('durationType', 'turns')}
@@ -1294,7 +1352,35 @@ const BuffEffects = ({ state, dispatch, actionCreators }) => {
                 <span>Permanent</span>
               </button>
             </div>
+            <div className="pf-prism-timing-note" style={{ fontSize: '0.85em', marginTop: '6px', opacity: 0.9 }}>
+              Prism Combat Execution: Choose <strong>GM Removes (Manual)</strong>, <strong>Target Turn Start</strong>, or <strong>Target Turn End</strong> (1-10 target turns) with one supported flat stat modifier and an Effect Label. Legacy Rounds/Turns/Time/Rest/Permanent stay GM-manual.
+            </div>
           </div>
+
+          {(buffConfig.durationType === 'target_turn_start' || buffConfig.durationType === 'target_turn_end') && (
+            <div className="pf-config-option">
+              <label htmlFor="buff-target-turn-count">Target Turn Count (1-10)</label>
+              <input
+                id="buff-target-turn-count"
+                aria-label="Buff target turn count"
+                type="number"
+                min="1"
+                max="10"
+                value={buffConfig.durationValue || 1}
+                placeholder="1"
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value, 10);
+                  const value = Number.isInteger(parsed) ? Math.max(1, Math.min(10, parsed)) : 1;
+                  setBuffConfig(prev => ({
+                    ...prev,
+                    durationValue: value,
+                    duration: value
+                  }));
+                }}
+                className="pf-input"
+              />
+            </div>
+          )}
 
           {(buffConfig.durationType === 'turns' || buffConfig.durationType === 'rounds') && (
             <div className="pf-config-option">
@@ -1670,8 +1756,8 @@ const BuffEffects = ({ state, dispatch, actionCreators }) => {
 
                 </div>
                 <div className="pf-stat-controls">
-                  {/* Special handling for resistance stats */}
-                  {stat.category === 'resistance' ? (
+                  {/* Special handling for resistance stats (Flat DR uses numeric flat/percent controls) */}
+                  {stat.category === 'resistance' && stat.id !== 'damage_reduction' ? (
                     <>
                       <select
                         className={`pf-resistance-select ${getResistanceLevelClass(stat.resistanceLevel || stat.magnitude)}`}
@@ -1792,8 +1878,8 @@ const BuffEffects = ({ state, dispatch, actionCreators }) => {
                     />
                   )}
                 </div>
-                {/* Only show type toggle for non-resistance stats */}
-                {stat.category !== 'resistance' && (
+                {/* Show type toggle for non-resistance stats and Flat DR */}
+                {(stat.category !== 'resistance' || stat.id === 'damage_reduction') && (
                   <div className="pf-stat-type-toggle">
                     <button
                       className={`pf-toggle-btn ${stat.magnitudeType === 'flat' ? 'pf-toggle-active' : ''}`}

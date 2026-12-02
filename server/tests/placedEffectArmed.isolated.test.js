@@ -90,7 +90,7 @@ describe('Placed-effect armed execution — isolated test configuration', functi
     await server.start();
     for (const e of [
       'actor_bind', 'actor_snapshot', 'actor_consequence', 'actor_authored_admit',
-      'actor_placed_effect_list', 'actor_placed_effect_place', 'actor_placed_effect_remove',
+      'actor_placed_effect_list', 'actor_placed_effect_place', 'actor_placed_effect_disarm', 'actor_placed_effect_reveal', 'actor_placed_effect_remove',
       'actor_relationship_set', 'token_moved', 'character_moved', 'map_update',
       'sync_level_editor_state', 'sync_gameplay_settings'
     ]) {
@@ -293,6 +293,8 @@ describe('Placed-effect armed execution — isolated test configuration', functi
   it('fires once when an enemy creature moves from outside to inside and consumes the placement atomically', async () => {
     const trap = await placeArmed();
     assert.equal(trap.state, 'armed');
+    assert.equal(actors.locate(live(), pc).token.character.actionPoints.current, 3);
+    assert.equal(actors.locate(live(), pc).token.character.mana.current, 18);
 
     const committedPromise = once(owner, 'actor_consequence_accepted');
     await moveToken('enemyA', 425, 325);
@@ -306,9 +308,10 @@ describe('Placed-effect armed execution — isolated test configuration', functi
 
     const listAfter = await ack(gm, 'actor_placed_effect_list', { roomId: room.id });
     assert.equal(listAfter.placements.length, 1);
-    assert.equal(listAfter.placements[0].state, 'consumed');
+    assert.equal(listAfter.placements[0].state, 'disarmed');
+    assert.equal(listAfter.placements[0].armed, false);
 
-    // Second enemy moves outside -> inside: already consumed, nothing triggers.
+    // Second enemy moves outside -> inside: already disarmed, nothing triggers.
     await moveToken('enemyB', 425, 325);
     assert.deepEqual(actors.locate(live(), enemyB).token.state.conditions, []);
   });
@@ -427,12 +430,12 @@ describe('Placed-effect armed execution — isolated test configuration', functi
     await moveToken('enemyA', 425, 325, { actionId: moveActionId });
     assert.equal(actors.locate(live(), enemyA).token.state.conditions.length, 1);
 
-    // Replaying exact same actionId (on consumed trap AND on manual-only inscription) never triggers again
+    // Replaying exact same actionId (on disarmed trap AND on manual-only inscription) never triggers again
     await moveToken('enemyA', 425, 325, { actionId: moveActionId });
     assert.equal(actors.locate(live(), enemyA).token.state.conditions.length, 1);
     const listAfter = await ack(gm, 'actor_placed_effect_list', { roomId: room.id });
     assert.equal(listAfter.placements[0].placementId, trap.placementId);
-    assert.equal(listAfter.placements[0].state, 'consumed');
+    assert.equal(listAfter.placements[0].state, 'disarmed');
 
     // Also test non-consuming manual-only placement after enemy leaves and condition is cleared: same actionId replay still blocked!
     placedTestPolicy.setTestRulesForTest({

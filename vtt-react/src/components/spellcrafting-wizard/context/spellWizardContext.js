@@ -1,4 +1,8 @@
 import React, { createContext, useContext, useReducer, useEffect, useMemo } from 'react';
+import {
+  normalizePropagationConfig,
+  normalizeEffectTargetingPropagation
+} from '../utils/canonicalSpellContract';
 
 // Action types
 export const ACTION_TYPES = {
@@ -409,6 +413,18 @@ function validateStepCompletion(step, state) {
   return state.effectTypes && state.effectTypes.length > 0 && validateEffectConfigurations(state);
 
  case 4: // Targeting & Propagation
+  if (state.targetingMode === 'effect') {
+  if (!Array.isArray(state.effectTypes) || state.effectTypes.length === 0) {
+   return false;
+  }
+  const isTwoTarget = state.effectTypes.includes('damage') && state.effectTypes.includes('healing');
+  const requiredEffects = isTwoTarget
+   ? state.effectTypes.filter(effectType => effectType !== 'control')
+   : state.effectTypes;
+  return requiredEffects.length > 0 && requiredEffects.every(
+   effectType => Boolean(state.effectTargeting?.[effectType]?.targetingType)
+  );
+  }
   return !!state.targetingConfig && Object.keys(state.targetingConfig).length > 0 && state.propagation !== null;
 
  case 'channeling': // Channeling (for CHANNELED spells)
@@ -1036,15 +1052,25 @@ function spellWizardReducer(state, action) {
   lastModified: new Date()
   };
 
- case ACTION_TYPES.UPDATE_EFFECT_TARGETING:
+ case ACTION_TYPES.UPDATE_EFFECT_TARGETING: {
+  const nextEffectTargeting = { ...(state.effectTargeting || {}) };
+  if (!action.payload.config || Object.keys(action.payload.config).length === 0) {
+    delete nextEffectTargeting[action.payload.effectType];
+  } else {
+    const nextConfig = action.payload.config.propagation !== undefined
+      ? {
+          ...action.payload.config,
+          propagation: normalizePropagationConfig(action.payload.config.propagation)
+        }
+      : action.payload.config;
+    nextEffectTargeting[action.payload.effectType] = nextConfig;
+  }
   return {
   ...state,
-  effectTargeting: {
-   ...state.effectTargeting,
-   [action.payload.effectType]: action.payload.config
-  },
+  effectTargeting: nextEffectTargeting,
   lastModified: new Date()
   };
+ }
 
  // Duration configuration
  case ACTION_TYPES.UPDATE_DURATION_CONFIG:
@@ -1071,7 +1097,7 @@ function spellWizardReducer(state, action) {
  case ACTION_TYPES.UPDATE_PROPAGATION:
   return {
   ...state,
-  propagation: { ...action.payload },
+  propagation: action.payload ? normalizePropagationConfig(action.payload) : null,
   lastModified: new Date()
   };
 
@@ -1284,8 +1310,23 @@ function spellWizardReducer(state, action) {
   };
 
  case ACTION_TYPES.LOAD_SPELL: {
+  const rawPayload = action.payload || {};
+  const rawTargeting = rawPayload.targetingConfig;
+  const cleanedTargeting = (rawTargeting && typeof rawTargeting === 'object' && !Array.isArray(rawTargeting) && rawTargeting.propagation !== undefined)
+    ? (() => {
+        const copy = { ...rawTargeting };
+        delete copy.propagation;
+        return copy;
+      })()
+    : rawTargeting;
+  const rawPropagation = rawPayload.propagation !== undefined
+    ? rawPayload.propagation
+    : rawTargeting?.propagation;
   const loaded = {
-  ...action.payload,
+  ...rawPayload,
+  ...(cleanedTargeting !== undefined ? { targetingConfig: cleanedTargeting } : {}),
+  ...(rawPropagation !== undefined ? { propagation: normalizePropagationConfig(rawPropagation) } : {}),
+  ...(rawPayload.effectTargeting ? { effectTargeting: normalizeEffectTargetingPropagation(rawPayload.effectTargeting) } : {}),
   editMode: action.payload?.editMode !== undefined ? Boolean(action.payload.editMode) : false,
   editingSpellId: action.payload?.editingSpellId !== undefined ? action.payload.editingSpellId : null,
   lastModified: new Date()

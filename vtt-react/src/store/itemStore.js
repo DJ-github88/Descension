@@ -571,13 +571,15 @@ const categorizeItems = (items) => {
 
  items.forEach(item => {
   const categories = [BASE_CATEGORY.id]; // Always include base category
+  const normalizedSubtype = String(item.subtype || '').toUpperCase();
+  const itemNameLower = (item.name || '').toLowerCase();
 
   // Add specific categories based on item type and subtype
   switch (item.type) {
    case 'weapon':
     categories.push('weapons');
     // Add subcategory based on weapon subtype
-    switch (item.subtype) {
+    switch (normalizedSubtype) {
      case 'SWORD':
      case 'GREATSWORD':
       categories.push('weapons-swords');
@@ -675,10 +677,10 @@ const categorizeItems = (items) => {
     case 'armor':
     categories.push('armor');
     // Add subcategory based on armor subtype
-    switch (item.subtype) {
+    switch (normalizedSubtype) {
      case 'CLOTH':
      case 'CHEST':
-      if (item.slots && item.slots.includes('chest') && item.name.toLowerCase().includes('robe')) {
+      if (item.slots && item.slots.includes('chest') && itemNameLower.includes('robe')) {
        categories.push('armor-cloth');
       } else if (item.slots && item.slots.includes('chest')) {
        categories.push('armor-cloth');
@@ -712,9 +714,9 @@ const categorizeItems = (items) => {
      break;
     case 'consumable':
     categories.push('consumables');
-    switch (item.subtype) {
+    switch (normalizedSubtype) {
      case 'POTION':
-      if (item.name.toLowerCase().includes('poison')) {
+      if (itemNameLower.includes('poison')) {
        categories.push('consumables-poisons');
       } else {
        categories.push('consumables-potions');
@@ -737,7 +739,7 @@ const categorizeItems = (items) => {
     case 'accessory':
     categories.push('accessories');
     // Add subcategory based on accessory subtype
-    switch (item.subtype) {
+    switch (normalizedSubtype) {
      case 'RING':
       categories.push('accessories-rings');
       break;
@@ -761,7 +763,7 @@ const categorizeItems = (items) => {
      break;
     case 'container':
     categories.push('containers');
-    switch (item.subtype) {
+    switch (normalizedSubtype) {
      case 'BAG':
      case 'POUCH':
       categories.push('containers-bags');
@@ -784,16 +786,16 @@ const categorizeItems = (items) => {
     }
     break;
    case 'miscellaneous':
-    switch (item.subtype) {
+    switch (normalizedSubtype) {
      case 'TRADE_GOODS':
       categories.push('trade-goods');
-      if (item.name.toLowerCase().includes('ore') || item.name.toLowerCase().includes('metal')) {
+      if (itemNameLower.includes('ore') || itemNameLower.includes('metal')) {
        categories.push('trade-goods-ores');
-      } else if (item.name.toLowerCase().includes('cloth') || item.name.toLowerCase().includes('leather') || item.name.toLowerCase().includes('silk')) {
+      } else if (itemNameLower.includes('cloth') || itemNameLower.includes('leather') || itemNameLower.includes('silk')) {
        categories.push('trade-goods-cloth');
-      } else if (item.name.toLowerCase().includes('herb') || item.name.toLowerCase().includes('reagent') || item.name.toLowerCase().includes('spice')) {
+      } else if (itemNameLower.includes('herb') || itemNameLower.includes('reagent') || itemNameLower.includes('spice')) {
        categories.push('trade-goods-reagents');
-      } else if (item.name.toLowerCase().includes('gem') || item.name.toLowerCase().includes('stone') || item.name.toLowerCase().includes('pearl') || item.name.toLowerCase().includes('amber') || item.name.toLowerCase().includes('ivory')) {
+      } else if (itemNameLower.includes('gem') || itemNameLower.includes('stone') || itemNameLower.includes('pearl') || itemNameLower.includes('amber') || itemNameLower.includes('ivory')) {
        categories.push('trade-goods-gems');
       }
       // Add profession categories based on professions field
@@ -814,7 +816,7 @@ const categorizeItems = (items) => {
       break;
      case 'CRAFTING':
       categories.push('trade-goods');
-      if (item.name.toLowerCase().includes('gem') || item.name.toLowerCase().includes('stone')) {
+      if (itemNameLower.includes('gem') || itemNameLower.includes('stone')) {
        categories.push('trade-goods-gems');
       }
       // Add profession categories based on professions field
@@ -863,7 +865,7 @@ const categorizeItems = (items) => {
       break;
      case 'TOOL':
       categories.push('tools');
-      if (item.name.toLowerCase().includes('craft')) {
+      if (itemNameLower.includes('craft')) {
        categories.push('tools-crafting');
       } else {
        categories.push('tools-adventuring');
@@ -1009,8 +1011,14 @@ const useItemStore = create(
           ...(item.source !== 'built-in' && !item.isCustom ? { isCustom: true } : {})
         };
 
-        // Always ensure BASE_CATEGORY.id is included
+        // Always ensure BASE_CATEGORY.id is included, merged with auto-derived categories
         const categorySet = new Set([BASE_CATEGORY.id]);
+        const derivedCategories = categorizeItems([newItem])[newItem.id] || [];
+        derivedCategories.forEach(catId => {
+          if (catId) {
+            categorySet.add(catId);
+          }
+        });
 
         // Add additional categories if provided
         if (Array.isArray(categories)) {
@@ -1231,19 +1239,46 @@ const useItemStore = create(
 
       setPreviewItem: (item) => set({ previewItem: item }),
 
-      generateItem: (item) => set(state => {
+      generateItem: (item) => {
+        const state = get();
+        const currentUser = useAuthStore.getState().user;
+        const generatedId = item.id || (
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : Date.now().toString()
+        );
         const newItem = {
           ...item,
-          id: Date.now().toString(),
-          selectedTiles: [...state.selectedTiles] // Store copy of selected tiles
+          id: generatedId,
+          selectedTiles: [...(state.selectedTiles || [])], // Store copy of selected tiles
+          ...(currentUser && !currentUser.isGuest ? { createdBy: currentUser.uid } : {}),
+          ...(item.source !== 'built-in' ? { isCustom: true } : {})
         };
 
-        return {
-          items: [...state.items, newItem],
+        const derivedCategories = categorizeItems([newItem])[newItem.id] || [BASE_CATEGORY.id];
+        const categorySet = new Set([BASE_CATEGORY.id, ...derivedCategories]);
+        const itemCategoriesList = Array.from(categorySet);
+
+        set(currentState => ({
+          items: [...currentState.items, newItem],
+          itemCategories: {
+            ...currentState.itemCategories,
+            [newItem.id]: itemCategoriesList
+          },
           selectedTiles: [], // Clear selected tiles after generating item
           previewItem: null
-        };
-      }),
+        }));
+
+        // Sync with multiplayer
+        get().syncItemUpdate('item_added', { item: newItem, categories: itemCategoriesList });
+
+        // Save to Firebase for authenticated users
+        if (newItem.createdBy) {
+          get().saveItemToFirebase(newItem);
+        }
+
+        return newItem;
+      },
 
       loadUserItemsFromFirebase: async () => {
         const currentUser = useAuthStore.getState().user;

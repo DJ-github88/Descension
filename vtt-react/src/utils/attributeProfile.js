@@ -21,6 +21,7 @@
 import { applyRacialModifiers } from '../data/raceData';
 import { getBackgroundStatModifiers } from '../data/backgroundData';
 import { ABILITY_SCORES } from './pointBuySystem';
+import { getRacialPassiveAttributeBonuses } from './racialDerivedStats';
 
 export const STATS_MODEL = 'base+earned@1';
 export const ATTRIBUTE_IDS = ABILITY_SCORES.map((ability) => ability.id);
@@ -79,19 +80,22 @@ export const resolveAttributeProfile = (source) => {
     const explicit = model === STATS_MODEL;
     const current = isRecord(src.stats) ? { ...src.stats } : {};
     const heritage = getHeritageModifiers(src.race, src.subrace);
+    const passiveHeritage = (src.race && src.subrace)
+        ? pickAttributes(getRacialPassiveAttributeBonuses(src.race, src.subrace, src.ancestry ?? null, src.traitContext || src.traitConditions || {}).bonuses)
+        : pickAttributes({});
     const origin = explicit ? getOriginModifiers(src.background) : pickAttributes({});
     const earned = sumEarnedAttributes(src.levelUpHistory);
 
-    // Heritage keeps the historical raceData arithmetic; origin is added once on top.
+    // Heritage keeps the historical raceData arithmetic; passive heritage traits (e.g. Desperate Will)
+    // and origin modifiers are added once on top.
     const withHeritage = src.race && src.subrace
         ? applyRacialModifiers(current, src.race, src.subrace)
         : { ...current };
     const effective = { ...withHeritage };
-    if (explicit) {
-        ATTRIBUTE_IDS.forEach((id) => {
-            if (effective[id] !== undefined && origin[id]) effective[id] += origin[id];
-        });
-    }
+    ATTRIBUTE_IDS.forEach((id) => {
+        if (effective[id] !== undefined && passiveHeritage[id]) effective[id] += passiveHeritage[id];
+        if (explicit && effective[id] !== undefined && origin[id]) effective[id] += origin[id];
+    });
 
     const reasons = [];
     let needsCorrection = false;
@@ -117,6 +121,7 @@ export const resolveAttributeProfile = (source) => {
         earned,
         current,
         heritage,
+        passiveHeritage,
         origin,
         effective,
         needsCorrection,
@@ -132,13 +137,16 @@ export const getEffectiveAttributes = (source) => resolveAttributeProfile(source
  * Wizard preview from an explicit base allocation: base + heritage + origin.
  * Uses the same modifier sources as `getEffectiveAttributes`.
  */
-export const composeAttributes = (baseStats, race, subrace, background) => {
+export const composeAttributes = (baseStats, race, subrace, background, ancestry = null) => {
     const base = isRecord(baseStats) ? baseStats : {};
     const heritage = getHeritageModifiers(race, subrace);
+    const passiveHeritage = (race && subrace)
+        ? pickAttributes(getRacialPassiveAttributeBonuses(race, subrace, ancestry, {}).bonuses)
+        : pickAttributes({});
     const origin = getOriginModifiers(background);
     const out = { ...base };
     Object.keys(base).forEach((id) => {
-        out[id] = num(base[id]) + (heritage[id] || 0) + (origin[id] || 0);
+        out[id] = num(base[id]) + (heritage[id] || 0) + (passiveHeritage[id] || 0) + (origin[id] || 0);
     });
     return out;
 };

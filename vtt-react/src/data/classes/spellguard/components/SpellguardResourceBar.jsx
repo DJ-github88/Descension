@@ -4,6 +4,9 @@ import ReactDOM from 'react-dom';
 import useChatStore from '../../../../store/chatStore';
 import useGameStore from '../../../../store/gameStore';
 import useCharacterStore from '../../../../store/characterStore';
+import useCommittedRoomResource from '../../../../components/hud/useCommittedRoomResource';
+import useAdmittedClassSpells from '../../../../components/hud/useAdmittedClassSpells';
+import { routeSpellCast } from '../../../../services/spellConsequenceService';
 import '../styles/SpellguardResourceBar.css';
 import { useResourceBarTooltip } from '../../../../components/hud/useResourceBarTooltip';
 import ClassTip from '../../../../components/hud/ClassTip';
@@ -12,6 +15,16 @@ import { getResourceStatusFlavor } from '../../../../utils/resourceStatusFlavor'
 import { SPELLGUARD_AEP_MAX, SPELLGUARD_INTAKE_MODES, normalizeSpellguardResource, recordSpellguardIntake } from '../../../spellguardResourceContract';
 
 import { INK, PAGE, PAPER, PANEL, RULE, inked, washed } from '../../../../components/hud/calmBarPalette';
+
+const SyncAdmittedSpellsOnOpen = ({ syncIfStale, isInMultiplayer }) => {
+    useEffect(() => {
+        if (isInMultiplayer && typeof syncIfStale === 'function') {
+            syncIfStale();
+        }
+    }, [isInMultiplayer, syncIfStale]);
+    return null;
+};
+
 // AEP Volatility & Radiation Tiers
 export const AEP_TIERS = [
     { min: 0, max: 25, name: 'Grounded', color: '#38bdf8', glow: '#60a5fa', hot: '#bae6fd', desc: 'Cold iron dissipation. Conduits lead-quenched and stable.' },
@@ -31,11 +44,52 @@ const SpellguardResourceBar = ({
     config = {},
     context = 'hud',
     isOwner = true,
+    ownerUid = undefined,
+    characterId = undefined,
+    tokenId = undefined,
+    instanceId = undefined,
+    showcase = false,
     onClassResourceUpdate = null
 }) => {
-    const normalizedResource = normalizeSpellguardResource(classResource);
+    const room = useCommittedRoomResource({
+        className: 'Spellguard',
+        resourceTypes: ['arcaneEnergyPoints', 'arcane-absorption', 'aep'],
+        isOwner,
+        ownerUid,
+        characterId,
+        tokenId,
+        instanceId,
+        showcase,
+    });
+
+    const inMultiplayerRoom = Boolean(room.isInMultiplayer && !showcase);
+    const storeIsGMMode = useGameStore(state => state.isGMMode === true);
+    const isGMMode = Boolean(room.isGMMode || storeIsGMMode);
+    const isHidden = Boolean(inMultiplayerRoom && room.isHidden && !isOwner && !isGMMode);
+    const ownerCanPlay = Boolean(
+        isOwner &&
+        !isHidden &&
+        (!ownerUid || !room.viewerUid || room.viewerUid === ownerUid)
+    );
+    const canEditOffline = Boolean(isOwner && !isHidden && !inMultiplayerRoom);
+
+    const { syncIfStale, ownerActorCheck, spells } = useAdmittedClassSpells({
+        classId: 'spellguard',
+        isOwner,
+        room,
+        blockedReason: inMultiplayerRoom && !ownerCanPlay
+            ? (isHidden
+                ? 'Hidden actor — AEP is withheld.'
+                : "Owner only — only this character's player can cast.")
+            : null,
+    });
+
+    const effectiveResource = isHidden
+        ? { type: 'arcaneEnergyPoints', current: 0, max: SPELLGUARD_AEP_MAX }
+        : (inMultiplayerRoom && room.committedResource ? room.committedResource : classResource);
+    const normalizedResource = normalizeSpellguardResource(effectiveResource);
     const propAEP = normalizedResource.current;
-    const propSpec = classResource?.specialization ?? classResource?.spec;
+    const propSpec = effectiveResource?.specialization ?? effectiveResource?.spec;
 
     const [localAEP, setLocalAEP] = useState(propAEP);
     const toCamelId = (id) => !id ? '' : id.replace(/[-_]([a-z])/g, (_, c) => c.toUpperCase());
@@ -53,12 +107,14 @@ const SpellguardResourceBar = ({
     const controlsMenuRef = useRef(null);
 
     const maxAEP = SPELLGUARD_AEP_MAX;
-    const currentTier = getAepTier(localAEP);
-    const isOvercharged = localAEP >= 51;
-    const isCritical = localAEP >= 76 && localAEP <= 90;
-    const isMeltdown = localAEP >= 91;
+    const displayAEP = isHidden ? 0 : (inMultiplayerRoom ? propAEP : localAEP);
+    const visualAEP = isHidden ? 0 : displayAEP;
+    const currentTier = getAepTier(displayAEP);
+    const isOvercharged = !isHidden && displayAEP >= 51;
+    const isCritical = !isHidden && displayAEP >= 76 && displayAEP <= 90;
+    const isMeltdown = !isHidden && displayAEP >= 91;
 
-    const tooltipRef = useResourceBarTooltip(barRef, showTooltip && !showControls, [localAEP, selectedSpec, currentTier.name]);
+    const tooltipRef = useResourceBarTooltip(barRef, showTooltip && !showControls, [displayAEP, selectedSpec, currentTier.name, isHidden]);
 
     useEffect(() => { if (propAEP != null) setLocalAEP(propAEP); }, [propAEP]);
     useEffect(() => { if (propSpec) setSelectedSpec(toCamelId(propSpec)); }, [propSpec]);
@@ -90,7 +146,6 @@ const SpellguardResourceBar = ({
     };
 
     const { addCombatNotification } = useChatStore();
-    const isGMMode = useGameStore(state => state.isGMMode);
     const currentPlayerName = useCharacterStore(state => state.name || 'Player');
 
     const getActorName = () => {
@@ -119,7 +174,7 @@ const SpellguardResourceBar = ({
     };
 
     const handleAEPChange = (delta) => {
-        if (!isOwner) return;
+        if (!canEditOffline) return;
         const newValue = Math.max(0, Math.min(maxAEP, localAEP + delta));
         const diff = Math.abs(newValue - localAEP);
         if (diff > 0) {
@@ -130,7 +185,7 @@ const SpellguardResourceBar = ({
     };
 
     const handleAEPSet = (value) => {
-        if (!isOwner) return;
+        if (!canEditOffline) return;
         const newValue = Math.max(0, Math.min(maxAEP, value));
         const diff = Math.abs(newValue - localAEP);
         if (diff > 0) {
@@ -141,14 +196,14 @@ const SpellguardResourceBar = ({
     };
 
     const handleIntake = () => {
-        if (!isOwner || !onClassResourceUpdate) return;
+        if (!canEditOffline || !onClassResourceUpdate) return;
         const incoming = Math.max(0, Math.trunc(Number(incomingEnergy) || 0));
         const redirected = Math.max(0, Math.trunc(Number(redirectedEnergy) || 0));
         const dissipated = Math.max(0, Math.trunc(Number(dissipatedEnergy) || 0));
         const note = receiptId.trim();
         // Every catch gets its own ledger id; the optional note becomes part of it.
         const id = `${note || 'catch'}#${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-        const result = recordSpellguardIntake({ ...classResource, current: localAEP }, {
+        const result = recordSpellguardIntake({ ...effectiveResource, current: localAEP }, {
             id, mode: intakeMode, incoming, captured: incoming - redirected - dissipated, redirected, dissipated
         });
         if (!result.accepted) {
@@ -173,7 +228,18 @@ const SpellguardResourceBar = ({
 
     // Keyboard accessibility
     const handleKeyDown = (e) => {
+        if (e.key === 'Escape') {
+            setShowControls(false);
+            setShowTooltip(false);
+            return;
+        }
         if (!isOwner) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setShowControls(prev => !prev);
+            return;
+        }
+        if (!canEditOffline) return;
         if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
             e.preventDefault();
             handleAEPChange(e.shiftKey ? 25 : 10);
@@ -186,17 +252,12 @@ const SpellguardResourceBar = ({
         } else if (e.key === 's' || e.key === 'S') {
             e.preventDefault();
             handleAEPChange(10);
-        } else if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setShowControls(prev => !prev);
-        } else if (e.key === 'Escape') {
-            setShowControls(false);
-            setShowTooltip(false);
         }
     };
 
     // Status flavor text
-    const statusFlavor = getResourceStatusFlavor('Spellguard', { current: localAEP, max: maxAEP });
+    const statusFlavor = getResourceStatusFlavor('Spellguard', { current: displayAEP, max: maxAEP });
+    void statusFlavor;
 
     // 10 Capacitor Chamber definitions: Left bank (1-5) and Right bank (6-10)
     const leftChambers = [10, 20, 30, 40, 50];
@@ -208,10 +269,13 @@ const SpellguardResourceBar = ({
             ref={barRef}
             role="slider"
             tabIndex={isOwner ? 0 : -1}
-            aria-label={`Spellguard Aegis: ${localAEP} of ${maxAEP} AEP [${currentTier.name}]`}
+            aria-label={isHidden ? 'Spellguard Aegis: Concealed' : `Spellguard Aegis: ${displayAEP} of ${maxAEP} AEP [${currentTier.name}]`}
             aria-valuemin={0}
             aria-valuemax={maxAEP}
-            aria-valuenow={localAEP}
+            aria-valuenow={isHidden ? 0 : displayAEP}
+            aria-valuetext={isHidden ? 'Concealed' : undefined}
+            data-spellguard-aep={isHidden ? 'concealed' : String(displayAEP)}
+            {...(isHidden ? { 'data-spellguard-hidden': 'true' } : {})}
             onKeyDown={handleKeyDown}
             onMouseEnter={() => { if (!showControls) setShowTooltip(true); }}
             onMouseLeave={() => setShowTooltip(false)}
@@ -276,14 +340,14 @@ const SpellguardResourceBar = ({
                         className="sg-siphon-module"
                         onClick={(e) => {
                             e.stopPropagation();
-                            if (!isOwner) return;
+                            if (!canEditOffline) return;
                             if (e.altKey || e.shiftKey) {
                                 handleAEPChange(-10);
                             } else {
                                 handleAEPChange(10);
                             }
                         }}
-                        style={{ cursor: isOwner ? 'pointer' : 'default' }}
+                        style={{ cursor: canEditOffline ? 'pointer' : 'default' }}
                     >
                         {/* Socket Frame */}
                         <rect
@@ -293,7 +357,7 @@ const SpellguardResourceBar = ({
                             height="48"
                             rx="4"
                             fill={PAPER}
-                            stroke={localAEP > 0 ? inked('#38bdf8', 0.6) : RULE}
+                            stroke={visualAEP > 0 ? inked('#38bdf8', 0.6) : RULE}
                             strokeWidth="1"
                         />
 
@@ -312,8 +376,8 @@ const SpellguardResourceBar = ({
                         {/* Vector Siphon Vortex Blades */}
                         <g transform="translate(23, 30)">
                             {/* Outer intake ring */}
-                            <circle cx="0" cy="0" r="11" fill="none" stroke={localAEP > 0 ? inked('#38bdf8', 0.6) : RULE} strokeWidth="1" />
-                            <circle cx="0" cy="0" r="8" fill={PAPER} stroke={localAEP > 0 ? inked('#60a5fa', 0.6) : RULE} strokeWidth="0.8" />
+                            <circle cx="0" cy="0" r="11" fill="none" stroke={visualAEP > 0 ? inked('#38bdf8', 0.6) : RULE} strokeWidth="1" />
+                            <circle cx="0" cy="0" r="8" fill={PAPER} stroke={visualAEP > 0 ? inked('#60a5fa', 0.6) : RULE} strokeWidth="0.8" />
                             {/* Vortex absorption fins */}
                             {[0, 60, 120, 180, 240, 300].map((angle, i) => (
                                 <line
@@ -322,14 +386,14 @@ const SpellguardResourceBar = ({
                                     y1="-3"
                                     x2="0"
                                     y2="-9.5"
-                                    stroke={localAEP > 0 ? inked('#bae6fd', 0.6) : RULE}
+                                    stroke={visualAEP > 0 ? inked('#bae6fd', 0.6) : RULE}
                                     strokeWidth="1.2"
                                     strokeLinecap="round"
                                     transform={`rotate(${angle})`}
                                 />
                             ))}
                             {/* Center Siphon Spark */}
-                            <circle cx="0" cy="0" r="2.2" fill={localAEP > 0 ? PAGE : PANEL} />
+                            <circle cx="0" cy="0" r="2.2" fill={visualAEP > 0 ? PAGE : PANEL} />
                         </g>
                     </g>
 
@@ -338,8 +402,8 @@ const SpellguardResourceBar = ({
                     {/* ========================================================================= */}
                     <g className="sg-left-bank">
                         {leftChambers.map((val, idx) => {
-                            const isFilled = localAEP >= val;
-                            const isCurrent = localAEP >= val - 9 && localAEP <= val;
+                            const isFilled = visualAEP >= val;
+                            const isCurrent = visualAEP >= val - 9 && visualAEP <= val;
                             const cellX = 43 + (idx * 15.2);
                             const cellY = 8;
                             const cellW = 13.5;
@@ -351,10 +415,10 @@ const SpellguardResourceBar = ({
                                     className={`sg-chamber ${isFilled ? 'filled' : 'empty'} ${isCurrent ? 'current' : ''}`}
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        if (!isOwner) return;
+                                        if (!canEditOffline) return;
                                         handleAEPSet(localAEP === val ? val - 10 : val);
                                     }}
-                                    style={{ cursor: isOwner ? 'pointer' : 'default' }}
+                                    style={{ cursor: canEditOffline ? 'pointer' : 'default' }}
                                 >
                                     {/* Chamber Outer Frame */}
                                     <rect
@@ -399,7 +463,7 @@ const SpellguardResourceBar = ({
                         })}
 
                         {/* Mid-bank milestone mark at 25 AEP (between cell 2 and 3) */}
-                        <circle cx="80" cy="7" r="1.2" fill={localAEP >= 25 ? washed('#38bdf8', 0.2) : PAPER} />
+                        <circle cx="80" cy="7" r="1.2" fill={visualAEP >= 25 ? washed('#38bdf8', 0.2) : PAPER} />
                     </g>
 
                     {/* ========================================================================= */}
@@ -452,7 +516,7 @@ const SpellguardResourceBar = ({
                             fontWeight="900"
                             textAnchor="middle"
                         >
-                            {localAEP}
+                            {isHidden ? '?' : displayAEP}
                         </text>
                     </g>
 
@@ -461,8 +525,8 @@ const SpellguardResourceBar = ({
                     {/* ========================================================================= */}
                     <g className="sg-right-bank">
                         {rightChambers.map((val, idx) => {
-                            const isFilled = localAEP >= val;
-                            const isCurrent = localAEP >= val - 9 && localAEP <= val;
+                            const isFilled = visualAEP >= val;
+                            const isCurrent = visualAEP >= val - 9 && visualAEP <= val;
                             const isWarning = val >= 90;
                             const cellX = 178 + (idx * 15.2);
                             const cellY = 8;
@@ -477,10 +541,10 @@ const SpellguardResourceBar = ({
                                     className={`sg-chamber ${isFilled ? 'filled' : 'empty'} ${isCurrent ? 'current' : ''}`}
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        if (!isOwner) return;
+                                        if (!canEditOffline) return;
                                         handleAEPSet(localAEP === val ? val - 10 : val);
                                     }}
-                                    style={{ cursor: isOwner ? 'pointer' : 'default' }}
+                                    style={{ cursor: canEditOffline ? 'pointer' : 'default' }}
                                 >
                                     {/* Chamber Outer Frame */}
                                     <rect
@@ -525,7 +589,7 @@ const SpellguardResourceBar = ({
                         })}
 
                         {/* Mid-bank milestone mark at 75 AEP (between cell 7 and 8) */}
-                        <circle cx="216" cy="7" r="1.2" fill={localAEP >= 75 ? washed('#c026d3', 0.2) : PAPER} />
+                        <circle cx="216" cy="7" r="1.2" fill={visualAEP >= 75 ? washed('#c026d3', 0.2) : PAPER} />
                     </g>
 
                     {/* ========================================================================= */}
@@ -537,10 +601,10 @@ const SpellguardResourceBar = ({
                             className="sg-vent-module"
                             onClick={(e) => {
                                 e.stopPropagation();
-                                if (!isOwner) return;
+                                if (!canEditOffline) return;
                                 handleAEPChange(-10);
                             }}
-                            style={{ cursor: isOwner ? 'pointer' : 'default' }}
+                            style={{ cursor: canEditOffline ? 'pointer' : 'default' }}
                         >
                             {/* Frame */}
                             <rect
@@ -549,8 +613,8 @@ const SpellguardResourceBar = ({
                                 width="32"
                                 height="22"
                                 rx="3.5"
-                                fill={localAEP >= 75 ? PAPER : PAPER}
-                                stroke={localAEP >= 75 ? inked('#c084fc', 0.6) : RULE}
+                                fill={visualAEP >= 75 ? PAPER : PAPER}
+                                stroke={visualAEP >= 75 ? inked('#c084fc', 0.6) : RULE}
                                 strokeWidth="0.8"
                             />
                             {/* Vector Heat-Sink Exhaust Vents */}
@@ -561,7 +625,7 @@ const SpellguardResourceBar = ({
                                     y1="10"
                                     x2={vx}
                                     y2="24"
-                                    stroke={localAEP >= 75 ? inked('#f472b6', 0.6) : RULE}
+                                    stroke={visualAEP >= 75 ? inked('#f472b6', 0.6) : RULE}
                                     strokeWidth="1.2"
                                     strokeLinecap="round"
                                 />
@@ -598,6 +662,8 @@ const SpellguardResourceBar = ({
                 {/* Floating Tactical Popover Menu Portal */}
                 {showControls && ReactDOM.createPortal(
                     <div 
+                        role="dialog"
+                        aria-label="Spellguard Forge-Tender Menu"
                         className="sg-tender-popover unified-context-menu spellguard-menu-container class-resource-menu" 
                         ref={controlsMenuRef}
                         onMouseDown={(e) => e.stopPropagation()}
@@ -637,100 +703,174 @@ const SpellguardResourceBar = ({
                             zIndex: 100000
                         }}
                     >
+                        <SyncAdmittedSpellsOnOpen syncIfStale={syncIfStale} isInMultiplayer={inMultiplayerRoom} />
                         <div className="cm" style={{ '--cm-accent': '#3e6a8a', '--cm-accent-deep': '#1c3a52', '--cm-wash': '#dfe8ef' }}>
                             <header className="cm-head">
-                                <span className={`cm-seal ${localAEP === 0 ? 'is-quiet' : ''}`}>{localAEP}</span>
+                                <span className={`cm-seal ${isHidden || displayAEP === 0 ? 'is-quiet' : ''}`}>{isHidden ? '?' : displayAEP}</span>
                                 <div className="cm-titles">
                                     <div className="cm-eyebrow">The Damon Forge-Tender</div>
-                                    <div className="cm-title">{currentTier.name}</div>
-                                    <div className="cm-sub">{localAEP}/{maxAEP} AEP held in the forge</div>
+                                    <div className="cm-title">{isHidden ? 'Concealed' : currentTier.name}</div>
+                                    <div className="cm-sub">{isHidden ? 'Concealed — AEP hidden from players' : `${displayAEP}/${maxAEP} AEP held in the forge`}</div>
                                 </div>
                                 <button type="button" className="cm-x" aria-label="Close tender" onClick={() => setShowControls(false)}>
                                     <i className="fas fa-times" aria-hidden="true"></i>
                                 </button>
                             </header>
-                            <div className="cm-meter" aria-hidden="true"><span style={{ width: `${maxAEP ? Math.min(100, (localAEP / maxAEP) * 100) : 0}%` }}></span></div>
-                            {localAEP > 0 && (
-                                <div className={`cm-burden ${localAEP >= 75 ? 'is-severe' : ''}`}>
-                                    <span className="cm-burden-label">{localAEP >= 100 ? 'Containment breach' : 'Arcane radiation'}</span>
-                                    <p className="cm-burden-text">
-                                        {localAEP >= 100
-                                            ? 'The forge is full and breaches. Resolve the blast, then the forge resets to 0.'
-                                            : `Held energy burns you: ${Math.floor(localAEP / 10)} blight damage and ${Math.floor(localAEP / 10)} less max HP until you purge it.`}
-                                    </p>
+
+                            {isHidden ? (
+                                <div className="crm-status-banner is-warn" role="status">
+                                    Token is hidden from players — AEP is withheld.
                                 </div>
+                            ) : (
+                                <>
+                                    <div className="cm-meter" aria-hidden="true"><span style={{ width: `${maxAEP ? Math.min(100, (displayAEP / maxAEP) * 100) : 0}%` }}></span></div>
+                                    {displayAEP > 0 && (
+                                        <div className={`cm-burden ${displayAEP >= 75 ? 'is-severe' : ''}`}>
+                                            <span className="cm-burden-label">{displayAEP >= 100 ? 'Containment breach' : 'Arcane radiation'}</span>
+                                            <p className="cm-burden-text">
+                                                {displayAEP >= 100
+                                                    ? 'The forge is full and breaches. Resolve the blast, then the forge resets to 0.'
+                                                    : `Held energy burns you: ${Math.floor(displayAEP / 10)} blight damage and ${Math.floor(displayAEP / 10)} less max HP until you purge it.`}
+                                            </p>
+                                        </div>
+                                    )}
+
+                                    <div className="cm-section">
+                                        Admitted Spellguard Wards &amp; Spells
+                                        <span className="cm-section-aside">AP/Mana · Room Admitted</span>
+                                    </div>
+                                    <div className="crm-action-row" data-spellguard-admitted-spells="true">
+                                        {spells.length > 0 ? (
+                                            spells.map((spell) => {
+                                                const drAmount = spell.effectTerms?.condition?.kind === 'damageReduction'
+                                                    ? spell.effectTerms.condition.amount
+                                                    : null;
+                                                return (
+                                                    <div key={spell.id} className="crm-action-row" data-spellguard-admitted-spell={spell.id}>
+                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                                            <strong>{spell.name}</strong>
+                                                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                                                                {drAmount != null && (
+                                                                    <span className="crm-status-pill is-good" data-spellguard-flat-dr-badge="true">
+                                                                        Flat DR +{drAmount}
+                                                                    </span>
+                                                                )}
+                                                                <span className="crm-status-pill is-muted">
+                                                                    {spell.price?.ap ?? 0} AP · {spell.price?.mana ?? 0} Mana
+                                                                </span>
+                                                            </div>
+                                                        </div>
+                                                        {spell.summary && <p className="cm-line is-quiet">{spell.summary}</p>}
+                                                        <button
+                                                            type="button"
+                                                            className={`crm-action-btn ${spell.eligible ? 'is-ready' : ''}`}
+                                                            disabled={!spell.eligible}
+                                                            onClick={() => {
+                                                                if (!spell.eligible) return;
+                                                                const routed = routeSpellCast({ id: spell.id }, { producer: 'spellguard-hud' });
+                                                                if (routed !== false) setShowControls(false);
+                                                            }}
+                                                        >
+                                                            Cast {spell.name}
+                                                        </button>
+                                                        {!spell.eligible && spell.blocker && (
+                                                            <span className="crm-action-reason" role="status">{spell.blocker}</span>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })
+                                        ) : (
+                                            <p className="cm-line is-quiet">
+                                                {!inMultiplayerRoom
+                                                    ? 'Join a shared multiplayer room to cast GM-admitted Spellguard wards & spells.'
+                                                    : isOwner && !ownerActorCheck.hasBoundSource
+                                                        ? 'Bind token in room to cast admitted Spellguard wards & spells.'
+                                                        : 'No Spellguard wards or spells admitted in this room yet — author an AP/Mana spell in the Spellcrafting Wizard and ask the GM to admit it.'}
+                                            </p>
+                                        )}
+                                    </div>
+
+                                    {(() => {
+                                        const incoming = Math.max(0, Math.trunc(Number(incomingEnergy) || 0));
+                                        const sent = Math.max(0, Math.trunc(Number(redirectedEnergy) || 0));
+                                        const faded = Math.max(0, Math.trunc(Number(dissipatedEnergy) || 0));
+                                        const kept = incoming - sent - faded;
+                                        const roomCap = maxAEP - displayAEP;
+                                        const modeLabels = { containment: 'Contained', annulment: 'Annulled', defusal: 'Defused', deflection: 'Deflected', siphon: 'Siphoned' };
+                                        const caught = normalizedResource.spellguardIntake.receipts.length;
+                                        return (
+                                            <>
+                                                <div className="cm-section">
+                                                    Absorb magic
+                                                    <span className="cm-section-aside">{caught ? `${caught} caught this session` : '1 AEP per point absorbed'}</span>
+                                                </div>
+                                                <div className="cm-absorb-row">
+                                                    <label className="cm-field">
+                                                        <span className="cm-field-label">Damage absorbed</span>
+                                                        <input type="number" min="1" step="1" aria-label="Incoming energy" value={incomingEnergy} disabled={!canEditOffline} onChange={event => setIncomingEnergy(event.target.value)} />
+                                                    </label>
+                                                    <button type="button" className="cm-btn cm-btn-primary" onClick={handleIntake} disabled={!canEditOffline || kept < 1}>
+                                                        {kept < 1 ? 'Keep at least 1 to bank' : `Bank +${Math.min(kept, roomCap)} AEP`}
+                                                    </button>
+                                                </div>
+                                                {inMultiplayerRoom ? (
+                                                    <p className="crm-action-reason" data-spellguard-offline-gate="true">
+                                                        Offline tracker only — awaiting SPELLGUARD-Q1..SPELLGUARD-Q4
+                                                    </p>
+                                                ) : !isOwner && (
+                                                    <p className="crm-action-reason">
+                                                        Owner only — calibration requires character ownership.
+                                                    </p>
+                                                )}
+                                                {kept > roomCap && kept >= 1 && <p className="cm-line is-warn">{kept - roomCap} won't fit; it is logged as overflow.</p>}
+                                                {intakeMessage && <p role="status" className="cm-line">{intakeMessage}</p>}
+                                                <details className="cm-notes cm-fold">
+                                                    <summary>Interception details{sent + faded > 0 ? ` (${sent + faded} not kept)` : intakeMode !== 'containment' ? ` (${modeLabels[intakeMode] || intakeMode})` : ''}</summary>
+                                                    <div className="cm-split">
+                                                        <label className="cm-field">
+                                                            <span className="cm-field-label">How you caught it</span>
+                                                            <select aria-label="Intake interface" value={intakeMode} disabled={!canEditOffline} onChange={event => setIntakeMode(event.target.value)}>
+                                                                {SPELLGUARD_INTAKE_MODES.map(mode => <option key={mode} value={mode}>{modeLabels[mode] || mode}</option>)}
+                                                            </select>
+                                                        </label>
+                                                        <label className="cm-field">
+                                                            <span className="cm-field-label">Sent away</span>
+                                                            <input type="number" min="0" step="1" aria-label="Redirected energy" value={redirectedEnergy} disabled={!canEditOffline} onChange={event => setRedirectedEnergy(event.target.value)} />
+                                                        </label>
+                                                        <label className="cm-field">
+                                                            <span className="cm-field-label">Let fade</span>
+                                                            <input type="number" min="0" step="1" aria-label="Dissipated energy" value={dissipatedEnergy} disabled={!canEditOffline} onChange={event => setDissipatedEnergy(event.target.value)} />
+                                                        </label>
+                                                        <label className="cm-field">
+                                                            <span className="cm-field-label">Note</span>
+                                                            <input aria-label="Catch note" value={receiptId} disabled={!canEditOffline} onChange={event => setReceiptId(event.target.value)} placeholder="Fireball, round 3" />
+                                                        </label>
+                                                    </div>
+                                                    <p>Only what you kept becomes AEP. Annulling or deflecting a spell usually keeps less.</p>
+                                                </details>
+                                            </>
+                                        );
+                                    })()}
+
+                                    <ClassMenuSpells className="Spellguard" resourceTypes={['arcane_energy_points']} resourceLabel="AEP" />
+
+                                    <details className="cm-notes">
+                                        <summary>Correct AEP by hand</summary>
+                                        <div className="cm-row" style={{ '--cm-cols': 4, marginTop: '6px' }}>
+                                            <button type="button" className="context-menu-button spend" onClick={() => handleAEPChange(-10)} disabled={!canEditOffline || displayAEP === 0}>-10</button>
+                                            <button type="button" className="context-menu-button gain" onClick={() => handleAEPChange(10)} disabled={!canEditOffline || displayAEP >= maxAEP}>+10</button>
+                                            <button type="button" className="context-menu-button quiet" onClick={() => handleAEPSet(0)} disabled={!canEditOffline || displayAEP === 0} title="Vent the forge to 0">Vent to 0</button>
+                                            <button type="button" className="context-menu-button" onClick={() => handleAEPSet(75)} disabled={!canEditOffline}>Overcharge (75)</button>
+                                        </div>
+                                        <p>For rulings and mistakes. In play, AEP moves when you absorb magic and when you cast your spells.</p>
+                                    </details>
+                                    <details className="cm-notes">
+                                        <summary>How the forge works</summary>
+                                        <p>Absorbing magic banks 1 AEP per point you keep. Your Spellguard spells spend it, or build more.</p>
+                                        <p>Every 10 AEP you hold costs 1 blight damage and 1 max HP each round. At 100 the forge breaches: a 10d6 storm blast around you, then it resets to 0.</p>
+                                    </details>
+                                </>
                             )}
-
-                            {(() => {
-                                const incoming = Math.max(0, Math.trunc(Number(incomingEnergy) || 0));
-                                const sent = Math.max(0, Math.trunc(Number(redirectedEnergy) || 0));
-                                const faded = Math.max(0, Math.trunc(Number(dissipatedEnergy) || 0));
-                                const kept = incoming - sent - faded;
-                                const room = maxAEP - localAEP;
-                                const modeLabels = { containment: 'Contained', annulment: 'Annulled', defusal: 'Defused', deflection: 'Deflected', siphon: 'Siphoned' };
-                                const caught = normalizedResource.spellguardIntake.receipts.length;
-                                return (
-                                    <>
-                                        <div className="cm-section">
-                                            Absorb magic
-                                            <span className="cm-section-aside">{caught ? `${caught} caught this session` : '1 AEP per point absorbed'}</span>
-                                        </div>
-                                        <div className="cm-absorb-row">
-                                            <label className="cm-field">
-                                                <span className="cm-field-label">Damage absorbed</span>
-                                                <input type="number" min="1" step="1" aria-label="Incoming energy" value={incomingEnergy} onChange={event => setIncomingEnergy(event.target.value)} />
-                                            </label>
-                                            <button type="button" className="cm-btn cm-btn-primary" onClick={handleIntake} disabled={kept < 1}>
-                                                {kept < 1 ? 'Keep at least 1 to bank' : `Bank +${Math.min(kept, room)} AEP`}
-                                            </button>
-                                        </div>
-                                        {kept > room && kept >= 1 && <p className="cm-line is-warn">{kept - room} won't fit; it is logged as overflow.</p>}
-                                        {intakeMessage && <p role="status" className="cm-line">{intakeMessage}</p>}
-                                        <details className="cm-notes cm-fold">
-                                            <summary>Interception details{sent + faded > 0 ? ` (${sent + faded} not kept)` : intakeMode !== 'containment' ? ` (${modeLabels[intakeMode] || intakeMode})` : ''}</summary>
-                                            <div className="cm-split">
-                                                <label className="cm-field">
-                                                    <span className="cm-field-label">How you caught it</span>
-                                                    <select aria-label="Intake interface" value={intakeMode} onChange={event => setIntakeMode(event.target.value)}>
-                                                        {SPELLGUARD_INTAKE_MODES.map(mode => <option key={mode} value={mode}>{modeLabels[mode] || mode}</option>)}
-                                                    </select>
-                                                </label>
-                                                <label className="cm-field">
-                                                    <span className="cm-field-label">Sent away</span>
-                                                    <input type="number" min="0" step="1" aria-label="Redirected energy" value={redirectedEnergy} onChange={event => setRedirectedEnergy(event.target.value)} />
-                                                </label>
-                                                <label className="cm-field">
-                                                    <span className="cm-field-label">Let fade</span>
-                                                    <input type="number" min="0" step="1" aria-label="Dissipated energy" value={dissipatedEnergy} onChange={event => setDissipatedEnergy(event.target.value)} />
-                                                </label>
-                                                <label className="cm-field">
-                                                    <span className="cm-field-label">Note</span>
-                                                    <input aria-label="Catch note" value={receiptId} onChange={event => setReceiptId(event.target.value)} placeholder="Fireball, round 3" />
-                                                </label>
-                                            </div>
-                                            <p>Only what you kept becomes AEP. Annulling or deflecting a spell usually keeps less.</p>
-                                        </details>
-                                    </>
-                                );
-                            })()}
-
-                            <ClassMenuSpells className="Spellguard" resourceTypes={['arcane_energy_points']} resourceLabel="AEP" />
-
-                            <details className="cm-notes">
-                                <summary>Correct AEP by hand</summary>
-                                <div className="cm-row" style={{ '--cm-cols': 4, marginTop: '6px' }}>
-                                    <button type="button" className="context-menu-button spend" onClick={() => handleAEPChange(-10)} disabled={localAEP === 0}>-10</button>
-                                    <button type="button" className="context-menu-button gain" onClick={() => handleAEPChange(10)} disabled={localAEP >= maxAEP}>+10</button>
-                                    <button type="button" className="context-menu-button quiet" onClick={() => handleAEPSet(0)} disabled={localAEP === 0} title="Vent the forge to 0">Vent to 0</button>
-                                    <button type="button" className="context-menu-button" onClick={() => handleAEPSet(75)}>Overcharge (75)</button>
-                                </div>
-                                <p>For rulings and mistakes. In play, AEP moves when you absorb magic and when you cast your spells.</p>
-                            </details>
-                            <details className="cm-notes">
-                                <summary>How the forge works</summary>
-                                <p>Absorbing magic banks 1 AEP per point you keep. Your Spellguard spells spend it, or build more.</p>
-                                <p>Every 10 AEP you hold costs 1 blight damage and 1 max HP each round. At 100 the forge breaches: a 10d6 storm blast around you, then it resets to 0.</p>
-                            </details>
                         </div>
                     </div>,
                     document.body
@@ -741,33 +881,50 @@ const SpellguardResourceBar = ({
             {showTooltip && !showControls && ReactDOM.createPortal(
                 <div
                     ref={tooltipRef}
+                    role="tooltip"
                     className="unified-resourcebar-tooltip pathfinder-tooltip spellguard-tooltip"
                     style={{ position: 'fixed', left: 0, top: 0, opacity: 0, pointerEvents: 'none' }}
                 >
-                    <ClassTip
-                        icon="fas fa-shield-halved"
-                        tint={currentTier.color}
-                        title="Arcane Energy Points"
-                        subtitle="Spellguard Silence-Scarred Aegis (AEP)"
-                        state={`${localAEP}/100 • ${currentTier.name}`}
-                        stateTone={isMeltdown ? 'bad' : isCritical ? 'warn' : 'good'}
-                        mechanic="Absorbed magic banks 1 AEP per point (0–100); your Spellguard spells spend or build it. Held AEP irradiates you; at 100 the forge breaches."
-                        status={[
-                            `${currentTier.name}: ${currentTier.desc}`,
-                            localAEP >= 100
-                                ? { text: 'Containment breach due at 100. Resolve nova/radiation consequences separately; the tracker does not apply damage or reset automatically.', tone: 'critical' }
-                                : localAEP >= 91
-                                    ? { text: 'Meltdown imminent — below 100, the breach threshold has not yet been reached.', tone: 'bad' }
-                                : localAEP >= 76
-                                    ? { text: 'Critical Resonance — unspent AEP erodes max HP until a long rest.', tone: 'bad' }
-                                    : localAEP >= 51
-                                        ? { text: 'Overcharged — pressure is building. Spend before it turns on you.', tone: 'warn' }
-                                        : 'Conduits grounded and cool.',
-                            'Radiation/max-HP loss, decay and specialization multipliers are authored rules awaiting their effect/lifecycle integration.'
-                        ]}
-                        usage="Click chambers to set AEP · Left valve +10 · Right valve −10 · Keystone opens the Tender."
-                        hint="Arrow keys step AEP (Shift for ±25). Press 'V' to vent, 'S' to siphon, Enter for Tender menu."
-                    />
+                    {isHidden ? (
+                        <ClassTip
+                            icon="fas fa-eye-slash"
+                            tint={RULE}
+                            title="Arcane Energy Points"
+                            subtitle="Spellguard · Concealed"
+                            state="Concealed"
+                            stateTone="neutral"
+                            mechanic="Arcane Energy Points and containment state are hidden for concealed actors."
+                            status={[
+                                'Hidden actor — AEP is concealed.',
+                                'Visible only to the owner and GM.'
+                            ]}
+                        />
+                    ) : (
+                        <ClassTip
+                            icon="fas fa-shield-halved"
+                            tint={currentTier.color}
+                            title="Arcane Energy Points"
+                            subtitle="Spellguard Silence-Scarred Aegis (AEP)"
+                            state={`${displayAEP}/100 • ${currentTier.name}`}
+                            stateTone={isMeltdown ? 'bad' : isCritical ? 'warn' : 'good'}
+                            mechanic="Absorbed magic banks 1 AEP per point (0–100); your Spellguard spells spend or build it. Held AEP irradiates you; at 100 the forge breaches."
+                            status={[
+                                `${currentTier.name}: ${currentTier.desc}`,
+                                displayAEP >= 100
+                                    ? { text: 'Containment breach due at 100. Resolve nova/radiation consequences separately; the tracker does not apply damage or reset automatically.', tone: 'critical' }
+                                    : displayAEP >= 91
+                                        ? { text: 'Meltdown imminent — below 100, the breach threshold has not yet been reached.', tone: 'bad' }
+                                    : displayAEP >= 76
+                                        ? { text: 'Critical Resonance — unspent AEP erodes max HP until a long rest.', tone: 'bad' }
+                                        : displayAEP >= 51
+                                            ? { text: 'Overcharged — pressure is building. Spend before it turns on you.', tone: 'warn' }
+                                            : 'Conduits grounded and cool.',
+                                'Radiation/max-HP loss, decay and specialization multipliers are authored rules awaiting their effect/lifecycle integration.'
+                            ]}
+                            usage="Click chambers to set AEP · Left valve +10 · Right valve −10 · Keystone opens the Tender."
+                            hint="Arrow keys step AEP (Shift for ±25). Press 'V' to vent, 'S' to siphon, Enter for Tender menu."
+                        />
+                    )}
                 </div>,
                 document.body
             )}

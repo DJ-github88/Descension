@@ -8,6 +8,7 @@ import useGameStore from '../../store/gameStore';
 import { applyItemConditions, postInventoryNotice, consumableNotUsedText, consumeKey, withConsumeLock, settleEarlierUse, sendRemainingRecords, markUseCompleted, isHeld, releaseHeld, findActor, preserveAcceptedForReconciliation, planConsumableResources } from '../../services/consumableCondition';
 import { getCustomIconUrl, getIconUrl, getAbilityIconUrl } from '../../utils/assetManager';
 import UnifiedSpellCard from '../spellcrafting-wizard/components/common/UnifiedSpellCard';
+import { missingHealthFormula } from '../spellcrafting-wizard/components/common/healthFormulaDisclosure';
 import ItemTooltip from '../item-generation/ItemTooltip';
 import { ALL_CLASS_SPELLS } from '../../data/classSpellGenerator';
 import { resolveClassResourceEngineId } from '../../data/classResourceAliases';
@@ -20,12 +21,16 @@ import { flipMultipleCoins } from '../spellcrafting-wizard/core/mechanics/coinSy
 import { useCharacterSpells } from '../../hooks/useCharacterSpells';
 import { routeSpellCast, isP9Routed, spellDiagnostic } from '../../services/spellConsequenceService';
 import { routeWeaponStrike, strikeDiagnostic } from '../../services/weaponStrikeService';
-import { postManualNotice, MANUAL_NOTE } from '../../services/manualActionGate';
+import { postManualNotice, MANUAL_NOTE, extractManualSpellDraft } from '../../services/manualActionGate';
+import { isSignedGrantId } from '../../services/grantAbilityRuntime';
 import { createScopedNativeFamily } from '../../persistence/scopedNativeFamily';
 import EquipmentActionSlot from '../ui/EquipmentActionSlot';
 import WeaponSkillTable from './WeaponSkillTable';
 import { getActionsForSlot } from '../../data/weaponActionSpells';
 import { normalizeEquipment, isOffHandDisabled as checkOffHandDisabled } from '../../utils/equipmentUtils';
+import { getSpellDisplayName } from '../../utils/spellDisplayNames';
+import { evaluateEquippedItemEligibility } from '../../services/itemAbilityEligibility';
+import useNotificationStore from '../../store/notificationStore';
 import useTooltipPosition from '../common/useTooltipPosition';
 import TooltipPortal from '../tooltips/TooltipPortal';
 import './SpellActionBar.css';
@@ -64,12 +69,15 @@ export const getSpellTooltipCostSummary = (spellData) => {
     parts.push(`+${count} ${name}`);
   });
 
+  const missingHealth = missingHealthFormula(spellData);
   const mana = Number(spellData.manaCost || spellData.resourceCost?.mana || spellData.resourceCost?.resourceValues?.mana || 0);
   if (mana > 0) parts.push(`${mana} MP`);
+  else if (missingHealth) parts.push('0 Mana');
 
   const ap = Number(spellData.apCost || spellData.resourceCost?.actionPoints || spellData.resourceCost?.resourceValues?.actionPoints || (spellData.spellType === 'PASSIVE' ? 0 : (spellData.spellType === 'FREE_ACTION' ? 0 : 1)));
   if (ap > 0) parts.push(`${ap} AP`);
 
+  if (missingHealth) parts.push(missingHealth);
   if (spellData.damageFormula) parts.push(spellData.damageFormula);
   if (spellData.healingFormula) parts.push(`Heal: ${spellData.healingFormula}`);
 
@@ -285,9 +293,9 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
   const rawEquipment = useCharacterStore(state => state.equipment) || {};
   const equipment = React.useMemo(() => normalizeEquipment(rawEquipment), [rawEquipment]);
   const isOffHandDisabled = React.useMemo(() => checkOffHandDisabled(equipment), [equipment]);
-  const mhActions = React.useMemo(() => getActionsForSlot('mainHand', equipment?.mainHand), [equipment?.mainHand]);
-  const ohActions = React.useMemo(() => getActionsForSlot('offHand', equipment?.offHand), [equipment?.offHand]);
-  const rangedActions = React.useMemo(() => getActionsForSlot('ranged', equipment?.ranged), [equipment?.ranged]);
+  const mhActions = React.useMemo(() => getActionsForSlot('mainHand', equipment), [equipment]);
+  const ohActions = React.useMemo(() => getActionsForSlot('offHand', equipment), [equipment]);
+  const rangedActions = React.useMemo(() => getActionsForSlot('ranged', equipment), [equipment]);
   const [openEquipmentSlot, setOpenEquipmentSlot] = useState(null);
   const [equipmentTooltipItem, setEquipmentTooltipItem] = useState(null);
   const [equipmentMousePos, setEquipmentMousePos] = useState({ x: 0, y: 0 });
@@ -401,6 +409,22 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
   const handleEquipmentActionClick = (action) => {
     setFanCompanion(null);
     setOpenEquipmentSlot(null);
+    if (action?.itemGrant) {
+      const itemCheck = evaluateEquippedItemEligibility({
+        equipment: useCharacterStore.getState().equipment || rawEquipment,
+        grant: action.itemGrant
+      });
+      if (!itemCheck.eligible) {
+        useNotificationStore.getState().showWarning?.(itemCheck.reason, { title: 'Item Ability Unavailable', duration: 4000 });
+        return;
+      }
+      routeSpellCast(action, {
+        producer: 'sheet-equipment',
+        itemId: action.itemId || action.itemGrant.itemId,
+        itemGrant: action.itemGrant
+      });
+      return;
+    }
     // P9: weapon actions resolve no original class definition and stay manual,
     // but every sheet producer routes through the same supported-spell gate.
     if (routeWeaponStrike(action, { producer: 'sheet-equipment' })) return;
@@ -776,6 +800,10 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
   // Helper to retrieve full spell data for unified card inspection
   const getFullSpellData = (slotSpell) => {
     if (!slotSpell) return null;
+    if (isSignedGrantId(slotSpell.id)) {
+      const liveGrant = availableSpells.find(s => s.id === slotSpell.id);
+      if (liveGrant) return { ...slotSpell, ...liveGrant };
+    }
     if (slotSpell.effects || slotSpell.damageConfig || slotSpell.healingConfig || slotSpell.typeConfig) {
       return slotSpell;
     }
@@ -785,7 +813,7 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
     if (ALL_CLASS_SPELLS && typeof ALL_CLASS_SPELLS === 'object') {
       for (const classSpellsList of Object.values(ALL_CLASS_SPELLS)) {
         if (Array.isArray(classSpellsList)) {
-          const match = classSpellsList.find(s => s && (s.id === slotSpell.id || s.name === slotSpell.name));
+          const match = classSpellsList.find(s => s && (s.id === slotSpell.id || s.name === slotSpell.name || getSpellDisplayName(s) === slotSpell.name));
           if (match) return { ...match, ...slotSpell };
         }
       }
@@ -1168,6 +1196,26 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
   const handleCastSpell = (slotSpell) => {
     if (!slotSpell) return;
     const spellData = getFullSpellData(slotSpell);
+    const itemGrant = slotSpell.itemGrant || spellData?.itemGrant || null;
+    if (itemGrant) {
+      const charEq = useCharacterStore.getState().equipment || rawEquipment;
+      const itemCheck = evaluateEquippedItemEligibility({ equipment: charEq, grant: itemGrant });
+      if (!itemCheck.eligible) {
+        useNotificationStore.getState().showWarning?.(itemCheck.reason, { title: 'Item Ability Unavailable', duration: 4000 });
+        useChatStore.getState().addCombatNotification?.({
+          type: 'system',
+          sender: 'Equipment',
+          content: `⚠️ ${itemCheck.reason}`,
+          timestamp: new Date().toISOString()
+        });
+        return false;
+      }
+      if (routeSpellCast(spellData || slotSpell, {
+        producer: 'sheet',
+        itemId: slotSpell.itemId || itemGrant.itemId,
+        itemGrant
+      })) return true;
+    }
     if (routeWeaponStrike(spellData, { producer: 'sheet' })) return true;
     // P9: supported spells in a shared room are never spent locally.
     if (isP9Routed(spellData)) {
@@ -1592,6 +1640,7 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
             const quantity = isConsumable ? getItemQuantity(spell.originalItemId) : 0;
             const fullSpell = spell && !isConsumable ? getFullSpellData(spell) : null;
             const tooltipSummary = fullSpell ? getSpellTooltipCostSummary(fullSpell) : '';
+            const displaySlotName = spell ? (isConsumable ? spell.name : getSpellDisplayName(fullSpell || spell)) : '';
 
             return (
               <div
@@ -1609,12 +1658,13 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
                   setHoveredSlot(index);
                   if (spell && !isConsumable) {
                     const rect = e.currentTarget.getBoundingClientRect();
+                    const casterHealth = useCharacterStore.getState().health;
                     setHoverCardPos({ x: rect.left + rect.width / 2, y: rect.top });
-                    setHoverCardSpell(fullSpell || spell);
+                    setHoverCardSpell(casterHealth ? { ...(fullSpell || spell), casterHealth: { current: casterHealth.current, max: casterHealth.max } } : (fullSpell || spell));
                   }
                 }}
                 onMouseLeave={() => { setHoveredSlot(null); setHoverCardSpell(null); }}
-                title={spell ? (isConsumable ? `${spell.name} (Consumable • Click to Inspect / Hover to Use)` : `${spell.name} (Click to Inspect / Hover to Cast)`) : `Slot ${hotkey} (Empty)`}
+                title={spell ? (isConsumable ? `${displaySlotName} (Consumable • Click to Inspect / Hover to Use)` : `${displaySlotName} (Click to Inspect / Hover to Cast)`) : `Slot ${hotkey} (Empty)`}
               >
                 <span className="slot-number spell-slot-key">{hotkey}</span>
 
@@ -1622,7 +1672,7 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
                   <>
                     <img
                       src={getSlotItemIconUrl(spell)}
-                      alt={spell.name}
+                      alt={displaySlotName}
                       className="spell-slot-icon-img"
                       onError={(e) => {
                         e.target.onerror = null;
@@ -1643,7 +1693,7 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
                       type="button"
                       className="spell-slot-clear-btn"
                       onClick={(e) => handleClearSlot(e, index)}
-                      title={`Remove ${spell.name} from action bar`}
+                      title={`Remove ${displaySlotName} from action bar`}
                     >
                       <i className="fas fa-times"></i>
                     </button>
@@ -1655,7 +1705,7 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
                 {/* Hover Tooltip (consumables only; spells show the full card via portal) */}
                 {isHovered && spell && isConsumable && (
                   <div className="spell-slot-tooltip">
-                    <span className="spell-slot-tooltip-name">{spell.name}</span>
+                    <span className="spell-slot-tooltip-name">{displaySlotName}</span>
                     <span className="spell-slot-tooltip-type">
                       {isConsumable
                         ? `Consumable • ${quantity} in bag • Click USE to consume`
@@ -2009,7 +2059,7 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
                     <div className="spell-quick-assign-icon-box">
                       <img
                         src={getSpellSlotIconUrl(spell)}
-                        alt={spell.name}
+                        alt={getSpellDisplayName(spell)}
                         className="spell-quick-assign-icon"
                         onError={(e) => {
                           e.target.onerror = null;
@@ -2019,7 +2069,7 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
                     </div>
                     <div className="spell-quick-assign-info">
                       <div className="spell-quick-assign-row">
-                        <span className="spell-quick-assign-name">{spell.name}</span>
+                        <span className="spell-quick-assign-name">{getSpellDisplayName(spell)}</span>
                         <div className="spell-quick-assign-tags">
                           {isSlotted && (
                             <span className="spell-quick-assign-tag slotted">
@@ -2217,10 +2267,28 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
                   type="button"
                   className="spell-inspect-btn cast"
                   onClick={() => {
-                    const fullSpell = getFullSpellData(inspectingSpell);
+                    const inspected = inspectingSpell;
+                    const fullSpell = getFullSpellData(inspected);
+                    const itemGrant = inspected?.itemGrant || fullSpell?.itemGrant || null;
                     setInspectingSpell(null);
+                    if (itemGrant) {
+                      const itemCheck = evaluateEquippedItemEligibility({
+                        equipment: useCharacterStore.getState().equipment || rawEquipment,
+                        grant: itemGrant
+                      });
+                      if (!itemCheck.eligible) {
+                        useNotificationStore.getState().showWarning?.(itemCheck.reason, { title: 'Item Ability Unavailable', duration: 4000 });
+                        return;
+                      }
+                      if (routeSpellCast(fullSpell || inspected, {
+                        producer: 'sheet',
+                        itemId: inspected?.itemId || itemGrant.itemId,
+                        itemGrant
+                      })) return;
+                    }
                     if (routeWeaponStrike(fullSpell, { producer: 'sheet' })) return;
                     if (routeSpellCast(fullSpell, { producer: 'sheet' })) return;
+                    if (isSignedGrantId(fullSpell?.id) && postManualNotice(fullSpell, useCharacterStore.getState().name || 'Player')) return;
                     setPendingSpellCast({ spell: fullSpell });
                   }}
                 >
@@ -2468,7 +2536,7 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
             <div className="spell-consume-confirm-header">
               <img
                 src={getSlotItemIconUrl(pendingSpellCast.spell)}
-                alt={pendingSpellCast.spell.name}
+                alt={getSpellDisplayName(pendingSpellCast.spell)}
                 className="spell-consume-confirm-icon"
                 onError={(e) => {
                   e.target.onerror = null;
@@ -2476,7 +2544,7 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
                 }}
               />
               <div className="spell-consume-confirm-title-block">
-                <h3 className="spell-consume-confirm-name">{pendingSpellCast.spell.name}</h3>
+                <h3 className="spell-consume-confirm-name">{getSpellDisplayName(pendingSpellCast.spell)}</h3>
                 <span className="spell-consume-confirm-rarity" style={{ color: '#d97706' }}>
                   {(pendingSpellCast.spell.spellType || 'ACTION').toUpperCase()} • {pendingSpellCast.spell.school || pendingSpellCast.spell.element || 'PREPARED SPELL'}
                 </span>
@@ -2491,9 +2559,28 @@ export default function SpellActionBar({ characterId, allSpells = [] }) {
             </div>
 
             <div className="spell-consume-confirm-body">
-              {(strikeDiagnostic(pendingSpellCast.spell) || spellDiagnostic(pendingSpellCast.spell)) && (
-                <p className="spell-consume-confirm-desc spell-p9-manual" role="note">{MANUAL_NOTE} Reason: {strikeDiagnostic(pendingSpellCast.spell) || spellDiagnostic(pendingSpellCast.spell)}</p>
-              )}
+              {(() => {
+                const manualDiag = strikeDiagnostic(pendingSpellCast.spell) || spellDiagnostic(pendingSpellCast.spell);
+                if (!manualDiag) return null;
+                const manualDraft = extractManualSpellDraft(pendingSpellCast.spell);
+                return (
+                  <>
+                    <p className="spell-consume-confirm-desc spell-p9-manual" role="note">{MANUAL_NOTE} Reason: {manualDiag}</p>
+                    {manualDraft && (
+                      <div className="p9-manual-draft-summary" data-testid="manual-spell-draft-summary">
+                        <div className="p9-manual-draft-title">GM-Managed Draft Sent With Notice (Unchanged)</div>
+                        <dl className="p9-manual-draft-grid">
+                          {manualDraft.rangeText && (<><dt>Range</dt><dd>{manualDraft.rangeText}</dd></>)}
+                          {manualDraft.jumpsText && (<><dt>Jumps</dt><dd>{manualDraft.jumpsText}</dd></>)}
+                          {manualDraft.decayText && (<><dt>Decay</dt><dd>{manualDraft.decayText}</dd></>)}
+                          {manualDraft.diceText && (<><dt>Dice</dt><dd>{manualDraft.diceText}</dd></>)}
+                          {manualDraft.costsText && (<><dt>Listed costs</dt><dd>{manualDraft.costsText}</dd></>)}
+                        </dl>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {pendingSpellCast.spell.description && (
                 <p className="spell-consume-confirm-desc">{pendingSpellCast.spell.description}</p>
               )}

@@ -48,7 +48,11 @@ const CharacterManagement = ({ user }) => {
  // and the store's derived-resource math instead of placeholder display fields.
  const getCharacterDisplayResources = (character) => {
   const snapshot = buildCharacterResourceSnapshot(character);
-  return { health: snapshot.health, mana: snapshot.mana };
+  return {
+   health: snapshot.health,
+   mana: snapshot.mana,
+   movementSpeed: Math.round(snapshot.derivedStats?.moveSpeed ?? character.movementSpeed ?? character.speed ?? 30)
+  };
  };
 
  // Helper functions for icons
@@ -443,7 +447,7 @@ const CharacterManagement = ({ user }) => {
 
       {filteredAndSortedCharacters.map((character) => {
 
-       const { health, mana } = getCharacterDisplayResources(character);
+       const { health, mana, movementSpeed } = getCharacterDisplayResources(character);
 
        const knownSpells = (character.spells && character.spells.length > 0)
         ? character.spells
@@ -785,7 +789,7 @@ const CharacterManagement = ({ user }) => {
 
             <span className="stat-label">Speed</span>
 
-            <span className="stat-value">{character.movementSpeed || character.speed || 30}ft</span>
+            <span className="stat-value">{movementSpeed}ft</span>
 
            </div>
 

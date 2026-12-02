@@ -97,20 +97,25 @@ export const getTempFieldName = (resourceType) => {
  */
 export const normalizeTokenData = (token, targetType) => {
   if (targetType === 'creature') {
-    // Ensure creature token has state object
+    // Ensure creature token has state object while preserving explicit 0 values
+    const existingState = token.state && typeof token.state === 'object' ? token.state : {};
+    const maxHp = existingState.maxHp ?? token.stats?.maxHp ?? 35;
+    const maxMana = existingState.maxMana ?? token.stats?.maxMana ?? 0;
+    const maxActionPoints = existingState.maxActionPoints ?? token.stats?.maxActionPoints ?? 2;
     return {
       ...token,
-      state: token.state || {
-        currentHp: token.stats?.currentHp || token.stats?.maxHp || 35,
-        currentMana: token.stats?.currentMana || token.stats?.maxMana || 0,
-        currentActionPoints: token.stats?.currentActionPoints || token.stats?.maxActionPoints || 2,
+      state: {
         tempHealth: 0,
         tempMana: 0,
         tempActionPoints: 0,
-        conditions: [],
         customIcon: null,
         iconScale: 100,
-        iconPosition: { x: 50, y: 50 }
+        iconPosition: { x: 50, y: 50 },
+        ...existingState,
+        conditions: Array.isArray(existingState.conditions) ? [...existingState.conditions] : [],
+        currentHp: existingState.currentHp ?? token.stats?.currentHp ?? maxHp,
+        currentMana: existingState.currentMana ?? token.stats?.currentMana ?? maxMana,
+        currentActionPoints: existingState.currentActionPoints ?? token.stats?.currentActionPoints ?? maxActionPoints
       }
     };
   } else if (targetType === 'party_member' || targetType === 'player') {

@@ -1,8 +1,15 @@
 
 import { getRacialBaseStats } from '../data/raceData';
 import { PC_BASE_ACTION_POINTS } from '../data/firstTableRules';
-import { getRacialStatModifiers } from './raceDisciplineSpellUtils';
+import { resolveAmbientTraitContext, resolveRacialPassiveEffects } from './racialDerivedStats';
 import { getClassHeritageAccess } from '../data/classHeritageRegistry';
+import {
+  evaluateEquippedItemEligibility,
+  extractItemMovementEffect,
+  extractItemAttributeModifiers,
+  PRIMARY_ATTRIBUTE_KEYS
+} from '../services/equipmentEffectAdapter';
+import { isItemBroken } from './equipmentUtils';
 
 /**
  * Flatten buff/debuff effects from array format to simple numeric values
@@ -78,11 +85,21 @@ export function calculateEquipmentBonuses(equipment = {}) {
     skills: {}
   };
 
-  // Process each equipped item using functional approach
-  Object.values(equipment).filter(item => item && typeof item === 'object' && !Array.isArray(item)).forEach(item => {
+  // Process each eligible equipped item through the shared Prism equipment adapter
+  Object.entries(equipment || {}).forEach(([slot, item]) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    if (isItemBroken(item)) return;
+    if (!evaluateEquippedItemEligibility(item, slot, equipment, { allowMinimalMock: true }).eligible) return;
+
+    const movementEffect = extractItemMovementEffect(item);
+    if (movementEffect.supported && movementEffect.feet !== 0) {
+      bonuses.moveSpeed = (bonuses.moveSpeed || 0) + movementEffect.feet;
+    }
+
     // Handle legacy effects structure
     if (item.effects) {
       Object.entries(item.effects).forEach(([key, val]) => {
+        if (key === 'movementSpeed' || key === 'moveSpeed') return;
         if (processSimpleValue(bonuses, key, val)) return;
 
         switch (key) {
@@ -101,9 +118,17 @@ export function calculateEquipmentBonuses(equipment = {}) {
       });
     }
 
-    // Handle new item structure with baseStats, combatStats, utilityStats
+    // Route primary attributes through the shared equipmentEffectAdapter contract (flat only, fail-closed on %)
+    const attrExtract = extractItemAttributeModifiers(item);
+    attrExtract.modifiers.forEach(({ attribute, amount }) => {
+      const bonusKey = statMap[attribute] || attribute;
+      bonuses[bonusKey] = (bonuses[bonusKey] || 0) + amount;
+    });
+
+    // Handle any non-primary baseStats fields if present
     if (item.baseStats) {
       Object.entries(item.baseStats).forEach(([stat, statData]) => {
+        if (PRIMARY_ATTRIBUTE_KEYS.includes(stat)) return;
         const value = typeof statData === 'object' ? statData.value : statData;
         if (typeof value === 'number') {
           const bonusKey = statMap[stat] || stat;
@@ -276,6 +301,7 @@ export function calculateEquipmentBonuses(equipment = {}) {
 
     if (item.utilityStats) {
       Object.entries(item.utilityStats).forEach(([stat, statData]) => {
+        if (stat === 'movementSpeed' || stat === 'moveSpeed') return;
         const value = typeof statData === 'object' ? statData.value : statData;
         if (typeof value === 'number') {
           // Map utility stat names to bonus keys
@@ -363,7 +389,7 @@ export function calculateEquipmentBonuses(equipment = {}) {
   return bonuses;
 }
 
-export function calculateDerivedStats(totalStats, equipmentBonuses = {}, skillBonuses = {}, encumbranceStatus = 'normal', exhaustionLevel = 0, health = null, race = null, subrace = null, buffModifiers = {}, ancestry = null) {
+export function calculateDerivedStats(totalStats, equipmentBonuses = {}, skillBonuses = {}, encumbranceStatus = 'normal', exhaustionLevel = 0, health = null, race = null, subrace = null, buffModifiers = {}, ancestry = null, traitContext = null) {
   // Apply skill bonuses to base stats first
   const modifiedStats = { ...totalStats };
 
@@ -521,75 +547,58 @@ export function calculateDerivedStats(totalStats, equipmentBonuses = {}, skillBo
     initiative: agiMod + racialBaseStats.initiative + (equipmentBonuses.initiative || 0) + (skillBonuses.initiative || 0) + getMod(buffModifiers, ['initiative']),
     actionPoints: racialBaseStats.ap + (equipmentBonuses.actionPoints || 0) + (skillBonuses.actionPoints || 0) + getMod(buffModifiers, ['actionPoints', 'maxAP', 'max_ap', 'ap']), // Include buffs
     carryingCapacity: calculateCarryingCapacity(modifiedStats.strength, (equipmentBonuses.carryingCapacity || 0) + (buffModifiers.carryingCapacity || 0)),
+    durability: getMod(buffModifiers, ['durability']),
+    damageReduction: getMod(buffModifiers, ['damageReduction', 'damage_reduction', 'dr']),
+    waterBreathing: false,
+    initiativeRollMode: 'normal',
+    rollModifiers: {},
+    inactiveTraitModifiers: [],
+    racialResistances: {},
+    racialImmunities: [],
     encumbranceEffects: encumbranceEffects
   };
 
-  // Apply always-active racial passive effects (like max HP reduction)
+  // Resolve racial & ancestral passive modifiers using canonical magnitudeType and condition guards.
+  const resolvedTraitCtx = resolveAmbientTraitContext(health ? { health } : null, traitContext);
+  let racialEffects = resolveRacialPassiveEffects(null, null, null, resolvedTraitCtx);
   if (race && subrace) {
     try {
-      const passiveModifiers = getRacialStatModifiers(race, subrace, ancestry);
-      
-      passiveModifiers.forEach(passive => {
-        // If it has triggers, skip here (handled in the conditional block below)
-        if (passive.triggerConfig?.global?.compoundTriggers) return;
-        
-        // Process always-on effects
-        const effectsList = [
-          ...(passive.buffConfig?.effects || []),
-          ...(passive.debuffConfig?.effects || [])
-        ];
-        
-        effectsList.forEach(effect => {
-          // Check statusEffect for max HP reduction
-          if (effect.statusEffect && effect.statusEffect.penaltyType === 'max_hp_reduction') {
-            const pct = effect.statusEffect.magnitude || 0;
-            derivedStats.maxHealth = Math.floor(derivedStats.maxHealth * (1 - pct / 100));
-          }
-          
-          // Apply other always-on stat modifiers
-          if (effect.statModifier) {
-            const statName = effect.statModifier.stat;
-            const magnitude = effect.statModifier.magnitude;
-            
-            if (statName === 'slashing_damage') {
-              derivedStats.slashingDamage = (derivedStats.slashingDamage || 0) + magnitude;
-            } else if (statName === 'bludgeoning_damage') {
-              derivedStats.bludgeoningDamage = (derivedStats.bludgeoningDamage || 0) + magnitude;
-            } else if (statName === 'piercing_damage') {
-              derivedStats.piercingDamage = (derivedStats.piercingDamage || 0) + magnitude;
-            } else if (statName === 'ranged_damage') {
-              derivedStats.rangedDamage = (derivedStats.rangedDamage || 0) + magnitude;
-            } else if (statName === 'saving_throws' || statName === 'savingThrowPenalty') {
-              derivedStats.savingThrowPenalty = (derivedStats.savingThrowPenalty || 0) + magnitude;
-            } else if (statName === 'damage') {
-              derivedStats.damage = (derivedStats.damage || 0) + magnitude;
-            } else if (statName === 'spell_damage' || statName === 'spellDamage') {
-              derivedStats.spellDamage = (derivedStats.spellDamage || 0) + magnitude;
-            } else if (statName === 'movement_speed' || statName === 'moveSpeed' || statName === 'speed') {
-              derivedStats.moveSpeed = (derivedStats.moveSpeed || 30) + magnitude;
-              derivedStats.moveSpeed = Math.max(0, derivedStats.moveSpeed);
-            } else if (statName === 'maxHealth' || statName === 'max_health' || statName === 'hp') {
-              derivedStats.maxHealth = (derivedStats.maxHealth || 0) + magnitude;
-            } else if (statName === 'initiative') {
-              derivedStats.initiative = (derivedStats.initiative || 0) + magnitude;
-            } else if (statName === 'durability') {
-              derivedStats.durability = (derivedStats.durability || 0) + magnitude;
-            } else if (statName === 'damage_reduction' || statName === 'dr' || statName === 'damageReduction') {
-              derivedStats.damageReduction = (derivedStats.damageReduction || 0) + magnitude;
-            } else if (statName === 'reach') {
-              derivedStats.reach = (derivedStats.reach || 0) + magnitude;
-            } else if (statName === 'climb_speed' || statName === 'climbSpeed') {
-              derivedStats.climbSpeed = (derivedStats.climbSpeed || 0) + magnitude;
-            } else if (statName === 'swim_speed' || statName === 'swimSpeed') {
-              derivedStats.swimSpeed = (derivedStats.swimSpeed || 0) + magnitude;
-            } else if (statName === 'darkvision') {
-              derivedStats.darkvision = (derivedStats.darkvision || 0) + magnitude;
-            }
-          }
-        });
-      });
+      racialEffects = resolveRacialPassiveEffects(race, subrace, ancestry, resolvedTraitCtx);
+      if (racialEffects.maxHpReductionPct > 0) {
+        derivedStats.maxHealth = Math.floor(derivedStats.maxHealth * (1 - racialEffects.maxHpReductionPct / 100));
+      }
+
+      const b = racialEffects.flatBonuses;
+      derivedStats.slashingDamage = (derivedStats.slashingDamage || 0) + b.slashingDamage;
+      derivedStats.bludgeoningDamage = (derivedStats.bludgeoningDamage || 0) + b.bludgeoningDamage;
+      derivedStats.piercingDamage = (derivedStats.piercingDamage || 0) + b.piercingDamage;
+      derivedStats.rangedDamage = (derivedStats.rangedDamage || 0) + b.rangedDamage;
+      derivedStats.savingThrowPenalty = (derivedStats.savingThrowPenalty || 0) + b.savingThrowPenalty;
+      derivedStats.damage = (derivedStats.damage || 0) + b.damage;
+      derivedStats.spellDamage = (derivedStats.spellDamage || 0) + b.spellDamage;
+      derivedStats.moveSpeed = Math.max(0, (derivedStats.moveSpeed || 30) + b.movementSpeed);
+      derivedStats.maxHealth = (derivedStats.maxHealth || 0) + b.maxHealth;
+      derivedStats.initiative = (derivedStats.initiative || 0) + b.initiative;
+      derivedStats.durability = (derivedStats.durability || 0) + b.durability;
+      derivedStats.damageReduction = (derivedStats.damageReduction || 0) + b.damageReduction;
+      if (b.reach) {
+        derivedStats.reach = (derivedStats.reach || 0) + b.reach;
+      }
+      derivedStats.climbSpeed = (derivedStats.climbSpeed || 0) + b.climbSpeed;
+      derivedStats.swimSpeed = (derivedStats.swimSpeed || 0) + b.swimSpeed;
+      derivedStats.darkvision = (derivedStats.darkvision || 0) + b.darkvision;
+      if (racialEffects.darkvisionCap !== null) {
+        derivedStats.darkvision = Math.min(derivedStats.darkvision, racialEffects.darkvisionCap);
+      }
+
+      derivedStats.waterBreathing = racialEffects.waterBreathing;
+      derivedStats.rollModifiers = racialEffects.rollModifiers;
+      derivedStats.initiativeRollMode = racialEffects.rollModifiers.initiative?.mode || 'normal';
+      derivedStats.inactiveTraitModifiers = racialEffects.inactiveModifiers;
+      derivedStats.racialResistances = racialEffects.resistances;
+      derivedStats.racialImmunities = racialEffects.immunities;
     } catch (e) {
-      console.warn('Could not process always-on racial stat modifiers:', e);
+      console.warn('Could not process racial passive stat modifiers:', e);
     }
   }
 
@@ -601,6 +610,7 @@ export function calculateDerivedStats(totalStats, equipmentBonuses = {}, skillBo
       derivedStats[stat] += equipmentBonuses[stat];
     }
   }
+  derivedStats.moveSpeed = Math.max(0, derivedStats.moveSpeed);
 
   // Apply additional skill bonuses that don't map to derived stats
   for (const stat in skillBonuses) {
@@ -642,22 +652,30 @@ export function calculateDerivedStats(totalStats, equipmentBonuses = {}, skillBo
   }
 
   // Calculate swim and climb speeds based on final movement speed (after all exhaustion effects)
-  // Only if racial base was 0 (meaning it should be calculated from moveSpeed)
-  if (racialBaseStats.swimSpeed === 0) {
+  // Only if racial base was 0 and no racial passive grant/override already set them
+  if (racialBaseStats.swimSpeed === 0 && !racialEffects.flatBonuses.swimSpeed && racialEffects.swimSpeedOverride === null) {
     // Swim speed = 1/3 of movement speed
     derivedStats.swimSpeed = Math.floor(derivedStats.moveSpeed / 3);
   }
-  if (racialBaseStats.climbSpeed === 0) {
+  if (racialEffects.swimSpeedOverride !== null) {
+    derivedStats.swimSpeed = racialEffects.swimSpeedOverride;
+  }
+  if (racialBaseStats.climbSpeed === 0 && !racialEffects.flatBonuses.climbSpeed) {
     // Climb speed = 1/2 of movement speed
     derivedStats.climbSpeed = Math.floor(derivedStats.moveSpeed / 2);
   }
 
   // Apply skill bonuses to swim and climb if present (only if not exhausted to 0)
-  if (skillBonuses.swimSpeed && derivedStats.moveSpeed > 0) {
+  if (skillBonuses.swimSpeed && derivedStats.moveSpeed > 0 && racialEffects.swimSpeedOverride === null) {
     derivedStats.swimSpeed += skillBonuses.swimSpeed;
   }
   if (skillBonuses.climbSpeed && derivedStats.moveSpeed > 0) {
     derivedStats.climbSpeed += skillBonuses.climbSpeed;
+  }
+
+  if (exhaustionLevel >= 5) {
+    derivedStats.swimSpeed = 0;
+    derivedStats.climbSpeed = 0;
   }
 
   // Store exhaustion effects for reference
@@ -667,75 +685,6 @@ export function calculateDerivedStats(totalStats, equipmentBonuses = {}, skillBo
     hasDisadvantageOnSavingThrows: exhaustionLevel >= 3,
     isDead: exhaustionLevel >= 6
   };
-
-  // Apply conditional passives based on health thresholds
-  if (health && race && subrace) {
-    const healthPercentage = (health.current / health.max) * 100;
-
-    // Import dynamically to avoid circular dependency
-    const raceDisciplineSpellUtils = require('./raceDisciplineSpellUtils');
-    const passiveModifiers = raceDisciplineSpellUtils.getRacialStatModifiers(race, subrace, ancestry);
-
-    // Check each passive for health threshold conditions
-    passiveModifiers.forEach(passive => {
-      if (!passive.triggerConfig?.global?.compoundTriggers) return;
-
-      // Find health threshold trigger
-      const healthTrigger = passive.triggerConfig.global.compoundTriggers.find(t => t.id === 'health_threshold');
-      if (!healthTrigger?.parameters) return;
-
-      const threshold = healthTrigger.parameters.percentage;
-      const comparison = healthTrigger.parameters.comparison;
-      if (!threshold || !comparison) return;
-
-      // Check if condition is met
-      let conditionMet = false;
-      if (comparison === 'less_than' || comparison === 'below') {
-        conditionMet = healthPercentage <= threshold;
-      } else if (comparison === 'greater_than' || comparison === 'above') {
-        conditionMet = healthPercentage >= threshold;
-      } else if (comparison === 'equal' || comparison === 'exactly') {
-        conditionMet = Math.abs(healthPercentage - threshold) < 1; // Within 1%
-      }
-
-      // Apply passive effects if condition is met
-      if (conditionMet && passive.buffConfig?.effects) {
-        passive.buffConfig.effects.forEach(effect => {
-          if (effect.statModifier) {
-            const statName = effect.statModifier.stat;
-            const magnitude = effect.statModifier.magnitude;
-
-            // Apply stat modifiers to derived stats
-            if (statName === 'slashing_damage') {
-              derivedStats.slashingDamage = (derivedStats.slashingDamage || 0) + magnitude;
-            } else if (statName === 'bludgeoning_damage') {
-              derivedStats.bludgeoningDamage = (derivedStats.bludgeoningDamage || 0) + magnitude;
-            } else if (statName === 'piercing_damage') {
-              derivedStats.piercingDamage = (derivedStats.piercingDamage || 0) + magnitude;
-            } else if (statName === 'ranged_damage') {
-              derivedStats.rangedDamage = (derivedStats.rangedDamage || 0) + magnitude;
-            } else if (statName === 'saving_throws') {
-              derivedStats.savingThrowPenalty = (derivedStats.savingThrowPenalty || 0) + magnitude;
-            } else if (statName === 'damage') {
-              derivedStats.damage = (derivedStats.damage || 0) + magnitude;
-            } else if (statName === 'spell_damage') {
-              derivedStats.spellDamage = (derivedStats.spellDamage || 0) + magnitude;
-            } else if (statName === 'movement_speed' || statName === 'moveSpeed' || statName === 'speed') {
-              // Handle movement speed modifiers (can be negative for penalties)
-              derivedStats.moveSpeed = (derivedStats.moveSpeed || 30) + magnitude;
-              // Ensure speed doesn't go below 0
-              derivedStats.moveSpeed = Math.max(0, derivedStats.moveSpeed);
-            } else if (statName === 'durability') {
-              derivedStats.durability = (derivedStats.durability || 0) + magnitude;
-            } else if (statName === 'damage_reduction' || statName === 'dr' || statName === 'damageReduction') {
-              derivedStats.damageReduction = (derivedStats.damageReduction || 0) + magnitude;
-            }
-            // Add more stat mappings as needed
-          }
-        });
-      }
-    });
-  }
 
   return derivedStats;
 }

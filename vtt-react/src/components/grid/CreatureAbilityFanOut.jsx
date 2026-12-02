@@ -40,44 +40,57 @@ export const rollDiceFormula = (formula) => {
     return { total, rolls, mod };
 };
 
+const unwrapCreatureAbility = (ability) => {
+    if (!ability) return null;
+    if (ability.schemaVersion === 1 && ability.record) {
+        return ability.record;
+    }
+    return ability;
+};
+
 /**
  * Normalizes a creature ability (legacy creature-wizard format or
  * spell-wizard format) into the shape used by the fan-out bubbles.
  */
 export const mapCreatureAbility = (ability, index) => {
-    if (!ability) return null;
+    const resolved = unwrapCreatureAbility(ability);
+    if (!resolved) return null;
 
-    const legacyDamage = ability.damage && typeof ability.damage === 'object' && ability.damage.diceCount
-        ? `${ability.damage.diceCount}d${ability.damage.diceType || 6}${ability.damage.bonus ? `+${ability.damage.bonus}` : ''}`
-        : (typeof ability.damage === 'string' ? ability.damage : null);
+    const legacyDamage = resolved.damage && typeof resolved.damage === 'object' && resolved.damage.diceCount
+        ? `${resolved.damage.diceCount}d${resolved.damage.diceType || 6}${resolved.damage.bonus ? `+${resolved.damage.bonus}` : ''}`
+        : (typeof resolved.damage === 'string' ? resolved.damage : null);
 
-    const formula = ability.damageConfig?.formula
-        || ability.healingConfig?.formula
+    const formula = resolved.damageConfig?.formula
+        || resolved.healingConfig?.formula
         || legacyDamage
         || null;
 
     return {
-        id: ability.id || `ability-${index}`,
-        name: ability.name || ability.title || 'Ability',
-        type: ability.type || 'special',
-        description: ability.description || ability.desc || '',
+        id: resolved.id || resolved.authoredDefinitionId || `ability-${index}`,
+        name: resolved.name || resolved.title || 'Ability',
+        type: resolved.type || 'special',
+        description: resolved.description || resolved.desc || '',
         // Resolved display icon: explicit icon, damage theme, or name-hashed
         // pick — never a shared placeholder, so abilities stay distinguishable
-        icon: resolveCreatureAbilityIcon(ability, index),
-        apCost: ability.resourceCost?.actionPoints
-            ?? ability.castingConfig?.actionPointCost
-            ?? ability.actionPointCost
-            ?? ability.apCost
+        icon: resolveCreatureAbilityIcon(resolved, index),
+        apCost: resolved.resourceCost?.actionPoints
+            ?? resolved.resourceCost?.resourceValues?.actionPoints
+            ?? resolved.castingConfig?.actionPointCost
+            ?? resolved.actionPointCost
+            ?? resolved.apCost
             ?? 0,
-        manaCost: ability.resourceCost?.mana ?? ability.manaCost ?? 0,
-        range: typeof ability.range === 'number'
-            ? ability.range
-            : (ability.targetingConfig?.rangeDistance ?? null),
-        cooldown: ability.cooldown ?? ability.cooldownConfig?.value ?? 0,
+        manaCost: resolved.resourceCost?.mana
+            ?? resolved.resourceCost?.resourceValues?.mana
+            ?? resolved.manaCost
+            ?? 0,
+        range: typeof resolved.range === 'number'
+            ? resolved.range
+            : (resolved.targetingConfig?.rangeDistance ?? null),
+        cooldown: resolved.cooldown ?? resolved.cooldownConfig?.value ?? 0,
         damageType: normalizeDamageType(
-            ability.damage?.damageType
-            || ability.damageConfig?.elementType
-            || ability.damageType
+            resolved.damage?.damageType
+            || resolved.damageConfig?.elementType
+            || resolved.damageType
         ) || null,
         formula
     };
@@ -158,6 +171,7 @@ export const computeCardGeometry = (bubble, card, viewport, preferredSide) => {
 
 const CreatureAbilityFanOut = ({
     abilities = [],
+    creature = null,
     isOpen = true,
     radius = 110,
     squash = 1,
@@ -193,12 +207,25 @@ const CreatureAbilityFanOut = ({
         if (cardCloseTimerRef.current) clearTimeout(cardCloseTimerRef.current);
     }, []);
 
-    const items = useMemo(
-        () => abilities
+    const items = useMemo(() => {
+        const list = (Array.isArray(abilities) ? abilities : [])
+            .map(unwrapCreatureAbility)
+            .filter(Boolean);
+        const authored = creature?.authoredAbility ? unwrapCreatureAbility(creature.authoredAbility) : null;
+        if (authored && (authored.name || authored.title)) {
+            const authoredKey = authored.authoredDefinitionId || authored.id;
+            const alreadyIncluded = list.some((entry) =>
+                (authoredKey && (entry.authoredDefinitionId === authoredKey || entry.id === authoredKey)) ||
+                (entry.name && authored.name && entry.name === authored.name)
+            );
+            if (!alreadyIncluded) {
+                list.push(authored);
+            }
+        }
+        return list
             .map((raw, index) => ({ raw, mapped: mapCreatureAbility(raw, index) }))
-            .filter(entry => entry.mapped),
-        [abilities]
-    );
+            .filter(entry => entry.mapped);
+    }, [abilities, creature]);
 
     const visible = useMemo(() => {
         if (items.length <= MAX_FAN_BUBBLES) {
@@ -440,6 +467,7 @@ const CreatureAbilityFanOut = ({
 
 CreatureAbilityFanOut.propTypes = {
     abilities: PropTypes.array,
+    creature: PropTypes.object,
     isOpen: PropTypes.bool,
     radius: PropTypes.number,
     squash: PropTypes.number,

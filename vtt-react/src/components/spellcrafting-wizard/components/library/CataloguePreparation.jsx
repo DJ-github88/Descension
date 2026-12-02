@@ -4,6 +4,7 @@ import useAuthStore from '../../../../store/authStore';
 import useSpellbookStore from '../../../../store/spellbookStore';
 import { captureOwnerGuard } from '../../../../persistence/scopedConsumer';
 import { CLASS_DATA_MAP } from '../../../../data/classSpellGenerator';
+import { getSpellDisplayName } from '../../../../utils/spellDisplayNames';
 const { catalogueDraft } = require('../../../../services/catalogueAbility.cjs');
 
 const classNameOf = value => String(value || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
@@ -41,7 +42,7 @@ export default function CataloguePreparation({ spell, onLoadSpell }) {
       setMessage('Prepared in the Wizard. Save there, then admit the saved library version for this room.');
     } catch (error) { setMessage(error.message); }
   };
-  return <section className="p9-admission" aria-label={`Catalogue admission for ${source.name}`} onClick={e => e.stopPropagation()}>
+  return <section className="p9-admission" aria-label={`Catalogue admission for ${getSpellDisplayName(source)}`} onClick={e => e.stopPropagation()}>
     <p>M4B catalogue source: whole record preserved; supported formula, target and typed class price only.</p>
     <p>{prepared.targetRoute === 'primary-pc-healing' ? 'Primary-PC healing acceptance is required; source payment approval is separate.' : 'One distinct creature target; source payment approval is separate.'}</p>
     <button type="button" onClick={prepare}>Prepare this catalogue ability in the Wizard</button>

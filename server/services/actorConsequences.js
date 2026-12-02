@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const checkpoint = require('./roomCheckpoint');
 const own = (record, key) => !!record && Object.prototype.hasOwnProperty.call(record, key);
 const clone = value => JSON.parse(JSON.stringify(value));
-const fail = (code, message = code) => { const error = new Error(message); error.code = code; throw error; };
+const fail = (code, message = code, details = null) => { const error = new Error(message); error.code = code; if (details && typeof details === 'object') {error.details = details;} throw error; };
 const string = value => typeof value === 'string' && value.length > 0 && value.length <= 200;
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const bytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8');
@@ -17,12 +17,12 @@ const hash = value => checkpoint.canonicalHash(value);
 const POOLS = { hp: ['currentHp', 'health', 'tempHealth', 'maxHp'], mana: ['currentMana', 'mana', 'tempMana', 'maxMana'], ap: ['currentActionPoints', 'actionPoints', 'tempActionPoints', 'maxAP'] };
 const MODIFIERS = ['strength', 'agility', 'constitution', 'intelligence', 'spirit', 'charisma', 'armor', 'damageReduction', 'movementSpeed', 'healthRegen', 'manaRegen', 'maxHp', 'maxMana', 'maxAP', 'attackBonus', 'damageBonus', 'saveBonus'];
 const CONDITION_FIELDS = ['version', 'id', 'recordId', 'conditionKey', 'originalName', 'name', 'type', 'kind', 'target', 'targetId', 'targetType', 'source', 'sourceActor', 'sourceEntityId', 'effectOrigin', 'isMagical', 'icon', 'color', 'description', 'effectSummary', 'effects', 'duration', 'durationType', 'durationValue', 'remainingRounds', 'startTime', 'endTime', 'stackable', 'hasOverTimeEffect', 'overTimeType', 'overTimeFormula', 'overTimeElement', 'tickFrequency', 'tickFrequencyValue', 'tickFrequencyUnit', 'clockBoundary', 'sharedTiming'];
-const CHANNELED_CONDITION_FIELDS = ['channelRangeFeet', 'channelInterruptible', 'channelMovementAllowed', 'channelBreakEffect', 'concentrationDC', 'dcType'];
+const CHANNELED_CONDITION_FIELDS = ['channelRangeFeet', 'channelInterruptible', 'channelMovementAllowed', 'channelBreakEffect', 'channelTickFormulas', 'concentrationDC', 'dcType'];
 const REF_KEYS = ['kind', 'roomId', 'mapId', 'tokenId', 'instanceId', 'ownerUid', 'characterId'];
 const MAX_STANDARD_ACTORS = 2;
 const MAX_AREA_TARGETS = 8;
 const MAX_AREA_ACTORS = 9;
-const PROTECTED = new Set(['triggerLedger', 'passiveLedger', 'placedEffectLedger', 'authoredCooldowns', 'authoredSpellRegistry', 'effectLifecycle', 'actorContract', 'actorConsequences', 'classPayment', 'equipmentBlocking','health', 'mana', 'actionPoints', 'currentHp', 'currentMana', 'currentActionPoints', 'tempHealth', 'tempMana', 'tempActionPoints', 'hp', 'maxHp', 'maxMana', 'maxAP', 'maxActionPoints', 'conditions', 'buffs', 'debuffs', 'finalResources', 'expectedRevision']);
+const PROTECTED = new Set(['triggerLedger', 'passiveLedger', 'placedEffectLedger', 'authoredCooldowns', 'authoredSpellRegistry', 'effectLifecycle', 'actorContract', 'actorConsequences', 'privateHoldings', 'classPayment', 'equipmentBlocking','health', 'mana', 'actionPoints', 'currentHp', 'currentMana', 'currentActionPoints', 'tempHealth', 'tempMana', 'tempActionPoints', 'hp', 'maxHp', 'maxMana', 'maxAP', 'maxActionPoints', 'conditions', 'buffs', 'debuffs', 'finalResources', 'expectedRevision']);
 const runtimeEpochs = new WeakMap();
 
 function epoch(room) {
@@ -110,10 +110,13 @@ function validateRecord(record, ref) {
      hash(record.target) !== hash(ref) || record.targetId !== ref.tokenId || record.targetType !== ref.kind ||
      record.sharedTiming !== 'manual' || !['rounds', 'minutes', 'hours', 'seconds', 'manual'].includes(record.durationType)) {fail('invalid_condition');}
   for (const [key, value] of Object.entries(record)) {
-    if (['target', 'sourceActor', 'effects'].includes(key)) {continue;}
+    if (['target', 'sourceActor', 'effects', 'channelTickFormulas'].includes(key)) {continue;}
     if (value !== null && !['number', 'string', 'boolean'].includes(typeof value)) {fail('invalid_condition');}
     if (typeof value === 'number' && !Number.isFinite(value)) {fail('invalid_condition');}
   }
+  if (own(record, 'channelTickFormulas') && (!channeledOrigin || !Array.isArray(record.channelTickFormulas) ||
+      record.channelTickFormulas.length < 1 || record.channelTickFormulas.length > sharedProfile.MAX_OCCURRENCES ||
+      record.channelTickFormulas.some(f => typeof f !== 'string' || !sharedProfile.validTickFormula(f)))) {fail('invalid_condition');}
   for (const key of ['isMagical', 'stackable', 'hasOverTimeEffect']) {
     if (own(record, key) && typeof record[key] !== 'boolean') {fail('invalid_condition');}
   }
@@ -152,13 +155,16 @@ function validateCommand(command, route = null) {
     if (command.targets.length > MAX_AREA_TARGETS || command.actors.length > MAX_AREA_ACTORS) {
       fail('area_target_capacity_exceeded', 'Technical limit of 8 creature targets (9 actors including source) exceeded; do not truncate.');
     }
+    // B33: a two-target split cast may include one allied player character in the healing slot only.
+    const twoTargetSplit = command.targets.length === 2 && String(command.adjudication.definitionVersionOrHash || '').startsWith('authored-two-target:v1/');
     validateRef(command.source);
     if (command.source.roomId !== command.roomId) {fail('invalid_consequence');}
     const seenTargets = new Set();
-    for (const targetRef of command.targets) {
+    for (let index = 0; index < command.targets.length; index += 1) {
+      const targetRef = command.targets[index];
       validateRef(targetRef);
       if (hash(targetRef) === hash(command.source)) {fail('source_in_targets');}
-      if (targetRef.kind !== 'creature') {fail('unsupported_area_target_kind');}
+      if (targetRef.kind !== 'creature' && !(twoTargetSplit && index === 1 && targetRef.kind === 'character')) {fail('unsupported_area_target_kind');}
       if (targetRef.roomId !== command.roomId || targetRef.mapId !== command.source.mapId) {fail('cross_map_area_target');}
       const th = hash(targetRef);
       if (seenTargets.has(th)) {fail('duplicate_target_actor');}
@@ -193,11 +199,11 @@ function validateCommand(command, route = null) {
       }
     }
     if (actor.classPayment !== undefined) {
-      // P9 named source-owned payment adapter: typed shapes only, never class math here.
+      // P9/A34 named source-owned payment adapter: typed shapes only, never class math here.
       if (actor.ref.kind !== 'character') {fail('invalid_class_payment');}
       require('./spellPayments').validateEntry(actor.classPayment);
       if (actor.classPayment.mode === 'spell' && !command.approval) {fail('approval_required');}
-      if (actor.classPayment.mode === 'sync' && command.actors.length !== 1) {fail('invalid_class_payment');}
+      if (['sync', 'event', 'recovery'].includes(actor.classPayment.mode) && (command.actors.length !== 1 || command.approval)) {fail('invalid_class_payment');}
     }
     // P12B typed equipment adapter (frozen revision 4 §3): owner declaration or approval-bound wear.
     if (actor.blockingDeclaration !== undefined) {
@@ -253,6 +259,8 @@ function publicCondition(record) {
       try {validateRef(value); out[key] = clone(value);} catch (_) { /* private/unknown identity is not projected */ }
     } else if (key === 'effects') {
       out.effects = Object.fromEntries(MODIFIERS.filter(mod => typeof value?.[mod] === 'number' && Number.isFinite(value[mod])).map(mod => [mod, value[mod]]));
+    } else if (key === 'channelTickFormulas') {
+      if (Array.isArray(value) && value.every(f => typeof f === 'string')) {out.channelTickFormulas = clone(value);}
     } else if (key === 'icon') {
       const icon = require('./roomAccessService').projectAssetReference(value);
       if (icon) {out.icon = icon;}
@@ -321,6 +329,15 @@ function publicReceipt(receipt) {
     delete out.target;
     delete out.source;
     delete out.targets;
+  }
+  if (receipt.adjudication?.definitionVersionOrHash === 'gm-manual-ruling:v1' && out.adjudication) {
+    try {
+      out.adjudication.chosenResult = require('./manualRuling').publicChosenResult(receipt);
+    } catch (_) {
+      out.readOnly = true;
+      delete out.adjudication.chosenResult;
+    }
+    delete out.contentHash;
   }
   if (String(receipt.adjudication?.definitionVersionOrHash || '').startsWith('authored-condition:v1/') && out.adjudication) {
     try {
@@ -420,21 +437,25 @@ function publicReceipt(receipt) {
       resolution: 'gm_manual'
     }));
   }
+  if (receipt.materialTransaction) {
+    try {
+      const publicConsumed = require('./privateHoldings').publicMaterialsConsumed(receipt.materialTransaction);
+      if (publicConsumed) out.materialsConsumed = publicConsumed;
+    } catch (_) {}
+  }
   if (out.adjudication?.definitionVersionOrHash === 'authored-effect:v1/undisclosed') out.actors = out.actors.filter(a => hash(a.ref) === hash(receipt.target));
   if (out.adjudication?.definitionVersionOrHash === 'authored-condition:v1/undisclosed') out.actors = out.actors.filter(a => hash(a.ref) === hash(receipt.target));
+  if (String(receipt.adjudication?.definitionVersionOrHash || '').startsWith('placed-effect:v1/place/') && out.adjudication) {
+    out.adjudication.chosenResult = JSON.stringify({ placedContract: 'placed-effect:v1', action: 'place', undisclosed: true });
+    out.adjudication.adjustmentReason = 'Resource expenditure recorded.';
+    delete out.contentHash;
+  }
   return out;
 }
 function publicClassPayment(payment) {
   // Only the typed public projection crosses the room boundary (Martyr ledgers and notes stay private).
-  if (!payment || !['sync', 'spell'].includes(payment.mode)) {return null;}
   try {
-    const payments = require('./spellPayments');
-    if (!payments.DOMAINS.includes(payment.domain)) {return null;}
-    const out = { mode: payment.mode, domain: payment.domain, public: {} };
-    for (const key of ['type', 'current', 'max', 'min']) {if (typeof payment.public?.[key] === 'string' || Number.isFinite(payment.public?.[key])) {out.public[key] = payment.public[key];}}
-    if (payment.domain === 'hunterFlow' && typeof payment.public?.sharedWithCompanion === 'boolean') {out.public.sharedWithCompanion = payment.public.sharedWithCompanion;}
-    if (payment.domain === 'elementalSpheres' && Array.isArray(payment.public?.spheres)) {out.public.spheres = payment.public.spheres.filter(item => payments.ELEMENTS.includes(item));}
-    return out;
+    return require('../shared/services/classResourceRuntime').projectPublicPayment(payment);
   } catch (_) {return null;}
 }
 // M5 review F2: the periodic-tick result id is reserved for the lifecycle service; a generic command cannot forge one.
@@ -445,6 +466,9 @@ function stage(room, player, uid, command, authorization, confirmedRevision, rou
   if (command.adjudication?.definitionId === 'shared-periodic-tick:v1' || command.adjudication?.definitionVersionOrHash === 'shared-periodic-tick:v1') {
     if (route !== PERIODIC_STAGE) {fail('periodic_tick_route_required', 'Periodic ticks are resolved only through the due-tick controls. Nothing changed.');}
   }
+  if (command.adjudication?.definitionId === 'gm-manual-ruling:v1' || command.adjudication?.definitionVersionOrHash === 'gm-manual-ruling:v1') {
+    fail('manual_ruling_route_required', 'Manual rulings must be committed through the GM ruling command. Nothing changed.');
+  }
   const passiveHash = String(command.adjudication?.definitionVersionOrHash || '');
   if (passiveHash.startsWith('authored-passive-entry:v1/') && route !== PASSIVE_TRIGGER_STAGE) {
     fail('passive_trigger_route_required', 'Passive movement-entry consequences are resolved only by the server movement evaluator.');
@@ -452,7 +476,10 @@ function stage(room, player, uid, command, authorization, confirmedRevision, rou
   if (passiveHash.startsWith('authored-passive-turn:v1/') && route !== PASSIVE_TRIGGER_STAGE) {
     fail('passive_trigger_route_required', 'Passive turn-boundary consequences are resolved only by the server turn-boundary evaluator.');
   }
-  if (route !== PASSIVE_TRIGGER_STAGE && (String(command.adjudication?.definitionId || '').startsWith('authored:') || /^(authored-immediate:v[1234]|authored-area:v1|authored-hunter-flow:v1|authored-channeled:v1)\//.test(String(command.adjudication?.definitionVersionOrHash || ''))) && !command.approval) {fail('approval_required');}
+  if (passiveHash.startsWith('placed-effect:v1/') && route !== PASSIVE_TRIGGER_STAGE) {
+    fail('placed_effect_route_required', 'Placed effect resource charges are resolved only through placed-effect placement.');
+  }
+  if (route !== PASSIVE_TRIGGER_STAGE && (String(command.adjudication?.definitionId || '').startsWith('authored:') || /^(authored-immediate:v[1234]|authored-area:v1|authored-chain:v1|authored-two-target:v1|authored-hunter-flow:v1|authored-channeled:v1)\//.test(String(command.adjudication?.definitionVersionOrHash || ''))) && !command.approval) {fail('approval_required');}
   const riposte = require('./riposteExecution');
   if (riposte.isCommand(command)) {
     if (command.adjudication?.definitionId !== riposte.DEFINITION_ID || command.adjudication?.definitionVersionOrHash !== riposte.DEFINITION_HASH) {fail('riposte_definition_mismatch');}
@@ -474,7 +501,8 @@ function stage(room, player, uid, command, authorization, confirmedRevision, rou
   const binder = command.approval ? (strikes.isStrikeCommand(command) ? strikes : blocks.isBlockCommand(command) ? blocks : require('./spellPayments')) : null;
   // Named production execution only. Generic manual correction/recovery is administration.
   if (command.source && (binder || command.adjudication?.definitionVersionOrHash === 'feather-slash:v1/abilities:1.4.0' ||
-      command.adjudication?.definitionVersionOrHash === 'p12b-block:v1/creature-attack-block')) assertCanAct(room, command.source);
+      command.adjudication?.definitionVersionOrHash === 'p12b-block:v1/creature-attack-block' ||
+      command.adjudication?.definitionVersionOrHash === 'creature-printed-attack:v1')) assertCanAct(room, command.source);
   if (binder) {
     // Cross-capability IDs cannot be consumed even when P9 registration wins/loses an async race.
     // Keep the P9 registry/handlers unchanged; domain collisions fail at the shared boundary.
@@ -488,7 +516,17 @@ function stage(room, player, uid, command, authorization, confirmedRevision, rou
   // P9 authority applies only after cross-capability collision precedence; an unapproved direct P9
   // command still needs the owner approval bound to the exact definition.
   if (!command.approval || binder === require('./spellPayments')) {require('./p9AbilityDefinitions').checkCommand(room, command);}
+  if (command.adjudication?.definitionVersionOrHash === 'creature-printed-attack:v1') {
+    checkCreaturePrintedAttack(room, player, authorization, command);
+  }
   const approved = binder ? binder.bindCommand(room, player, command, authorization) : null;
+  const holdCauseIds = [command.commandId];
+  if (command.approval?.approvalId) {holdCauseIds.push(command.approval.approvalId);}
+  if (binder === blocks && approved?.approval?.attack?.commandId) {holdCauseIds.push(approved.approval.attack.commandId);}
+  const activeHold = require('./reactionWindows').collector.activeHoldForCauses(room, holdCauseIds);
+  if (activeHold) {
+    fail('reaction_window_hold_active', 'An 8-second reaction window is still open for this pending action. Wait for the cutoff or interrupt the window before applying.', activeHold);
+  }
   const conditionProfile = require('../shared/services/sharedConditionProfile');
   const authoredCondition = require('../shared/services/authoredCondition');
   const authoredEffect = require('../shared/services/authoredEffect');
@@ -698,6 +736,7 @@ function stage(room, player, uid, command, authorization, confirmedRevision, rou
     let classPayment = null;
     if (actor.classPayment) {
       const payments = require('./spellPayments');
+      const classRuntime = require('../shared/services/classResourceRuntime');
       const home = payments.home(resolved.token);
       if (actor.classPayment.mode === 'sync') {
         // Owner-only publication of their own sheet value (parity with owner class edits).
@@ -705,31 +744,51 @@ function stage(room, player, uid, command, authorization, confirmedRevision, rou
         if (payments.pendingFor(room, actor.ref.ownerUid, actor.ref.characterId)) {fail('class_payment_pending');}
         if (hash(home) !== hash(actor.classPayment.before)) {fail('stale_class_state');}
         token.state.classPayment = { version: 1, domain: actor.classPayment.after.domain, value: clone(actor.classPayment.after.value) };
+      } else if (actor.classPayment.mode === 'event' || actor.classPayment.mode === 'recovery') {
+        const domain = actor.classPayment.domain;
+        const adapter = classRuntime.getSignedAdapter(domain);
+        if (!adapter) {fail('unsupported_class_payment');}
+        if (actor.classPayment.mode === 'event') {
+          const allowed = typeof adapter.canApplyEvent === 'function'
+            ? adapter.canApplyEvent({ isGM: player.isGM, uid, ownerUid: actor.ref.ownerUid, event: actor.classPayment.event })
+            : (player.isGM || uid === actor.ref.ownerUid);
+          if (!allowed) {fail(player.isGM ? 'class_payment_owner_required' : 'class_payment_gm_required');}
+        } else {
+          const allowed = typeof adapter.canApplyRecovery === 'function'
+            ? adapter.canApplyRecovery({ isGM: player.isGM, uid, ownerUid: actor.ref.ownerUid, recovery: actor.classPayment.recovery })
+            : (player.isGM || uid === actor.ref.ownerUid);
+          if (!allowed) {fail(player.isGM ? 'class_payment_owner_required' : 'class_payment_gm_required');}
+        }
+        if (payments.pendingFor(room, actor.ref.ownerUid, actor.ref.characterId)) {fail('class_payment_pending');}
+        const effectiveHome = home === null && typeof adapter.defaultHome === 'function'
+          ? { domain, value: adapter.defaultHome(resolved.token) }
+          : home;
+        if (actor.classPayment.before === null) {
+          if (home !== null || typeof adapter.defaultHome !== 'function') {fail('stale_class_state');}
+        } else if (hash(effectiveHome) !== hash({ domain, value: actor.classPayment.before })) {
+          fail('stale_class_state');
+        }
+        let evaluated;
+        try {
+          evaluated = actor.classPayment.mode === 'event'
+            ? classRuntime.evaluateEarningEvent(domain, { before: effectiveHome.value, event: actor.classPayment.event })
+            : classRuntime.evaluateRecoveryEvent(domain, { before: effectiveHome.value, recovery: actor.classPayment.recovery });
+        } catch (err) {
+          fail(err.code || 'invalid_class_payment', err.message);
+        }
+        if (!evaluated?.ok) {fail(evaluated?.code || 'invalid_class_payment', evaluated?.reason);}
+        if (hash(evaluated.after) !== hash(actor.classPayment.after)) {fail('class_payment_mismatch');}
+        token.state.classPayment = { version: 1, domain, value: clone(evaluated.after) };
       } else {
         if (!approved || hash(approved.approval.source) !== hash(actor.ref) || approved.approval.classPayment?.domain !== actor.classPayment.domain) {fail('approval_mismatch');}
         token.state.classPayment = { version: 1, domain: actor.classPayment.domain, value: clone(approved.approval.classPayment.after) };
       }
       const value = token.state.classPayment.value;
-      if (token.state.classPayment.domain === 'hunterFlow') {
-        const hunterFlow = require('../shared/services/hunterFlow');
-        const prev = token.character?.classResource || {};
-        const companion = prev.state?.companion ? clone(prev.state.companion) : null;
-        const legacy = hunterFlow.carryLegacyEvidence(prev);
-        token.character = {
-          ...token.character,
-          classResource: {
-            type: hunterFlow.FLOW_RESOURCE_TYPE,
-            current: value.flow,
-            min: hunterFlow.FLOW_MIN,
-            max: hunterFlow.FLOW_MAX,
-            sharedWithCompanion: true,
-            state: hunterFlow.createSharedFlowState({ flow: value.flow, companion, resetBoundaryPolicy: 'encounter-end-1' }),
-            ...legacy
-          }
-        };
-      } else {
-        token.character = { ...token.character, classResource: { ...(token.character?.classResource || {}), ...clone(value) } };
-      }
+      const adapter = classRuntime.getSignedAdapter(token.state.classPayment.domain);
+      const mirroredResource = adapter
+        ? adapter.mirrorToCharacterResource(token, value)
+        : { ...(token.character?.classResource || {}), ...clone(value) };
+      token.character = { ...token.character, classResource: mirroredResource };
       classPayment = { mode: actor.classPayment.mode, domain: token.state.classPayment.domain, public: payments.publicValue(token.state.classPayment.domain, value) };
     }
     let blocking = null, equipmentWear = null;
@@ -772,8 +831,22 @@ function stage(room, player, uid, command, authorization, confirmedRevision, rou
       }
     }
   }
+  let materialCommit = null;
+  if (approved && binder === require('./spellPayments') && Array.isArray(approved.approval?.materials) && approved.approval.materials.length > 0) {
+    const sourceLoc = locate(room, approved.approval.source);
+    const committedMat = require('./privateHoldings').applySpellMaterialCommit(room, next, approved.approval, sourceLoc.token);
+    if (!committedMat.ok) {
+      fail(committedMat.code || 'material_requirement_unmet', committedMat.reason);
+    }
+    materialCommit = committedMat;
+  }
+  const extra = {
+    ...(concentrationChecks.length ? { concentrationChecks } : {}),
+    ...(materialCommit?.transaction ? { materialTransaction: materialCommit.transaction } : {}),
+    ...(materialCommit?.update ? { materialUpdate: materialCommit.update } : {})
+  };
   return finishStage(room, uid, command, approved ? { kind: binder === require('./spellPayments') && approved.approval.source.kind === 'creature' ? 'gm-creature-ability' : 'owner-approval-gm', authorizerUid: uid, proposalId: approved.approval.approvalId, approvalHash: approved.contentHash } : authorization,
-    confirmedRevision, next, entries, approved, binder, concentrationChecks.length ? { concentrationChecks } : null);
+    confirmedRevision, next, entries, approved, binder, Object.keys(extra).length ? extra : null);
 }
 // Same ledger/pruning/projection finalizer for actor effects and bounded administrative turn state.
 function finishStage(room, uid, command, authorization, confirmedRevision, next, entries, approved = null, binder = null, extra = null) {
@@ -786,6 +859,9 @@ function finishStage(room, uid, command, authorization, confirmedRevision, next,
     acceptedAt: Date.now() };
   if (extra && Array.isArray(extra.concentrationChecks) && extra.concentrationChecks.length) {
     receipt.concentrationChecks = clone(extra.concentrationChecks);
+  }
+  if (extra && extra.materialTransaction && typeof extra.materialTransaction === 'object') {
+    receipt.materialTransaction = clone(extra.materialTransaction);
   }
   if (command.source) {receipt.source = clone(command.source);}
   if (command.target) {receipt.target = clone(command.target);}
@@ -803,7 +879,8 @@ function finishStage(room, uid, command, authorization, confirmedRevision, next,
     replayFloor = retained.shift().commitSequence;
   }
   next.actorConsequences = { version: 1, admissionEpoch: epoch(room), commitSequence: receipt.commitSequence, replayFloor, receipts: [...retained, receipt],
-    ...(prior.authoredSourceAdmissions ? { authoredSourceAdmissions: clone(prior.authoredSourceAdmissions) } : {}) };
+    ...(prior.authoredSourceAdmissions ? { authoredSourceAdmissions: clone(prior.authoredSourceAdmissions) } : {}),
+    ...(prior.authoredItemAdmissions ? { authoredItemAdmissions: clone(prior.authoredItemAdmissions) } : {}) };
   const mirrors = checkpoint.deriveRootMirrors(next.maps);
   if (mirrors.collisions.length) {fail('actor_binding_conflict');}
   next.tokens = mirrors.tokens; next.characterTokens = mirrors.characterTokens; next.gridItems = mirrors.gridItems;
@@ -817,7 +894,7 @@ function finishStage(room, uid, command, authorization, confirmedRevision, next,
     }
   }
   require('./actorProjection').advance(room, next);
-  return { next, receipt, approved, binder };
+  return { next, receipt, approved, binder, ...(extra?.materialUpdate ? { materialUpdate: extra.materialUpdate } : {}) };
 }
 // Only these owning-domain maximum paths may cross the legacy write guard.
 // Current/temp/conditions and authority metadata remain protected recursively.
@@ -991,13 +1068,17 @@ function authorityMetadataPath(value, depth = 0) {
   if (!value || typeof value !== 'object') {return null;}
   if (depth > 20) {return 'depth_limit';}
   for (const [key, child] of Object.entries(value)) {
-    if (['triggerLedger', 'passiveLedger', 'placedEffectLedger', 'authoredCooldowns', 'authoredSpellRegistry', 'effectLifecycle', 'actorContract', 'actorConsequences', 'actorRelationships', 'companionRoster'].includes(key)) {return key;}
+    if (['triggerLedger', 'passiveLedger', 'placedEffectLedger', 'authoredCooldowns', 'authoredSpellRegistry', 'effectLifecycle', 'actorContract', 'actorConsequences', 'privateHoldings', 'actorRelationships', 'companionRoster'].includes(key)) {return key;}
     const found = authorityMetadataPath(child, depth + 1);
     if (found) {return `${key}.${found}`;}
   }
   return null;
 }
 function preserveImportedActorMetadata(gameState) {
+  if (own(gameState, 'privateHoldings')) {
+    gameState.actorConsequenceRecovery = { ...gameState.actorConsequenceRecovery, importedPrivateHoldings: gameState.privateHoldings, reason: 'untrusted-local-import' };
+    delete gameState.privateHoldings;
+  }
   if (own(gameState, 'triggerLedger')) {
     gameState.actorConsequenceRecovery = { ...gameState.actorConsequenceRecovery, importedTriggerLedger: gameState.triggerLedger, reason: 'untrusted-local-import' };
     delete gameState.triggerLedger;
@@ -1054,5 +1135,77 @@ function preserveImportedActorMetadata(gameState) {
     delete gameState.actorConsequences;
   }
   return gameState;
+}
+function checkCreaturePrintedAttack(room, player, authorization, command) {
+  if (!player.isGM || authorization?.kind !== 'gm') {fail('authorization_required');}
+  if (command.approval || !command.source || !command.target || hash(command.source) === hash(command.target) ||
+      command.source.kind !== 'creature' || !Array.isArray(command.actors) || command.actors.length !== 2 ||
+      hash(command.actors[0].ref) !== hash(command.source) || hash(command.actors[1].ref) !== hash(command.target)) {
+    fail('invalid_consequence');
+  }
+  const sourceLoc = locate(room, command.source);
+  const targetLoc = locate(room, command.target);
+  let chosen;
+  try { chosen = JSON.parse(command.adjudication?.chosenResult || ''); } catch (_) { fail('invalid_adjudication'); }
+  if (!chosen || typeof chosen !== 'object' || chosen.capability !== 'creature-printed-attack:v1' ||
+      chosen.sourceRevision !== sourceLoc.contract.revision ||
+      !Array.isArray(chosen.damageTypes) || !chosen.damageTypes.every(t => typeof t === 'string') ||
+      !Number.isSafeInteger(chosen.apCost) || chosen.apCost < 0 || chosen.apCost > 20 ||
+      !Number.isSafeInteger(chosen.manaCost) || chosen.manaCost < 0 || chosen.manaCost > 1000 ||
+      !Number.isSafeInteger(chosen.proposed) || chosen.proposed < 0 || chosen.proposed > 100000 ||
+      !chosen.ability || typeof chosen.ability.name !== 'string' || !chosen.ability.name.trim()) {
+    fail('invalid_adjudication');
+  }
+  if (chosen.rangeFeet !== undefined && chosen.rangeFeet !== null) {
+    const limit = Number(chosen.rangeFeet);
+    if (!Number.isFinite(limit) || limit <= 0 || limit > 300) {fail('invalid_adjudication');}
+    const rangeCheck = require('./installedAuthoredAbilities').checkSingleTargetRange(room, command.source, command.target, limit);
+    if (!rangeCheck.ok) {
+      fail('target_out_of_range', Number.isFinite(rangeCheck.distanceFeet)
+        ? `Target is ${Math.round(rangeCheck.distanceFeet * 10) / 10} ft away, beyond the ability's ${rangeCheck.rangeFeet} ft range.`
+        : `Target range cannot be verified on this map (requires within ${rangeCheck.rangeFeet} ft).`);
+    }
+  }
+  const payments = require('./spellPayments');
+  const sourceBounds = resources(sourceLoc.token, command.source.kind);
+  const expectedSource = {
+    ap: payments.tempFirst(sourceBounds.ap.current, sourceBounds.ap.temp, chosen.apCost)
+  };
+  if (chosen.manaCost > 0) {
+    expectedSource.mana = payments.tempFirst(sourceBounds.mana.current, sourceBounds.mana.temp, chosen.manaCost);
+  }
+  if (hash(command.actors[0].finalResources) !== hash(expectedSource)) {fail('invalid_resources');}
+  if (command.actors[0].conditions?.length || command.actors[1].conditions?.length) {fail('invalid_consequence');}
+
+  const finalAmount = command.adjudication?.finalAmount;
+  if (!Number.isSafeInteger(finalAmount) || finalAmount < 0 || finalAmount > 100000) {fail('invalid_final_amount');}
+  const damageSettlement = require('../shared/services/damageSettlement');
+  const validDefense = damageSettlement.validateDefenseRecord(chosen.defense, {
+    damageTypes: chosen.damageTypes,
+    proposed: chosen.proposed,
+    rollOutcome: 'hit',
+    targetToken: targetLoc.token
+  });
+  if (!validDefense.ok) {fail(validDefense.code || 'invalid_adjudication');}
+  const adjustmentReason = command.adjudication?.adjustmentReason ?? '';
+  if (typeof adjustmentReason !== 'string' || adjustmentReason.length > 2000 ||
+      (finalAmount !== validDefense.afterDefense && !adjustmentReason.trim())) {
+    fail('adjustment_reason_required');
+  }
+  const targetHp = resources(targetLoc.token, command.target.kind).hp;
+  const absorbed = Math.min(targetHp.temp, finalAmount);
+  const baseLost = Math.min(targetHp.current, finalAmount - absorbed);
+  const expectedFinalHp = { current: targetHp.current - baseLost, temp: targetHp.temp - absorbed };
+  const validSettlement = damageSettlement.validateSettlementRecord(chosen.settlement, {
+    proposed: chosen.proposed,
+    afterDefense: validDefense.afterDefense,
+    appliedAmount: finalAmount,
+    tempHpAbsorbed: absorbed,
+    baseHpLost: baseLost,
+    beforeHp: { current: targetHp.current, temp: targetHp.temp },
+    finalHp: expectedFinalHp
+  });
+  if (!validSettlement.ok) {fail(validSettlement.code || 'approval_mismatch');}
+  if (hash(command.actors[1].finalResources) !== hash({ hp: expectedFinalHp })) {fail('invalid_resources');}
 }
 module.exports = { PERIODIC_STAGE, PASSIVE_TRIGGER_STAGE, finishStage, assertCanAct, assertCanMove, epoch, ledger, locate, permitted, resources, stage, knownReceipt, validateCommand, validateRef, refFor, hash, bytes, clone, fail, keys, own, publicCondition, publicContract, publicReceipt, protectedPath, authorityMetadataPath, preserveImportedActorMetadata, buildPaths, validateBuildEnvelope, prepareBuildUpdate, installBuildUpdate, CONDITION_FIELDS, POOLS, MAX_STANDARD_ACTORS, MAX_AREA_TARGETS, MAX_AREA_ACTORS };

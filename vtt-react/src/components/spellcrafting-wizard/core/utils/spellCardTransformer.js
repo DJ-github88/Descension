@@ -2,6 +2,10 @@
  * Utility function to transform spell data from the library format to the format expected by LibraryStyleSpellCard
  * This ensures consistent rendering between the library and review step
  */
+import {
+  normalizePropagationConfig,
+  normalizeEffectTargetingPropagation
+} from '../../utils/canonicalSpellContract';
 
 /**
  * Transform a spell from the library format to the format expected by LibraryStyleSpellCard
@@ -52,19 +56,19 @@ export const transformSpellForCard = (spell) => {
   transformedSpell.movementBehavior = transformedSpell.movementBehavior || 'static';
   transformedSpell.targetingConfig = transformedSpell.targetingConfig || {};
 
-  // Ensure propagation information exists
-  if (!transformedSpell.propagation) {
-    transformedSpell.propagation = {
-      method: 'none',
-      behavior: '',
-      count: 0,
-      range: 0,
-      decay: 0,
-      secondaryRadius: 0,
-      spreadRate: 0,
-      forkCount: 0,
-      parameters: {}
-    };
+  // Ensure propagation information exists in canonical { method, behavior, parameters } shape
+  transformedSpell.propagation = normalizePropagationConfig(
+    transformedSpell.propagation ??
+      transformedSpell.authoredDraft?.propagation ??
+      transformedSpell.targetingConfig?.propagation ??
+      null,
+    { defaultEmpty: true }
+  );
+  if (transformedSpell.targetingConfig && typeof transformedSpell.targetingConfig === 'object') {
+    delete transformedSpell.targetingConfig.propagation;
+  }
+  if (transformedSpell.effectTargeting && typeof transformedSpell.effectTargeting === 'object') {
+    transformedSpell.effectTargeting = normalizeEffectTargetingPropagation(transformedSpell.effectTargeting);
   }
 
   // Ensure damage/healing information exists for damage spells

@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "description": "Presentational display-name reconciliations for official Mythrill abilities where an approved canon name or exact canonical damage-type / formatting reconciliation already exists. Raw spell.name, ability IDs, published definition hashes, spell approvals, lookup keys, and spellMapEffects.byDefinitionId stay untouched.",
+  "byDefinitionId": {
+    "martyr_holy_wrath": {
+      "displayName": "Sacred Wrath",
+      "legacyName": "sacred Wrath",
+      "classId": "martyr",
+      "source": "Formatting defect fix (lowercase 's' artifact from Holy -> Sacred find/replace; long-term creative rename Sacrificial Wrath remains in review table)"
+    },
+    "martyr_divine_intervention": {
+      "displayName": "Spirit Intervention",
+      "legacyName": "spirit intervention",
+      "classId": "martyr",
+      "source": "Formatting defect fix (all-lowercase artifact from Divine -> Spirit find/replace; long-term creative rename Absolute Interposition remains in review table)"
+    },
+    "pyro_infernal_brand_advanced": {
+      "displayName": "Infernal Brand",
+      "legacyName": "Infernal Brand (Advanced)",
+      "classId": "pyrofiend",
+      "source": "Meta-suffix cleanup (stray '(Advanced)' tag with no base Infernal Brand spell)"
+    },
+    "arc_divine_healing": {
+      "displayName": "Sacred Ward",
+      "legacyName": "Radiant Ward",
+      "classId": "arcanoneer",
+      "source": "damageTypes.js canonical term (Radiant -> Sacred; spell uses ember+sacred spheres and describes 'ward of sacred light')"
+    },
+    "arcane_holy": {
+      "displayName": "Sacred Bolt",
+      "legacyName": "Radiant Bolt",
+      "classId": "arcanoneer",
+      "source": "damageTypes.js canonical term (Arcanoneer combinationMatrix; elements ['arcane','sacred'], describes 'arcane-infused sacred energy')"
+    },
+    "cr1_lichborne_cold_touch": {
+      "displayName": "Rime Touch",
+      "legacyName": "Cold Touch",
+      "classId": "lichborne",
+      "source": "damageTypes.js canonical term (Cold -> Rime; spell's own damageConfig already uses ['rime'] and prose says 'Rime touch')"
+    },
+    "cr1_lichborne_cold_reproach": {
+      "displayName": "Rime Reproach",
+      "legacyName": "Cold Reproach",
+      "classId": "lichborne",
+      "source": "damageTypes.js canonical term (Cold -> Rime)"
+    },
+    "cr1_lichborne_killing_cold": {
+      "displayName": "Killing Rime",
+      "legacyName": "Killing Cold",
+      "classId": "lichborne",
+      "source": "damageTypes.js canonical term (Cold -> Rime; creative alternative Black Rime remains in review table)"
+    },
+    "pb_necrotic_burst": {
+      "displayName": "Blight Burst",
+      "legacyName": "Necrotic Burst",
+      "classId": "plaguebringer",
+      "source": "damageTypes.js canonical term (Necrotic -> Blight; spell's own damageConfig already uses ['blight'] and prose says 'blighted decay')"
+    },
+    "pb_necrotic_eruption": {
+      "displayName": "Blight Eruption",
+      "legacyName": "Necrotic Eruption",
+      "classId": "plaguebringer",
+      "source": "damageTypes.js canonical term (Necrotic -> Blight; spell's own damageConfig already uses ['blight'])"
+    },
+    "cr1_oracle_psychic_assault": {
+      "displayName": "Wyrd Assault",
+      "legacyName": "Psychic Assault",
+      "classId": "oracle",
+      "source": "damageTypes.js canonical term (Psychic -> Wyrd; spell's own damageConfig already uses ['wyrd'] and prose says '4d8 wyrd')"
+    },
+    "radiant_guard": {
+      "displayName": "Sacred Guard",
+      "legacyName": "Radiant Guard",
+      "classId": "crusader",
+      "source": "damageTypes.js canonical term (Radiant -> Sacred; creative upgrade Consecrated Guard remains in review table)"
+    },
+    "crusader_radiant_shackle": {
+      "displayName": "Sacred Sun-Shackle",
+      "legacyName": "Radiant Sun-Shackle",
+      "classId": "crusader",
+      "source": "damageTypes.js canonical term (Radiant -> Sacred; creative tightening Sacred Shackle remains in review table)"
+    },
+    "exo_radiant_censer": {
+      "displayName": "Sacred Censer",
+      "legacyName": "Radiant Censer",
+      "classId": "exorcist",
+      "source": "damageTypes.js canonical term (Radiant -> Sacred; binding retheme Censer of Binding remains in review table)"
+    },
+    "cr1_exorcist_lit_radiant_brazier": {
+      "displayName": "Sacred Brazier",
+      "legacyName": "Radiant Brazier",
+      "classId": "exorcist",
+      "source": "damageTypes.js canonical term (Radiant -> Sacred; binding retheme Censer of Containment remains in review table)"
+    },
+    "cr1_exorcist_pu_radiant_condemnation": {
+      "displayName": "Sacred Condemnation",
+      "legacyName": "Radiant Condemnation",
+      "classId": "exorcist",
+      "source": "damageTypes.js canonical term (Radiant -> Sacred; creative upgrade Sacred Anathema remains in review table)"
+    },
+    "cov_radiant_purge": {
+      "displayName": "Sacred Purge",
+      "legacyName": "Radiant Purge",
+      "classId": "covenbane",
+      "source": "damageTypes.js canonical term (Radiant -> Sacred; creative retheme Null-Salt Scour remains in review table)"
+    },
+    "animist_threshold_ward": {
+      "displayName": "Threshold Knell",
+      "legacyName": "Threshold Ward Totem",
+      "classId": "animist",
+      "source": "Internal spell utilityConfig already names the spirit alert 'Threshold Knell'; Lore Supplement §01/§27 reserves Totems for Totemist"
+    },
+    "minstrel_harmony_of_renewal": {
+      "displayName": "Harmony of Renewal",
+      "legacyName": "Harmony of the Fallen",
+      "classId": "minstrel",
+      "source": "Canonical spell ID minstrel_harmony_of_renewal restored (heal/purify melody overwritten by rejected 'of the Fallen' pass per class-public-text-batch1 & Supplement §22)"
+    },
+    "crusader_blades_of_the_crusade": {
+      "displayName": "Blades of the Crusade",
+      "legacyName": "Blades of the Holy Crusade",
+      "classId": "crusader",
+      "source": "Canonical spell ID crusader_blades_of_the_crusade restored (drops non-canon RL 'Holy')"
+    },
+    "martyr_martyrs_pyre": {
+      "displayName": "Martyr's Pyre",
+      "legacyName": "Martyr's Holy Pyre",
+      "classId": "martyr",
+      "source": "Canonical spell ID martyr_martyrs_pyre restored (drops non-canon RL 'Holy')"
+    },
+    "lunarch_avatar_of_the_dead_moon": {
+      "displayName": "Avatar of the Dormant Moon",
+      "legacyName": "Avatar of the Dead Moon",
+      "classId": "lunarch",
+      "source": "Lore Supplement §20 canon ('Not a confirmed dead moon — dormant daughter of Aex/Aethil')"
+    },
+    "warden_glaive_storm": {
+      "displayName": "Glaive Storm",
+      "legacyName": "Iron Storm",
+      "classId": "warden",
+      "source": "Canonical spell ID warden_glaive_storm & Lore Vault CP31-32 elusive glaive identity (overwritten by rejected Iron Jailer pass)"
+    },
+    "warden_umbral_assault": {
+      "displayName": "Umbral Assault",
+      "legacyName": "Chained Shadow Assault",
+      "classId": "warden",
+      "source": "Canonical spell ID warden_umbral_assault & Lore Vault CP31-32 elusive spectral identity (overwritten by rejected grafted-chain pass)"
+    }
+  }
+}

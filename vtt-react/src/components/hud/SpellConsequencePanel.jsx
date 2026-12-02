@@ -4,16 +4,23 @@ import useGameStore from '../../store/gameStore';
 import useCharacterStore from '../../store/characterStore';
 import useCharacterTokenStore from '../../store/characterTokenStore';
 import useCreatureStore from '../../store/creatureStore';
+import useInventoryStore from '../../store/inventoryStore';
 import useSpellAoEStore from '../../store/spellAoEStore';
 import { refOf, selectOwnerAttachment } from '../../services/actorConsequenceService';
-import { supportSpell, digitalRoll, recordRoll, affordable, sourcePools, describeClassPublic, classRiderPlan, spellReceipt } from '../../services/spellConsequence';
+import { supportSpell, digitalRoll, recordRoll, affordable, sourcePools, actorHpValues, describeClassPublic, classRiderPlan, spellReceipt, classifySpellDefenses,
+  hasValidClassPayment, formatClassPriceNote, buildCostDisclosure, evaluateClassCast } from '../../services/spellConsequence';
 import { branches as classBranches, branchLines as classBranchLines } from '../../services/classEffect';
+import { calculateDamageBreakdown, formatDamageBreakdownText, tierDisplayLabel } from '../../services/damageSettlement';
+import { useWeaponStrikeStore, loadStrikeData } from '../../services/weaponStrikeService';
 import { sameExactRef } from '../../services/featherSlash';
 import { useSpellConsequenceStore, closeOwnerPanel, ownerSource, sendSpellApproval, checkSpellApproval, withdrawSpellApproval, reapproveSpell,
-  restoreOwnerStatus, refreshSpellApprovals, gmAcceptSpell, gmDeclineSpell, gmCheckSpellCommand, markSpellReconciled, readTargetRelationship } from '../../services/spellConsequenceService';
+  restoreOwnerStatus, refreshSpellApprovals, gmAcceptSpell, gmDeclineSpell, gmCheckSpellCommand, markSpellReconciled, readTargetRelationship,
+  dismissGmStatus, dismissOwnerStatus } from '../../services/spellConsequenceService';
 import { loadLatestSpell, unresolvedSpell } from '../../services/spellConsequenceCustody';
 import { spellDraftContext, loadSpellDraft, loadDiscardedSpellDrafts, saveSpellDraft, discardSpellDraft } from '../../services/spellConsequenceService';
 import { describeDraft, sameDraftContext, planarFeet, formatFeet, pickKey } from '../../services/targetPick';
+import { resolveChainSequence, hopExpectation } from '../../services/chainPropagation';
+import { refKey as resolverRefKey, sameRef as resolverSameRef, isTokenHidden as resolverIsHidden, planarDistanceFeet, EPSILON_RANGE } from '../../services/targetResolver';
 import { radiantPreviewProfile, classifyAreaTokens } from '../../services/areaPreview';
 import { useCombatFeedStore, actorKey } from '../../services/acceptedResultFeed';
 import { captureActorDelivery } from '../../services/actorProjectionOrder';
@@ -24,14 +31,17 @@ import './SpellConsequencePanel.css';
 import TriggerOfferPanel from './TriggerOfferPanel';
 import PassiveActivationPanel from './PassiveActivationPanel';
 import PlacedEffectPanel from './PlacedEffectPanel';
-import { actionId, readFormula as readAuthoredFormula, definitionSummary, FORMULA_CAPABILITY, isFormula, isFormulaBundle, isArea, MAX_AREA_TARGETS, tokenFootprintForArea, evaluateLowestHealthCandidates } from '../../services/authoredAbility';
+import { actionId, readFormula as readAuthoredFormula, definitionSummary, FORMULA_CAPABILITY, isFormula, isFormulaBundle, isArea, isChain, TWO_TARGET_CAPABILITY, isTwoTarget, MAX_AREA_TARGETS, tokenFootprintForArea, evaluateLowestHealthCandidates } from '../../services/authoredAbility';
+import { installedEntries } from '../../services/authoredAbilityRegistry';
+import { checkVerbalSomaticRequirements } from '../../services/spellMaterialPolicy';
+import { buildSpellComponentFeedback } from '../../services/spellComponentFeedback';
 import { describe as describeEffect, conditionLabel, policyText, conditionPlan, combinationText, pcConsent, consentText, saveOf, critGateOf, isCriticalRoll, branchLines as effectBranchLines, branchesFor as effectBranches } from '../../services/authoredEffect';
 import { manualText as saveManualText } from '../../services/saveBranch';
 import { describe as describeDirectSave, branchLines as directSaveLines, appliedAmount as directSaveApplied, policyRefusal as directSavePolicyRefusal, BRANCHES as DIRECT_SAVE_BRANCHES } from '../../services/directSave';
 import { resolveQuickDrawOutcome, validateFlowCheckRoll, FLOW_MIN, FLOW_MAX } from '../../services/hunterFlow';
 import { movementSpeedBreakdown, movementBreakdownText, movementBaseSpeed } from '../../utils/conditionUtils';
 import { refreshAuthoredAbilities, changeAuthoredAdmission, routeSpellCast } from '../../services/spellConsequenceService';
-import { creatureAttempt, saveCreatureRoll, prepareCreatureAbility, cancelCreatureAbility, revalidateCreatureContext } from '../../services/spellConsequenceService';
+import { creatureAttempt, saveCreatureRoll, prepareCreatureAbility, cancelCreatureAbility, cancelPendingCreatureApproval, revalidateCreatureContext } from '../../services/spellConsequenceService';
 import { saveCreatureResolution } from '../../services/spellConsequenceService';
 import { STUNNED, ATTRIBUTE, DAMAGE_REDUCTION, tickScheduleText, isStunned, isMovementModifier, isAttributeModifier, attributeModifierOf, attributeModifierTotals, attributeName, isDamageReductionModifier, damageReductionModifierOf, damageReductionTotal, expiryLabel } from '../../services/sharedConditionProfile';
 import { designateVoluntaryCondition, respondToVoluntaryCondition, retainedTargetResponses } from '../../services/spellConsequenceService';
@@ -41,6 +51,44 @@ import { HEALTH_CAPABILITY, DETERMINISTIC_CAPABILITY, OUTCOME_CAPABILITY, CHANNE
 import { describe as describeChanneled } from '../../services/authoredChanneled';
 import { rollOutcomeDie, flipOutcomeCoins, rollBranchEffect } from '../../services/randomOutcomeSource';
 import { resolveBranch, readBranchFormula, describeMatcher, describeBranchEffect } from '../../services/randomOutcome';
+import { evaluateEquippedItemEligibility, ITEM_GRANT_INELIGIBLE_CODES } from '../../services/itemAbilityEligibility';
+import { getSlotDisplayName } from '../../utils/equipmentUtils';
+import { getSpellDisplayName } from '../../utils/spellDisplayNames';
+
+const handleDismissGmStatus = (id) => {
+  if (typeof dismissGmStatus === 'function') return dismissGmStatus(id);
+  useSpellConsequenceStore.setState(current => {
+    const next = { ...(current.gmStatus || {}) };
+    delete next[id];
+    return { gmStatus: next };
+  });
+};
+
+const handleDismissOwnerStatus = () => {
+  if (typeof dismissOwnerStatus === 'function') return dismissOwnerStatus();
+  useSpellConsequenceStore.setState({ ownerStatus: null });
+};
+/** Exact terms captured in an approval. The card keeps showing these even after a later
+ * admitted revision replaces or withdraws the version it was submitted against. */
+const approvalRefLabel = ref => ref ? `${ref.tokenId}/${ref.instanceId || '—'}` : '—';
+export function submittedTermsLine(approval) {
+  if (!approval) return null;
+  const parts = [];
+  if (approval.roll?.reading) {
+    parts.push(`${approval.roll.reading}${Number.isFinite(approval.roll.total) ? ` = ${approval.roll.total}` : ''}`);
+  }
+  if (approval.rollHealth) parts.push(`caster HP ${approval.rollHealth.current}/${approval.rollHealth.max}`);
+  if (Array.isArray(approval.spell?.damageTypes) && approval.spell.damageTypes.length) {
+    parts.push(approval.spell.damageTypes.join('/'));
+  }
+  if (hasValidPrice(approval.price)) parts.push(`${approval.price.ap} AP / ${approval.price.mana} mana`);
+  if (hasValidClassPayment(approval.classPayment)) parts.push(formatClassPriceNote(approval.classPayment));
+  const targets = Array.isArray(approval.targets)
+    ? approval.targets.map(approvalRefLabel).join(', ')
+    : approvalRefLabel(approval.target);
+  return `${getSpellDisplayName(approval.spell) || 'Spell'} · ${parts.filter(Boolean).join(' · ')} · source ${approvalRefLabel(approval.source)} → target ${targets}`;
+}
+
 // Effect cooldowns: the cooldown controls reuse only; the applied effect keeps its own lifetime (copy only, no rule).
 export const cooldownSeparation = condition => condition?.kind === 'periodic'
   ? ' Separate from the periodic effect: its ticks keep their own count, and removing the effect or resolving its last tick does not release the cooldown.'
@@ -51,38 +99,7 @@ const ref = value => value ? `${value.kind}:${value.mapId}:${value.tokenId}` : '
 // Owner selection retains the incarnation and canonical ownership, not just the map slot.
 const ownerTargetKey = value => value ? JSON.stringify(value) : '';
 const hasValidPrice = price => !!price && Number.isSafeInteger(price.ap) && price.ap >= 0 && Number.isSafeInteger(price.mana) && price.mana >= 0;
-const hasValidClassPayment = payment => {
-  if (!payment) return true;
-  if (!payment.domain || !payment.price) return false;
-  if (payment.domain === 'musicalNotes' || payment.domain === 'elementalSpheres') {
-    return Array.isArray(payment.price.costs) && Array.isArray(payment.price.gains);
-  }
-  if (payment.domain === 'devotionGauge') {
-    return [payment.price.cost, payment.price.gain, payment.price.required].every(v => Number.isSafeInteger(v) && v >= 0);
-  }
-  if (payment.domain === 'hunterFlow') {
-    return payment.price?.kind === 'flow-check';
-  }
-  return false;
-};
-const classPriceNote = payment => {
-  if (!hasValidClassPayment(payment) || !payment) return '';
-  if (payment.domain === 'musicalNotes') {
-    return ` · ${payment.price.costs.length} Musical Notes spent (${payment.price.costs.join(', ') || 'none'}); ${payment.price.gains.length} gained (${payment.price.gains.join(', ') || 'none'})`;
-  }
-  if (payment.domain === 'elementalSpheres') {
-    return ` · ${payment.price.costs.length} Elemental Sphere${payment.price.costs.length === 1 ? '' : 's'} spent (${payment.price.costs.join(', ') || 'none'}); ${payment.price.gains.length} gained (${payment.price.gains.join(', ') || 'none'})`;
-  }
-  if (payment.domain === 'devotionGauge') {
-    return ` · Devotion cost ${payment.price.cost} (requires ${payment.price.required}), gain ${payment.price.gain}`;
-  }
-  if (payment.domain === 'hunterFlow') {
-    const before = payment.before?.flow ?? payment.beforePublic?.current;
-    const after = payment.after?.flow ?? payment.afterPublic?.current;
-    return ` · 2d6 Flow check (Flow ${before ?? '?'} → ${after ?? '?'})`;
-  }
-  return '';
-};
+const classPriceNote = payment => formatClassPriceNote(payment);
 function poolInsufficiencyReasons(pools, price) {
   if (!hasValidPrice(price)) return [];
   if (!pools) return ['Caster AP and mana pools are unavailable.'];
@@ -144,6 +161,19 @@ function ownerPaymentState(status) {
       nextAction: 'The old approval is retained as history and will not be re-sent.'
     };
   }
+  if (phase === 'closed') {
+    const closedCode = status?.latest?.closedCode || status?.closedCode || null;
+    if (closedCode && ITEM_GRANT_INELIGIBLE_CODES.includes(closedCode)) {
+      return {
+        stateLabel: 'Stale / closed — no payment was recorded',
+        nextAction: 'Equip an eligible item copy and submit a fresh cast from that item or the Action Bar.'
+      };
+    }
+    return {
+      stateLabel: 'Refused / closed — no payment was recorded',
+      nextAction: 'Review the response above and address any blocker before approving again (your recorded roll, if any, is preserved).'
+    };
+  }
   return {
     stateLabel: 'Refused / closed — no payment was recorded',
     nextAction: 'Review the response above and address any blocker before approving again (your recorded roll, if any, is preserved).'
@@ -154,12 +184,14 @@ function gmPaymentState(state, targetProposal) {
   if (phase === 'unknown') return { stateLabel: 'Outcome unknown — payment not yet established', detail: 'Check this same command; it will not be rebuilt or paid twice.' };
   if (phase === 'unresolved') return { stateLabel: 'Outcome unresolved — payment may have been applied', detail: 'Reconcile with the table before acting again.' };
   if (phase === 'accepted') return { stateLabel: 'Accepted and paid', detail: state.message };
+  if (phase === 'closed') return { stateLabel: 'Stale / closed — no payment was recorded', detail: state.message };
   if (['declined', 'refused', 'reapproval'].includes(phase)) return { stateLabel: 'Refused / closed — no payment was recorded', detail: state.message };
   if (targetProposal?.withdrawn) return { stateLabel: 'Target acceptance withdrawn — not paid', detail: 'Decline/close this attempt; no payment was recorded.' };
   if (targetProposal && !targetProposal.accepted) return { stateLabel: 'Awaiting target & GM consent — not yet paid', detail: 'Nothing is spent until target acceptance and GM confirmation.' };
   return { stateLabel: 'Awaiting GM consent — not yet paid', detail: 'Nothing is spent until GM confirmation.' };
 }
-function gmCardBadge(state, targetProposal) {
+function gmCardBadge(state, targetProposal, staleReason = null) {
+  if (staleReason) return { kind: 'action', text: 'Approval stale — item ineligible' };
   const phase = state?.phase;
   if (phase === 'unknown') return { kind: 'action', text: 'Outcome unknown — check command' };
   if (phase === 'unresolved') return { kind: 'action', text: 'Unresolved — manual reconciliation' };
@@ -170,6 +202,9 @@ function gmCardBadge(state, targetProposal) {
 function GmPaymentSummary({ approval, state, targetProposal, label }) {
   const priceOk = hasValidPrice(approval?.price) && hasValidClassPayment(approval?.classPayment);
   const gmState = gmPaymentState(state, targetProposal);
+  const disclosure = approval?.classPayment && hasValidClassPayment(approval.classPayment)
+    ? buildCostDisclosure({ price: approval.price, classPayment: approval.classPayment, viewer: 'public' })
+    : null;
   return (
     <div className="p9-payment-summary">
       <p>
@@ -177,6 +212,7 @@ function GmPaymentSummary({ approval, state, targetProposal, label }) {
           ? <>{label}: {approval.price.ap} AP · {approval.price.mana} mana (temporary first){classPriceNote(approval.classPayment)}{approval.classPayment ? ` · class ${describeClassPublic(approval.classPayment.beforePublic)} → ${describeClassPublic(approval.classPayment.afterPublic)}` : ''}</>
           : <span className="p9-diagnostic">Authoritative payment terms unavailable; no total is invented.</span>}
       </p>
+      {disclosure?.privacyNote && <p className="p9-meta">{disclosure.privacyNote}</p>}
       <p><strong>Payment status:</strong> {gmState.stateLabel}</p>
       {approval?.triggerOfferId && <p>Triggered follow-up: normal cost still applies.</p>}
     </div>
@@ -323,6 +359,40 @@ function relationshipOptionSuffix(restriction, relEntry) {
   return ` · ${relEntry.value} (requires ${restriction})`;
 }
 
+/** PROP-CHAIN-1 owner preview: the ordered targets this one roll and one payment would reach, nearest eligible visible enemy per hop.
+ * Exact distance ties are the GM's to decide; the owner proposes one tied target and the GM confirms it. */
+function ChainOrderPreview({ plan, terms, roll, nameFor, onPickTie, disabled, loading, failed, onRetry }) {
+  const feet = value => (Math.round(value * 10) / 10).toString();
+  if (loading) return <p className="p9-note" role="status">Checking authoritative target relationships before ordering the chain…</p>;
+  if (failed) return <div className="p9-diagnostic" role="alert"><p>Could not verify target relationships for the chain order.</p><button type="button" disabled={disabled} onClick={onRetry}>Retry relationship check</button></div>;
+  if (!plan) return <p className="p9-note" role="status">Choose the primary visible enemy in range. The next targets are found automatically: the nearest eligible visible enemy, up to {terms.maxJumps} more, each within {terms.hopRangeFeet} ft of the previous target.</p>;
+  if (!plan.ok) return <p className="p9-diagnostic" role="alert">{plan.reason || 'This chain cannot be ordered right now.'} Nothing submitted.</p>;
+  const pendingTies = plan.hops.filter(hop => hop.tied && !hop.chosenByOwner);
+  return <div className="p9-chain-order" role="group" aria-label="Chain target order">
+    <p className="p9-note"><strong>Ordered chain ({plan.hops.length} target{plan.hops.length === 1 ? '' : 's'}):</strong> one roll, one payment. Falloff {terms.decayPercent}% per hop from the original roll, rounded down; the GM then settles each target's own defenses.</p>
+    <ol>
+      {plan.hops.map(hop => {
+        const proposed = roll ? hopExpectation(roll.total, hop.hopIndex, terms.decayPercent, true).proposedAmount : null;
+        return <li key={`${hop.hopIndex}:${hop.key}`} aria-label={`Chain target ${hop.hopIndex + 1}`}>
+          <strong>{hop.hopIndex === 0 ? 'Primary' : `Hop ${hop.hopIndex}`}: {nameFor(hop.ref)}</strong>
+          {' '}· {feet(hop.distanceFeet)} ft {hop.hopIndex === 0 ? 'from you' : 'from the previous target'}
+          {proposed !== null ? ` · proposed ${proposed} if the primary is hit` : ''}
+          {hop.tied && <div className="p9-diagnostic" role="status">
+            <p>Exact tie at {feet(hop.distanceFeet)} ft among {hop.tiedRefs.length} eligible enemies. The GM decides ties: propose one and the GM confirms it.</p>
+            <label>Tied target for hop {hop.hopIndex} <select value={hop.chosenByOwner ? hop.key : ''} disabled={disabled} onChange={event => { const ref = hop.tiedRefs.find(r => resolverRefKey(r) === event.target.value); if (ref) onPickTie(hop.hopIndex, ref); }}>
+              <option value="">Choose a tied target</option>
+              {hop.tiedRefs.map(ref => <option key={resolverRefKey(ref)} value={resolverRefKey(ref)}>{nameFor(ref)}</option>)}
+            </select></label>
+          </div>}
+        </li>;
+      })}
+    </ol>
+    {plan.hops.length < 1 + terms.maxJumps && <p className="p9-meta">The chain stops after {plan.hops.length}: no further eligible visible enemy is within {terms.hopRangeFeet} ft of the last target.</p>}
+    {pendingTies.length > 0 && <p className="p9-diagnostic" role="alert">Choose a tied target for hop{pendingTies.length === 1 ? '' : 's'} {pendingTies.map(hop => hop.hopIndex).join(', ')} before approving.</p>}
+    <p className="p9-meta">If the order changes before the GM confirms, nothing is spent and you approve the new order again with the same roll.</p>
+  </div>;
+}
+
 /** Owner: explicit target, one recorded roll, approved price. Nothing is spent here. */
 function OwnerPanel() {
   const owner = useSpellConsequenceStore(value => value.owner);
@@ -332,6 +402,7 @@ function OwnerPanel() {
   const relationshipRevision = useSpellConsequenceStore(value => (roomId && value.relationshipRevisions && Object.prototype.hasOwnProperty.call(value.relationshipRevisions, roomId)) ? value.relationshipRevisions[roomId] : (value.relationshipRevision || 0));
   const character = useCharacterStore(value => value);
   const characters = useCharacterTokenStore(value => value.characterTokens);
+  const localInventoryItems = useInventoryStore(value => value.items);
   const combat = useSharedConditionStore(value => value.combat);
   const creatures = useCreatureStore(value => value.creatureTokens);
   const creatureDefs = useCreatureStore(value => value.creatures);
@@ -343,6 +414,8 @@ function OwnerPanel() {
   const [areaOrigin, setAreaOrigin] = useState(null);
   const [areaTarget, setAreaTarget] = useState(null);
   const [physical, setPhysical] = useState({});
+  const [twoTargetKeys, setTwoTargetKeys] = useState({ damage: '', healing: '' });
+  const [twoTargetPhysical, setTwoTargetPhysical] = useState({ damage: {}, healing: {} });
   const [flowDice, setFlowDice] = useState({ mode: 'physical', die1: '', die2: '' });
   const [outcomePhysical, setOutcomePhysical] = useState({ face: '', flips: [] });
   const [busy, setBusy] = useState(false);
@@ -363,21 +436,43 @@ function OwnerPanel() {
     const match = owner && draft?.context?.spellId === owner.spellId;
     setTargetKey(match ? draft.targetKey || '' : '');
     setTargetKeys(match && Array.isArray(draft.targetKeys) ? draft.targetKeys : []);
+    setTwoTargetKeys(match && draft.twoTargetKeys ? { damage: draft.twoTargetKeys.damage || '', healing: draft.twoTargetKeys.healing || '' } : { damage: '', healing: '' });
     setAreaOrigin(match && draft.areaOrigin ? draft.areaOrigin : null);
     setAreaTarget(match && draft.areaTarget ? draft.areaTarget : null);
-    setPhysical({}); setOutcomePhysical({ face: '', flips: [] }); setFlowDice({ mode: 'physical', die1: '', die2: '' }); setError('');
+    setPhysical({}); setTwoTargetPhysical({ damage: {}, healing: {} }); setOutcomePhysical({ face: '', flips: [] }); setFlowDice({ mode: 'physical', die1: '', die2: '' }); setError('');
   }, [owner]);
   useEffect(() => {
     if (!owner) return undefined;
     const launcher = document.activeElement;
     document.querySelector('.p9-panel button[aria-label="Close"]')?.focus();
     return () => { if (launcher?.isConnected) launcher.focus(); };
-  }, [owner]);
+  }, [owner?.spellId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const steppedAside = Boolean(picking || (aoeSession?.placing && aoeSession?.action?.id === owner?.spellId));
+  const wasSteppedAsideRef = useRef(false);
+  useEffect(() => {
+    if (wasSteppedAsideRef.current && !steppedAside && owner) {
+      document.querySelector('.p9-panel button[aria-label="Close"]')?.focus();
+    }
+    wasSteppedAsideRef.current = steppedAside;
+  }, [steppedAside, owner]);
   useSpellConsequenceStore(s => s.registryRevision);
-  const support = owner ? supportSpell({ id: owner.spellId }, character) : null;
+  const roomAuthoredEntries = useSpellConsequenceStore(s => (roomId && s.authoredRoomId === roomId ? s.authoredEntries : null)) || [];
+  // A pending/retained approval is bound to the exact revision it was submitted against.
+  // Do not let a later admitted revision silently replace the terms shown for that approval.
+  const submittedDefinitionId = status?.latest?.approval?.spell?.definitionId;
+  const ownerActionId = String(owner?.spellId || '').startsWith('authored:');
+  const supportId = submittedDefinitionId && (owner?.spellId === submittedDefinitionId || !ownerActionId)
+    ? submittedDefinitionId
+    : owner?.spellId;
+  const support = owner ? supportSpell({ id: supportId }, character) : null;
+  const matchedAuthoredEntry = support?.definitionId || owner?.spellId
+    ? roomAuthoredEntries.find(e => actionId(e.definitionRef) === support?.definitionId || actionId(e.definitionRef) === owner?.spellId) || null
+    : null;
   const source = owner ? ownerSource() : { token: null, ref: null, mapId: null, error: null };
   const all = [...characters, ...creatures];
   const area = support?.isArea === true;
+  const chain = support?.isChain === true;
+  const twoTarget = support?.isTwoTarget === true;
   const isOutcomeSpell = support?.isOutcome === true;
   const condition = support?.kind === 'condition', composed = support?.kind === 'class-effect', bundle = support?.kind === 'effect', channeled = support?.isChanneled === true || support?.kind === 'channeled', needsRoll = channeled ? false : bundle ? !!(support.effectTerms && support.effectTerms.direct) : !condition;
   const deterministic = support?.definitionHash?.startsWith(`${DETERMINISTIC_CAPABILITY}/`) === true;
@@ -392,14 +487,21 @@ function OwnerPanel() {
     (selfHealing ? sameExactRef(refOf(token), source.ref) && refOf(token).kind === 'character' && token.state?.actorContract?.primary
       : (!(condition || bundle || composed || pcHealing || area || authoredImmediate || channeled) || !sameExactRef(refOf(token), source.ref)) &&
         (pcHealing ? refOf(token).kind === 'character' && token.state.actorContract.primary
-          : composed || formula || area || isOutcomeSpell || channeled || support?.saveTerms || support?.isHunterFlow ? refOf(token).kind === 'creature'
-            : bundle ? refOf(token).kind === 'creature' || (!cooldownRoute && !support.classPaymentSpec && token.state.actorContract.primary && pcConsent(support.effectTerms, 'character').ok)
-              : refOf(token).kind === 'creature' || token.state.actorContract.primary))) : [];
+          : twoTarget ? !sameExactRef(refOf(token), source.ref) && (refOf(token).kind === 'creature' ||
+            (refOf(token).kind === 'character' && token.state.actorContract.primary))
+            : composed || formula || area || chain || isOutcomeSpell || channeled || support?.saveTerms || support?.isHunterFlow ? refOf(token).kind === 'creature'
+              : bundle ? refOf(token).kind === 'creature' || (!cooldownRoute && !support.classPaymentSpec && token.state.actorContract.primary && pcConsent(support.effectTerms, 'character').ok)
+                : refOf(token).kind === 'creature' || token.state.actorContract.primary))) : [];
+  const twoTargetDamageCandidates = twoTarget ? candidates.filter(token => refOf(token).kind === 'creature') : candidates;
+  const twoTargetHealingCandidates = twoTarget ? candidates.filter(token => refOf(token).kind === 'creature' || refOf(token).kind === 'character') : candidates;
   // M6A: visibility filter before any preview/candidate classification; GM visibility never authorizes owner disclosure.
   const visibleForOwner = (r, token) =>
     !isHiddenFromOwner(token) &&
     (useCombatFeedStore.getState().rendered[actorKey(r)] || 0) > 0;
-  const isLineArea = area && support?.areaTerms?.aoeShape === 'line';
+  const areaShape = area ? (support?.areaTerms?.aoeShape || 'circle') : null;
+  const isLineArea = areaShape === 'line';
+  const isConeArea = areaShape === 'cone';
+  const isDirectionalArea = isLineArea || isConeArea;
   const areaEntries = owner && support?.supported && area && source.token ? all.map(token => {
     const r = refOf(token);
     const catalog = area && token?.state?.actorContract && !token.size && !token.footprint && !token.stats?.size && roomGameState
@@ -411,24 +513,27 @@ function OwnerPanel() {
       footprint: () => r?.kind === 'character' ? { width: 1, height: 1 } : tokenFootprintForArea(token, catalog)
     };
   }) : [];
-  // Creator rule (2026-11-19): a Line starts at the caster's current position; no stale preview or saved origin is reused.
-  const activeOrigin = isLineArea && source.token?.position ? source.token.position
+  // X04 / D-LINE-1: a directional area starts at the caster's current centre; no stale preview or saved origin is reused.
+  const activeOrigin = isDirectionalArea && source.token?.position ? source.token.position
     : owner && aoeSession?.action?.id === owner.spellId && aoeSession?.origin ? aoeSession.origin : areaOrigin;
   const activeTarget = owner && aoeSession?.action?.id === owner.spellId && aoeSession?.target ? aoeSession.target : areaTarget;
-  const radiusWorld = area && !isLineArea && Number.isFinite(gridSize) && Number.isFinite(feetPerTile) && feetPerTile > 0
+  const radiusWorld = area && !isDirectionalArea && Number.isFinite(gridSize) && Number.isFinite(feetPerTile) && feetPerTile > 0
     ? support.areaTerms.radiusFeet / feetPerTile * gridSize : 0;
   const lengthWorld = isLineArea && Number.isFinite(gridSize) && Number.isFinite(feetPerTile) && feetPerTile > 0
     ? support.areaTerms.lengthFeet / feetPerTile * gridSize : 0;
   const widthWorld = isLineArea && Number.isFinite(gridSize) && Number.isFinite(feetPerTile) && feetPerTile > 0
     ? support.areaTerms.widthFeet / feetPerTile * gridSize : 0;
+  const coneRangeWorld = isConeArea && Number.isFinite(gridSize) && Number.isFinite(feetPerTile) && feetPerTile > 0
+    ? support.areaTerms.rangeFeet / feetPerTile * gridSize : 0;
   const classifiedArea = owner && support?.supported && area && source.ref ? classifyAreaTokens(areaEntries, {
     visible: visibleForOwner,
-    aoeShape: isLineArea ? 'line' : 'circle',
+    aoeShape: isLineArea ? 'line' : isConeArea ? 'cone' : 'circle',
     origin: activeOrigin,
     target: activeTarget,
     radius: radiusWorld,
     length: lengthWorld,
     width: widthWorld,
+    range: coneRangeWorld,
     gridSize,
     offsetX: gridOffsetX,
     offsetY: gridOffsetY,
@@ -437,7 +542,7 @@ function OwnerPanel() {
   }) : [];
   const areaCreatureCandidates = classifiedArea.filter(item => item.eligibleCreature);
   const restriction = support?.targetingRestriction || support?.areaTerms?.restriction || null;
-  const needsRelationshipCheck = typeof readTargetRelationship === 'function' && (restriction === 'ally' || restriction === 'enemy');
+  const needsRelationshipCheck = typeof readTargetRelationship === 'function' && (twoTarget || restriction === 'ally' || restriction === 'enemy');
   const rawRefsToQuery = owner && support?.supported && needsRelationshipCheck && roomId && source.ref && !source.error
     ? (area ? areaCreatureCandidates.map(item => item.ref) : candidates.map(token => refOf(token)))
       .filter(r => r && !sameExactRef(r, source.ref))
@@ -490,7 +595,7 @@ function OwnerPanel() {
   const ctx = owner && source.ref ? spellDraftContext({ characterId: character.currentCharacterId, sourceRef: source.ref, spellId: owner.spellId }) : null;
   const relEntriesForSync = relState.scopeKey === scopeKey ? relState.entries : {};
   const lineAimEps = Number.isFinite(gridSize) && gridSize > 0 ? gridSize * 1e-8 : 1e-6;
-  const autoLineCandidates = isLineArea && activeOrigin && activeTarget &&
+  const autoDirectionalCandidates = isDirectionalArea && activeOrigin && activeTarget &&
     Math.hypot(activeTarget.x - activeOrigin.x, activeTarget.y - activeOrigin.y) > lineAimEps &&
     (!needsRelationshipCheck || !areaCreatureCandidates.some(item => item.status === 'candidate' && relEntriesForSync[ownerTargetKey(item.ref)]?.status === 'loading'))
     ? areaCreatureCandidates.filter(item =>
@@ -498,22 +603,22 @@ function OwnerPanel() {
       (!needsRelationshipCheck || relEntriesForSync[ownerTargetKey(item.ref)]?.value === restriction)
     ).map(item => pickKey(item.ref))
     : null;
-  const autoLineKeysSig = autoLineCandidates ? JSON.stringify(autoLineCandidates) : '';
+  const autoDirectionalKeysSig = autoDirectionalCandidates ? JSON.stringify(autoDirectionalCandidates) : '';
   useEffect(() => {
-    if (!owner || !isLineArea || !autoLineCandidates) return;
+    if (!owner || !isDirectionalArea || !autoDirectionalCandidates) return;
     if (unresolvedSpell(loadLatestSpell())) return;
-    if (JSON.stringify(targetKeys) !== autoLineKeysSig) {
-      setTargetKeys(autoLineCandidates);
+    if (JSON.stringify(targetKeys) !== autoDirectionalKeysSig) {
+      setTargetKeys(autoDirectionalCandidates);
       const latestDraft = loadSpellDraft();
       const matchDraft = latestDraft && ctx && sameDraftContext(latestDraft.context, ctx) ? latestDraft : null;
       if (matchDraft) {
         try {
-          saveSpellDraft({ context: ctx, label: matchDraft.label, roll: matchDraft.roll, targetKey: '', targetKeys: autoLineCandidates, areaOrigin: activeOrigin, areaTarget: activeTarget });
+          saveSpellDraft({ context: ctx, label: matchDraft.label, roll: matchDraft.roll, targetKey: '', targetKeys: autoDirectionalCandidates, areaOrigin: activeOrigin, areaTarget: activeTarget });
         } catch (_) { /* ignore draft sync error */ }
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, isLineArea, autoLineKeysSig]);
+  }, [owner, isDirectionalArea, autoDirectionalKeysSig]);
   const isLowestHpTarget = !area && support?.targetingSelectionMethod === 'lowest_health' && Number.isFinite(support?.targetingRangeFeet) && support.targetingRangeFeet > 0;
   const lowestHpCreatures = isLowestHpTarget ? candidates.filter(token => refOf(token)?.kind === 'creature') : [];
   const lowestHpRelLoading = isLowestHpTarget && needsRelationshipCheck && lowestHpCreatures.some(token => !sameExactRef(refOf(token), source.ref) && relEntriesForSync[ownerTargetKey(refOf(token))]?.status === 'loading');
@@ -559,6 +664,31 @@ function OwnerPanel() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owner, isLowestHpTarget, lowestHpRelLoading, lowestHpRelError, lowestHpEval?.ok, lowestHpAllowedSig]);
+  // PROP-CHAIN-1: the ordered chain, found with the same B40 resolver the server re-runs at approval and again at confirmation.
+  const chainRelLoading = chain && needsRelationshipCheck && candidates.some(token => !sameExactRef(refOf(token), source.ref) && (!relEntriesForSync[ownerTargetKey(refOf(token))] || relEntriesForSync[ownerTargetKey(refOf(token))].status === 'loading'));
+  const chainRelError = chain && needsRelationshipCheck && !chainRelLoading && candidates.some(token => !sameExactRef(refOf(token), source.ref) && relEntriesForSync[ownerTargetKey(refOf(token))]?.status === 'error');
+  const chainPrimaryToken = chain ? candidates.find(token => ownerTargetKey(refOf(token)) === targetKey) : null;
+  const chainSubmitted = chain ? targetKeys.map(key => candidates.find(token => ownerTargetKey(refOf(token)) === key || pickKey(refOf(token)) === key)).filter(Boolean).map(token => refOf(token)) : [];
+  let chainPlan = null;
+  if (owner && chain && support?.supported && source.token && source.ref && chainPrimaryToken && !chainRelLoading && !chainRelError) {
+    try {
+      const seq = resolveChainSequence(support.chainTerms, refOf(chainPrimaryToken), {
+        sourceRef: source.ref,
+        sourceToken: source.token,
+        gridMetrics: { gridType: useGameStore.getState().gridType || 'square', gridSize, feetPerTile, offsetX: gridOffsetX, offsetY: gridOffsetY },
+        candidates: candidates.filter(token => !sameExactRef(refOf(token), source.ref)).map(token => {
+          const ref = refOf(token), hidden = isHiddenFromOwner(token);
+          return { key: resolverRefKey(ref), ref, kind: 'creature', token, position: token.position, currentHp: token.state?.currentHp, hidden, relationship: hidden ? undefined : relEntriesForSync[ownerTargetKey(ref)]?.value };
+        }),
+        submittedTargets: chainSubmitted
+      });
+      chainPlan = seq.ok
+        ? { ...seq, hops: seq.hops.map(hop => ({ ...hop, chosenByOwner: hop.tied && !!chainSubmitted[hop.hopIndex] && hop.tiedRefs.some(r => resolverSameRef(r, chainSubmitted[hop.hopIndex])) && resolverSameRef(chainSubmitted[hop.hopIndex], hop.ref) })) }
+        : seq;
+      if (chainPlan.ok && chainPlan.hops.some(hop => hop.tied && !hop.chosenByOwner)) chainPlan = { ...chainPlan, unresolvedTies: true };
+    } catch (e) { chainPlan = { ok: false, reason: e.message }; }
+  }
+  const chainReady = Boolean(chainPlan?.ok && !chainPlan.unresolvedTies);
   if (!owner) return null;
   const relEntries = relState.scopeKey === scopeKey ? relState.entries : {};
   const cooldownState = support?.cooldown?.type === COOLDOWN_TYPE && source.ref
@@ -585,20 +715,75 @@ function OwnerPanel() {
     areaCreatureCandidates.some(item => !sameExactRef(item.ref, source.ref) && relEntries[ownerTargetKey(item.ref)]?.status === 'error');
   const latest = loadLatestSpell();
   const pending = unresolvedSpell(latest);
-  const acceptedCandidate = (status?.phase === 'accepted' && status?.latest?.approval?.spell?.definitionId === owner?.spellId) ? status.latest.approval : (!status && latest?.phase === 'accepted' && latest?.approval?.spell?.definitionId === owner?.spellId ? latest.approval : null);
-  const acceptedApproval = acceptedCandidate && acceptedCandidate.approvalId !== owner?.priorAcceptedApprovalId ? acceptedCandidate : null;
-  const acceptedCurrent = Boolean(acceptedApproval);
-  const perform = async action => { setBusy(true); setError(''); try { await action(); } catch (e) { setError(e.message); } finally { setBusy(false); } };
   // P12C-B1 §2: the recorded roll lives in a draft bound to this owner, character, attachment and spell.
   const draft = loadSpellDraft(), draftHere = draft && ctx && sameDraftContext(draft.context, ctx) ? draft : null;
   const draftElsewhere = draft && !draftHere ? draft : null;
-  const statusApprovalForDraft = status?.latest?.approval && status.latest.approval.spell?.definitionId === owner?.spellId && status.latest.approval.approvalId !== owner?.priorAcceptedApprovalId ? status.latest.approval : null;
+  const acceptedCandidate = (status?.phase === 'accepted' && status?.latest?.approval?.spell?.definitionId === owner?.spellId) ? status.latest.approval : (!status && latest?.phase === 'accepted' && latest?.approval?.spell?.definitionId === owner?.spellId ? latest.approval : null);
+  const acceptedApproval = acceptedCandidate && acceptedCandidate.approvalId !== owner?.priorAcceptedApprovalId && !draftHere ? acceptedCandidate : null;
+  const acceptedCurrent = Boolean(acceptedApproval);
+  const perform = async action => { setBusy(true); setError(''); try { await action(); } catch (e) { setError(e.message); } finally { setBusy(false); } };
+  const statusApprovalForDraft = status?.latest?.approval && status.latest.approval.spell?.definitionId === owner?.spellId && status.latest.approval.approvalId !== owner?.priorAcceptedApprovalId && !draftHere ? status.latest.approval : null;
   const draftOutcome = draftHere?.outcome || (acceptedApproval && isOutcome(acceptedApproval) ? acceptedApproval.outcome : statusApprovalForDraft && isOutcome(statusApprovalForDraft) ? statusApprovalForDraft.outcome : null);
   const draftBranch = draftHere?.chosenBranch || (acceptedApproval && isOutcome(acceptedApproval) ? acceptedApproval.chosenBranch : statusApprovalForDraft && isOutcome(statusApprovalForDraft) ? statusApprovalForDraft.chosenBranch : null);
   const branchReading = isOutcomeSpell && draftBranch ? readBranchFormula(draftBranch.effect.formula) : null;
   const branchDeterministic = Boolean(isOutcomeSpell && branchReading && branchReading.dice.length === 0);
   const activeReading = isOutcomeSpell ? branchReading : support?.reading;
   const roll = acceptedCurrent ? acceptedApproval.roll : deterministic && support?.supported ? recordRoll('deterministic', support.reading, []) : branchDeterministic && draftBranch ? rollBranchEffect(draftBranch, { mode: 'digital' }) : draftHere?.roll || null;
+  const findTwoTarget = key => key ? candidates.find(token => ownerTargetKey(refOf(token)) === key || pickKey(refOf(token)) === key) || null : null;
+  const dmgTarget = twoTarget ? findTwoTarget(twoTargetKeys.damage || draftHere?.twoTargetKeys?.damage) : null;
+  const healTarget = twoTarget ? findTwoTarget(twoTargetKeys.healing || draftHere?.twoTargetKeys?.healing) : null;
+  const twoTargetRolls = acceptedCurrent && isTwoTarget(acceptedApproval) ? acceptedApproval.rolls : (draftHere?.rolls || null);
+  const dmgTwoRoll = twoTargetRolls?.damage || null;
+  const healTwoRoll = twoTargetRolls?.healing || null;
+  const chooseTwoTarget = (role, value) => {
+    setTwoTargetKeys(prev => {
+      const nextKeys = { damage: prev.damage || draftHere?.twoTargetKeys?.damage || '', healing: prev.healing || draftHere?.twoTargetKeys?.healing || '', [role]: value };
+      if (draftHere) {
+        try {
+          saveSpellDraft({ context: ctx, label: draftHere.label, roll: null, rolls: draftHere.rolls, targetKey: '', twoTargetKeys: nextKeys });
+        } catch (e) { setError(e.message); }
+      }
+      return nextKeys;
+    });
+  };
+  const recordTwoTargetRoll = (component, mode) => {
+    try {
+      const reading = support?.readings?.[component];
+      if (!reading) throw Error('Component formula reading unavailable.');
+      const value = mode === 'digital'
+        ? digitalRoll(reading)
+        : recordRoll('physical', reading, reading.dice.map((group, i) => Array.from({ length: group.count }, (_, j) => Number(twoTargetPhysical[component]?.[`${i}:${j}`]))));
+      const nextRolls = { ...(draftHere?.rolls || {}), [component]: value };
+      saveSpellDraft({ context: ctx, label: support.name, roll: null, rolls: nextRolls, targetKey: '', twoTargetKeys });
+      setError('');
+    } catch (e) { setError(e.message); }
+  };
+  const twoDmgRel = twoTarget && dmgTarget && needsRelationshipCheck ? relationshipReason('enemy', relEntries[ownerTargetKey(refOf(dmgTarget))]) : null;
+  const twoHealRel = twoTarget && healTarget && needsRelationshipCheck ? relationshipReason('ally', relEntries[ownerTargetKey(refOf(healTarget))]) : null;
+  const twoDmgFeet = twoTarget && source.token?.position && dmgTarget?.position ? planarFeet(source.token.position, dmgTarget.position, gridSize, feetPerTile) : null;
+  const twoHealFeet = twoTarget && source.token?.position && healTarget?.position ? planarFeet(source.token.position, healTarget.position, gridSize, feetPerTile) : null;
+  const twoDmgOutOfRange = Boolean(twoTarget && twoDmgFeet !== null && twoDmgFeet > support.twoTargetTerms.damage.targeting.rangeFeet + 1e-6);
+  const twoHealOutOfRange = Boolean(twoTarget && twoHealFeet !== null && twoHealFeet > support.twoTargetTerms.healing.targeting.rangeFeet + 1e-6);
+  const twoSameTarget = Boolean(twoTarget && dmgTarget && healTarget && sameExactRef(refOf(dmgTarget), refOf(healTarget)));
+  const pickTwoTarget = role => startTargetPick({
+    id: 'p9-spell',
+    label: `${support.name} (${role === 'damage' ? 'enemy damage' : 'ally healing'})`,
+    sourceRef: source.ref,
+    candidates: candidates.map(token => refOf(token)),
+    rangeFeet: support.twoTargetTerms[role].targeting.rangeFeet,
+    rangeLabel: `${support.twoTargetTerms[role].targeting.rangeFeet} ft ${support.twoTargetTerms[role].targeting.rangeType}`,
+    reasonFor: r => {
+      if (role === 'damage' && healTarget && sameExactRef(r, refOf(healTarget))) return 'Already selected as ally healing target.';
+      if (role === 'healing' && dmgTarget && sameExactRef(r, refOf(dmgTarget))) return 'Already selected as enemy damage target.';
+      if (needsRelationshipCheck && r) {
+        const rel = relationshipReason(role === 'damage' ? 'enemy' : 'ally', relEntries[ownerTargetKey(r)]);
+        if (rel && !rel.eligible) return rel.text;
+      }
+      return 'Choose a placed creature on your current map.';
+    },
+    onPick: value => chooseTwoTarget(role, ownerTargetKey(value)),
+    onCancel: () => {}
+  });
   const selectCandidates = isLowestHpTarget ? (lowestHpEval?.ok ? candidates.filter(token => lowestHpAllowedKeys.includes(ownerTargetKey(refOf(token)))) : []) : candidates;
   const ownerCritGate = bundle ? critGateOf(support.effectTerms) : null;
   const ownerCritMet = Boolean(ownerCritGate && roll && isCriticalRoll(roll));
@@ -628,7 +813,12 @@ function OwnerPanel() {
       saveSpellDraft({ context: ctx, label: support.name, roll: value, outcome: draftHere?.outcome, chosenBranch: draftHere?.chosenBranch, targetKey, targetKeys, areaOrigin, areaTarget }); setError('');
     } catch (e) { setError(e.message); }
   };
-  const chooseTarget = value => { setTargetKey(value); if (draftHere) { try { saveSpellDraft({ context: ctx, label: draftHere.label, roll: draftHere.roll, outcome: draftHere.outcome, chosenBranch: draftHere.chosenBranch, targetKey: value }); } catch (e) { setError(e.message); } } };
+  const saveChainChoice = (primaryKey, keys) => {
+    setTargetKey(primaryKey); setTargetKeys(keys);
+    if (draftHere) { try { saveSpellDraft({ context: ctx, label: draftHere.label, roll: draftHere.roll, targetKey: primaryKey, targetKeys: keys }); } catch (e) { setError(e.message); } }
+  };
+  const chooseChainTie = (hopIndex, ref) => saveChainChoice(targetKey, [...chainPlan.targetRefs.slice(0, hopIndex), ref].map(pickKey));
+  const chooseTarget = value => { if (chain) { const token = candidates.find(item => ownerTargetKey(refOf(item)) === value); return saveChainChoice(value, token ? [pickKey(refOf(token))] : []); } setTargetKey(value); if (draftHere) { try { saveSpellDraft({ context: ctx, label: draftHere.label, roll: draftHere.roll, outcome: draftHere.outcome, chosenBranch: draftHere.chosenBranch, targetKey: value }); } catch (e) { setError(e.message); } } };
   const overlappingCreatures = areaCreatureCandidates.filter(item =>
     item.status === 'candidate' &&
     (!needsRelationshipCheck || sameExactRef(item.ref, source.ref) ||
@@ -639,8 +829,8 @@ function OwnerPanel() {
   const selectedAreaRefs = area ? targetKeys.map(k => areaCreatureCandidates.find(item => pickKey(item.ref) === k)?.ref).filter(Boolean) : [];
   const unavailableAreaTargets = area && selectedAreaRefs.length !== targetKeys.length;
   const capacityExceeded = area && (targetKeys.length > maxAreaCap || overlappingCreatures.length > maxAreaCap);
-  const lineHasAim = !isLineArea || (!!activeOrigin && !!activeTarget && Math.hypot(activeTarget.x - activeOrigin.x, activeTarget.y - activeOrigin.y) > lineAimEps);
-  const circleHasOrigin = isLineArea || (!!activeOrigin && Number.isFinite(activeOrigin.x) && Number.isFinite(activeOrigin.y));
+  const directionalHasAim = !isDirectionalArea || (!!activeOrigin && !!activeTarget && Math.hypot(activeTarget.x - activeOrigin.x, activeTarget.y - activeOrigin.y) > lineAimEps);
+  const circleHasOrigin = isDirectionalArea || (!!activeOrigin && Number.isFinite(activeOrigin.x) && Number.isFinite(activeOrigin.y));
   const syncAreaDraft = (nextKeys, nextOrigin, nextTarget) => {
     setTargetKeys(nextKeys);
     if (nextOrigin !== undefined) setAreaOrigin(nextOrigin);
@@ -660,7 +850,7 @@ function OwnerPanel() {
     }
   };
   const toggleAreaTarget = keyStr => {
-    if (isLineArea) return;
+    if (isDirectionalArea) return;
     const next = targetKeys.includes(keyStr) ? targetKeys.filter(k => k !== keyStr) : [...targetKeys, keyStr];
     syncAreaDraft(next);
   };
@@ -670,12 +860,13 @@ function OwnerPanel() {
     if (!effOrigin || !Number.isFinite(effOrigin.x) || !Number.isFinite(effOrigin.y)) return;
     const nextClassified = classifyAreaTokens(areaEntries, {
       visible: visibleForOwner,
-      aoeShape: isLineArea ? 'line' : 'circle',
+      aoeShape: isLineArea ? 'line' : isConeArea ? 'cone' : 'circle',
       origin: effOrigin,
       target: effTarget,
       radius: radiusWorld,
       length: lengthWorld,
       width: widthWorld,
+      range: coneRangeWorld,
       gridSize,
       offsetX: gridOffsetX,
       offsetY: gridOffsetY,
@@ -701,7 +892,7 @@ function OwnerPanel() {
       action: previewAction,
       profile,
       sourceRef: source.ref,
-      initialOrigin: isLineArea ? { x: source.token.position.x, y: source.token.position.y } : activeOrigin || { x: source.token.position.x, y: source.token.position.y },
+      initialOrigin: isDirectionalArea ? { x: source.token.position.x, y: source.token.position.y } : activeOrigin || { x: source.token.position.x, y: source.token.position.y },
       initialTarget: activeTarget || null,
       origin: activeOrigin || { x: source.token.position.x, y: source.token.position.y },
       placing: true,
@@ -713,6 +904,7 @@ function OwnerPanel() {
   const rangeFeet = area ? Number(support?.areaTerms?.rangeFeet) : Number(support?.raw?.targetingConfig?.rangeDistance);
   const rangeLabel = Number.isFinite(rangeFeet) && rangeFeet > 0
     ? (isLineArea ? `area line ${support.areaTerms.lengthFeet}×${support.areaTerms.widthFeet} ft · starts at the caster`
+      : isConeArea ? `area 90° cone · ${rangeFeet}-ft reach · starts at the caster’s centre`
       : area ? `area circle ${support.areaTerms.radiusFeet}-ft radius · ${rangeFeet}-ft placement range`
       : `card range ${rangeFeet} ft (${support.raw?.targetingConfig?.rangeType || 'authored'})`)
     : '';
@@ -729,20 +921,57 @@ function OwnerPanel() {
   if (picking || (area && aoeSession?.placing && aoeSession?.action?.id === owner.spellId)) return null; // the panel steps aside while picking/placing on the map; its state is kept
   const ownerCandidates = all.filter(token => token.state?.actorContract?.primary && token.ownerUserId && refOf(token)?.characterId === character.currentCharacterId);
   const pools = source.token ? sourcePools(source.token) : null;
+  const itemGrant = owner.itemGrant || owner.origin?.itemGrant || null;
+  const itemEligibility = itemGrant ? evaluateEquippedItemEligibility({ equipment: character?.equipment, grant: itemGrant }) : null;
   const expectedClassDomain = support?.payment?.domain && support.payment.domain !== 'none';
   const classTermsOk = !expectedClassDomain || !support?.payment?.affordable || (!!support.payment.classPayment && hasValidClassPayment(support.payment.classPayment));
   const authoritativeTermsOk = !!support?.supported && hasValidPrice(support.price) && !!support.payment && classTermsOk;
   const blockers = [];
+  let componentRequirementBlocked = false;
   if (support?.supported && !pending) {
+    if (itemEligibility && !itemEligibility.eligible) blockers.push(itemEligibility.reason);
     if (!authoritativeTermsOk) blockers.push('Authoritative payment terms are unavailable; no total is invented.');
     if (source.error) blockers.push(source.error);
+    const componentCheck = checkVerbalSomaticRequirements({
+      components: support.components,
+      sourceToken: source.token,
+      conditions: source.token?.state?.conditions || [],
+      stage: 'approval'
+    });
+    if (!componentCheck.ok) {
+      blockers.push(componentCheck.reason);
+      componentRequirementBlocked = true;
+    }
+    const materialFeedback = Array.isArray(support.materials) && support.materials.length
+      ? buildSpellComponentFeedback({
+          materials: support.materials,
+          components: [],
+          conditions: source.token?.state?.conditions || [],
+          holdingsItems: localInventoryItems,
+          equipment: source.token?.character?.equipment || character?.equipment || null
+        })
+      : null;
+    if (materialFeedback && !materialFeedback.ok) {
+      blockers.push(...materialFeedback.blockers.map((blocker) => `${blocker.reason} ${blocker.nextStep}`));
+      componentRequirementBlocked = true;
+    }
     if (draftElsewhere) blockers.push('An unsent recorded roll is retained for another spell; cast it from that spell or discard it explicitly.');
     if (cooldownState?.blocked) blockers.push(cooldownState.label);
     if (!support.payment?.affordable) blockers.push(support.payment?.reason || 'Insufficient class resource.');
     blockers.push(...poolInsufficiencyReasons(pools, support.price));
-    if (area) {
-      if (isLineArea && !lineHasAim) blockers.push('Aim the line direction on the map first (it starts at the caster).');
-      if (!isLineArea && !circleHasOrigin) blockers.push('Place the circle on the map first.');
+    if (twoTarget) {
+      if (!dmgTarget) blockers.push(twoTargetKeys.damage ? 'Selected damage target is missing, replaced, or ineligible.' : 'Select an enemy creature target for the damage component.');
+      else if (twoDmgRel && !twoDmgRel.eligible) blockers.push(`Damage component: ${twoDmgRel.text}`);
+      else if (twoDmgOutOfRange) blockers.push(`Damage target is ${formatFeet(twoDmgFeet)} ft away (beyond ${support.twoTargetTerms.damage.targeting.rangeFeet} ft range).`);
+      if (!healTarget) blockers.push(twoTargetKeys.healing ? 'Selected healing target is missing, replaced, or ineligible.' : 'Select an ally creature target for the healing component.');
+      else if (twoHealRel && !twoHealRel.eligible) blockers.push(`Healing component: ${twoHealRel.text}`);
+      else if (twoHealOutOfRange) blockers.push(`Healing target is ${formatFeet(twoHealFeet)} ft away (beyond ${support.twoTargetTerms.healing.targeting.rangeFeet} ft range).`);
+      if (twoSameTarget) blockers.push('Damage and healing components must target two different creatures.');
+      if (!dmgTwoRoll) blockers.push(`Record the damage roll (${support.formulas.damage}) before approving.`);
+      if (!healTwoRoll) blockers.push(`Record the healing roll (${support.formulas.healing}) before approving.`);
+    } else if (area) {
+      if (isDirectionalArea && !directionalHasAim) blockers.push(`Aim the ${isConeArea ? 'cone' : 'line'} direction on the map first (it starts at the caster’s centre).`);
+      if (!isDirectionalArea && !circleHasOrigin) blockers.push('Place the circle on the map first.');
       if (unavailableAreaTargets) blockers.push('A selected area target is unavailable or replaced.');
       if (selectedAreaRefs.length < 1) blockers.push('Place the area and select at least 1 creature target.');
       if (capacityExceeded) blockers.push(`Area target capacity exceeded (maximum ${maxAreaCap} creature targets).`);
@@ -757,25 +986,43 @@ function OwnerPanel() {
     }
     if (isOutcomeSpell && !draftOutcome) blockers.push(`Resolve the ${support.outcomeTable.mechanic === 'coin' ? 'fair coin flip' : `1d${support.outcomeTable.spec.sides} roll`} outcome before approving.`);
     else if (isOutcomeSpell && draftBranch && !branchDeterministic && !roll) blockers.push(`Record a roll for "${draftBranch.label}" (${branchReading?.reading || draftBranch.effect.formula}) before approving.`);
-    else if (!isOutcomeSpell && needsRoll && !deterministic && !roll) blockers.push('Record a digital or physical roll before approving.');
+    else if (!isOutcomeSpell && !twoTarget && needsRoll && !deterministic && !roll) blockers.push('Record a digital or physical roll before approving.');
     if (formula && roll && roll.reading !== support.reading.reading) blockers.push('Caster scores changed; review with retained faces before approving.');
   }
-  const statusSummary = status ? ownerPaymentState(status) : null;
+  const statusSpellId = status?.latest?.approval?.spell?.definitionId || null;
+  const statusForOtherSpell = Boolean(statusSpellId && owner?.spellId && statusSpellId !== owner.spellId);
+  const statusItemId = status?.latest?.approval?.itemGrant?.itemId || null;
+  const statusForOtherCopy = Boolean(status?.phase === 'closed' && itemGrant?.itemId && statusItemId && statusItemId !== itemGrant.itemId);
+  const statusUnresolved = Boolean(status && ['prepared', 'syncing', 'awaiting', 'unknown', 'reapproval', 'unresolved'].includes(status.phase));
+  const showStatus = Boolean(status?.phase && status.phase !== 'idle') && !statusForOtherCopy && (
+    statusUnresolved ||
+    (status.phase === 'accepted'
+      ? (statusSpellId ? acceptedCurrent : !draftHere)
+      : status.phase === 'reconciled'
+        ? Boolean(statusSpellId) && !statusForOtherSpell && !draftHere
+        : !statusForOtherSpell)
+  );
+  const statusSummary = showStatus ? ownerPaymentState(status) : null;
   return createPortal(<div className="p9-overlay" role="dialog" aria-modal="true" aria-label="Supported spell cast"
     onKeyDown={e => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeOwnerPanel(); }
       if (e.key === 'Tab') {
-        const controls = [...e.currentTarget.querySelectorAll('button, input, select, textarea, [tabindex="0"]')].filter(el => !el.disabled && el.getClientRects().length);
+        const controls = [...e.currentTarget.querySelectorAll('button, input, select, textarea, summary, a[href], [tabindex="0"]')].filter(el => !el.disabled && el.getClientRects().length);
         const first = controls[0], last = controls[controls.length - 1];
         if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
       }
     }}>
     <div className="p9-panel">
-      <header><h3>{support?.name || owner.spellId}</h3><button type="button" onClick={closeOwnerPanel} aria-label="Close">×</button></header>
+      <header><h3>{(status?.latest?.approval?.spell ? getSpellDisplayName(status.latest.approval.spell) : '') || (support ? getSpellDisplayName({ definitionId: support.definitionId || owner.spellId, name: support.name }) : '') || getSpellDisplayName(owner.spellId) || owner.spellId}</h3><button type="button" onClick={closeOwnerPanel} aria-label="Close">×</button></header>
       {owner.triggerOfferId && <p className="p9-note" role="status">Using follow-up offer {owner.triggerOfferId.slice(0, 8)}…: this cast is optional, pays its own listed price and cooldown, and uses its own target. If the offer lapses or is revoked, nothing is cast and nothing is paid.</p>}
-      {owner.origin?.producer?.startsWith('item: ') && <p>From {owner.origin.producer}. Item requirements remain GM-managed.</p>}
-      {status && <div className="p9-status" role="status">
+      {itemGrant
+        ? <p>Granted by {itemGrant.itemName} ({getSlotDisplayName(itemGrant.slot)}). Equipping grants access; unequipping removes access and cancels pending confirmation.</p>
+        : owner.origin?.producer?.startsWith('item: ') && <p>From {owner.origin.producer}. Item requirements remain GM-managed.</p>}
+      {itemEligibility && !itemEligibility.eligible && (pending || !support?.supported) && (
+        <p className="p9-diagnostic" role="alert">{itemEligibility.reason}</p>
+      )}
+      {showStatus && <div className="p9-status" role="status">
         <div className="p9-payment-summary" aria-label="Approval payment status">
           <p>
             <span className={['unknown', 'unresolved', 'reapproval'].includes(status.phase) ? 'p9-action-badge' : 'p9-info-badge'}>
@@ -785,10 +1032,22 @@ function OwnerPanel() {
           </p>
           {status.latest?.approval && (
             hasValidPrice(status.latest.approval.price) && hasValidClassPayment(status.latest.approval.classPayment)
-              ? <p>Approved cost: {status.latest.approval.price.ap} AP · {status.latest.approval.price.mana} mana{classPriceNote(status.latest.approval.classPayment)}</p>
+              ? <>
+                  <p>Approved cost: {status.latest.approval.price.ap} AP · {status.latest.approval.price.mana} mana{classPriceNote(status.latest.approval.classPayment)}</p>
+                  {status.latest.approval.classPayment && (() => {
+                    const approvedDisclosure = buildCostDisclosure({ price: status.latest.approval.price, classPayment: status.latest.approval.classPayment, viewer: 'owner' });
+                    return approvedDisclosure.privacyNote ? <p className="p9-meta">{approvedDisclosure.privacyNote}</p> : null;
+                  })()}
+                </>
               : <p className="p9-diagnostic">Authoritative payment terms unavailable; no total is invented.</p>
           )}
           {status.latest?.approval?.triggerOfferId && <p>Triggered follow-up: normal cost still applies.</p>}
+          {status.latest?.approval && (
+            <p className="p9-retained-terms" data-testid="p9-submitted-terms">
+              <strong>Submitted terms:</strong> {submittedTermsLine(status.latest.approval)}
+              {status.latest.approval.spell?.definitionId ? ` · admitted ${status.latest.approval.spell.definitionId}` : ''}
+            </p>
+          )}
           {statusSummary.receiptId && <p>Authoritative receipt: {statusSummary.receiptId} ({statusSummary.durability})</p>}
         </div>
         <p>{status.message}</p>
@@ -797,28 +1056,30 @@ function OwnerPanel() {
           <details className="p9-tech-disclosure">
             <summary>Approval &amp; custody details</summary>
             {status.latest?.approval && <p className="p9-meta">Approval {status.latest.approval.approvalId} · {status.latest.custody}</p>}
-            {status.latest?.approval?.effectTerms && <p>Retained owner-approved terms: {status.latest.approval.spell.name} · source {status.latest.approval.source.tokenId}/{status.latest.approval.source.instanceId} → target {status.latest.approval.target.tokenId}/{status.latest.approval.target.instanceId} · {hasValidPrice(status.latest.approval.price) ? `${status.latest.approval.price.ap} AP / ${status.latest.approval.price.mana} mana` : 'authoritative price unavailable'} · {describeEffect(status.latest.approval.effectTerms)}.</p>}
-            {status.latest?.approval?.conditionTerms && <p>Retained owner-approved terms: {status.latest.approval.spell.name} · source {status.latest.approval.source.tokenId}/{status.latest.approval.source.instanceId} → target {status.latest.approval.target.tokenId}/{status.latest.approval.target.instanceId} · {hasValidPrice(status.latest.approval.price) ? `${status.latest.approval.price.ap} AP / ${status.latest.approval.price.mana} mana` : 'authoritative price unavailable'} · canonical Stunned · {status.latest.approval.conditionTerms.timing.durationText} — GM removes.</p>}
-            {status.latest?.approval?.channelTerms && <p>Retained owner-approved terms: {status.latest.approval.spell.name} · source {status.latest.approval.source.tokenId}/{status.latest.approval.source.instanceId} → target {status.latest.approval.target.tokenId}/{status.latest.approval.target.instanceId} · {hasValidPrice(status.latest.approval.price) ? `${status.latest.approval.price.ap} AP / ${status.latest.approval.price.mana} mana` : 'authoritative price unavailable'} · {describeChanneled(status.latest.approval.channelTerms)}.</p>}
+            {status.latest?.approval?.effectTerms && <p>Retained owner-approved terms: {getSpellDisplayName(status.latest.approval.spell)} · source {status.latest.approval.source.tokenId}/{status.latest.approval.source.instanceId} → target {status.latest.approval.target.tokenId}/{status.latest.approval.target.instanceId} · {hasValidPrice(status.latest.approval.price) ? `${status.latest.approval.price.ap} AP / ${status.latest.approval.price.mana} mana` : 'authoritative price unavailable'} · {describeEffect(status.latest.approval.effectTerms)}.</p>}
+            {status.latest?.approval?.conditionTerms && <p>Retained owner-approved terms: {getSpellDisplayName(status.latest.approval.spell)} · source {status.latest.approval.source.tokenId}/{status.latest.approval.source.instanceId} → target {status.latest.approval.target.tokenId}/{status.latest.approval.target.instanceId} · {hasValidPrice(status.latest.approval.price) ? `${status.latest.approval.price.ap} AP / ${status.latest.approval.price.mana} mana` : 'authoritative price unavailable'} · canonical Stunned · {status.latest.approval.conditionTerms.timing.durationText} — GM removes.</p>}
+            {status.latest?.approval?.channelTerms && <p>Retained owner-approved terms: {getSpellDisplayName(status.latest.approval.spell)} · source {status.latest.approval.source.tokenId}/{status.latest.approval.source.instanceId} → target {status.latest.approval.target.tokenId}/{status.latest.approval.target.instanceId} · {hasValidPrice(status.latest.approval.price) ? `${status.latest.approval.price.ap} AP / ${status.latest.approval.price.mana} mana` : 'authoritative price unavailable'} · {describeChanneled(status.latest.approval.channelTerms)}.</p>}
           </details>
         )}
         {['awaiting', 'unknown', 'prepared'].includes(status.phase) && <button type="button" disabled={busy} onClick={() => perform(checkSpellApproval)}>Check this same approval</button>}
         {['awaiting', 'unknown'].includes(status.phase) && <button type="button" disabled={busy} onClick={() => perform(withdrawSpellApproval)}>Withdraw before acceptance</button>}
-         {status.phase === 'reapproval' && <button type="button" disabled={busy} onClick={() => perform(reapproveSpell)}>{condition || bundle || channeled ? 'Review changed terms before fresh approval' : formula ? 'Approve displayed scores again (retained faces)' : 'Review and approve again (same roll)'}</button>}
+         {status.phase === 'reapproval' && <button type="button" disabled={busy} onClick={() => perform(reapproveSpell)}>{condition || bundle || channeled ? 'Review changed terms before fresh approval' : formula ? 'Approve displayed scores again (retained faces)' : isTwoTarget(status.latest?.approval) ? 'Review and approve again (retained rolls)' : 'Review and approve again (same roll)'}</button>}
         {status.phase === 'unresolved' && <button type="button" disabled={busy} onClick={() => markSpellReconciled()}>Reconciled with the GM — clear this approval</button>}
+        {['closed', 'declined', 'refused', 'accepted', 'reconciled', 'withdrawn'].includes(status.phase) && <button type="button" disabled={busy} onClick={handleDismissOwnerStatus}>Dismiss</button>}
       </div>}
       {!support?.supported ? <p className="p9-diagnostic">{support?.reason}</p> : <>
-        <details className="p9-tech-disclosure">
-          <summary>Technical &amp; attestation details</summary>
-          <p className="p9-note">Supported room ability: nothing is spent until the GM accepts. {area ? 'M6A bounded area execution: one source payment, one shared roll (GM adjudicates each creature target’s final amount), and one atomic multi-actor result.' : composed ? 'Partially automated: one approved price, target and roll; the GM records one of the outcomes listed below.' : channeled ? 'One approved upfront price, target, range and caster-turn schedule; each due tick waits for separate GM resolution.' : bundle ? 'One approved price, target, effect bundle and duration; one GM-confirmed result.' : condition ? 'One approved price and duration, one successful canonical condition.' : 'One roll, one payment, one result.'}</p>
-          {formula && <p className="p9-note">Caster effective scores are owner-attested: {Object.entries(support.rollAttributes).map(([name, value]) => `${name} ${value}`).join(', ') || 'no attributes'}. The server verifies the calculation, not the sheet-derived scores. Caster changes require approval again{deterministic ? ' with a recalculated proposal' : ' with these same faces'}; the GM adjudicates range, saves and mitigation.</p>}
-          {support.rollHealth && <p className="p9-note">Authoritative caster base HP {support.rollHealth.current}/{support.rollHealth.max} · missing {Math.max(0, support.rollHealth.max - support.rollHealth.current)}. Temporary HP excluded. Bound to {source.ref?.tokenId}/{source.ref?.instanceId}, revision {source.token?.state?.actorContract?.revision}; changed caster state requires fresh approval with retained faces.</p>}
-        </details>
         <dl className="p9-facts">
-          <dt>{composed || isOutcomeSpell || (bundle && saveOf(support.effectTerms)) ? 'Outcomes' : 'Effect'}</dt><dd>{isOutcomeSpell ? <ul className="p9-branches">{support.outcomeTable.branches.map(b => <li key={b.branchId}><strong>{describeMatcher(b.matcher, support.outcomeTable.mechanic, support.outcomeTable.spec.count)}</strong> ({b.label}): {describeBranchEffect(b.effect)}</li>)}</ul> : composed ? <ul className="p9-branches">{support.branchLines.map(line => <li key={line.branch}>{line.text}</li>)}</ul> : bundle && saveOf(support.effectTerms) ? <ul className="p9-branches">{effectBranchLines(support.effectTerms).map(line => <li key={line.branch}>{line.text}</li>)}</ul> : channeled ? describeChanneled(support.channelTerms) : bundle ? describeEffect(support.effectTerms) : condition ? `Canonical Stunned — ${STUNNED.description}` : `${support.kind === 'damage' ? `${support.damageTypes.join('/')} damage` : 'direct healing'} · ${support.reading.reading}`}</dd>
+          {(composed || isOutcomeSpell || (bundle && saveOf(support.effectTerms)) || support.saveTerms) && (
+            <>
+              <dt>Outcomes</dt>
+              <dd>{isOutcomeSpell ? <ul className="p9-branches">{support.outcomeTable.branches.map(b => <li key={b.branchId}><strong>{describeMatcher(b.matcher, support.outcomeTable.mechanic, support.outcomeTable.spec.count)}</strong> ({b.label}): {describeBranchEffect(b.effect)}</li>)}</ul> : composed ? <ul className="p9-branches">{support.branchLines.map(line => <li key={line.branch}>{line.text}</li>)}</ul> : bundle && saveOf(support.effectTerms) ? <ul className="p9-branches">{effectBranchLines(support.effectTerms).map(line => <li key={line.branch}>{line.text}</li>)}</ul> : <ul className="p9-branches">{directSaveLines(support.saveTerms, `${support.damageTypes.join('/')} damage ${support.reading.reading}`).map(line => <li key={line.branch}>{line.text}</li>)}</ul>}</dd>
+            </>
+          )}
           {area && <><dt>Area</dt><dd>{isLineArea
             ? `Line ${support.areaTerms.lengthFeet}×${support.areaTerms.widthFeet} ft · starts at the caster · ${support.areaTerms.restriction} creatures · technical limit up to ${maxAreaCap} creature targets (9 actors max including caster)`
-            : `Circle ${support.areaTerms.radiusFeet}-ft radius · ${support.areaTerms.rangeFeet}-ft placement range · ${support.areaTerms.restriction} creatures · technical limit up to ${maxAreaCap} creature targets (9 actors max including caster)`}</dd></>}
+            : isConeArea
+              ? `90° cone · ${support.areaTerms.rangeFeet}-ft reach from the caster’s centre · ${support.areaTerms.restriction} creatures · technical limit up to ${maxAreaCap} creature targets (9 actors max including caster)`
+              : `Circle ${support.areaTerms.radiusFeet}-ft radius · ${support.areaTerms.rangeFeet}-ft placement range · ${support.areaTerms.restriction} creatures · technical limit up to ${maxAreaCap} creature targets (9 actors max including caster)`}</dd></>}
           {restriction && <><dt>Targeting</dt><dd>{RESTRICTION_LABELS[restriction] || restriction}</dd></>}
           {condition && <><dt>Timing</dt><dd>{support.timing.durationText} — GM removes. {support.timing.gmNote}</dd></>}{channeled && <><dt>Timing</dt><dd>{support.timing.durationText}. {support.timing.gmNote}</dd></>}
           {bundle && <><dt>Duration</dt><dd>{support.timing.durationText}. {automationText(support.timing, support.effectTerms?.condition, support.effectTerms?.direct)} {support.timing.gmNote}</dd></>}
@@ -828,15 +1089,40 @@ function OwnerPanel() {
           {composed && <><dt>Duration</dt><dd>“{support.effectTerms.timing.durationText}” — as authored. Not mapped to a turn boundary; the GM removes the exact instance.</dd>
             <dt>Formula</dt><dd>{support.reading.reading}</dd></>}
           <dt>Price</dt><dd>{authoritativeTermsOk ? <>{support.price.ap} AP · {support.price.mana} mana{classPriceNote(support.payment.classPayment)}{pools ? ` (temporary first; you have AP ${pools.ap.current}+${pools.ap.temp} temp, mana ${pools.mana.current}+${pools.mana.temp} temp)` : ''}</> : <span className="p9-diagnostic">Authoritative payment terms unavailable; no total is invented.</span>}</dd>
-          {support.payment?.classPayment && hasValidClassPayment(support.payment.classPayment) && <><dt>Class</dt><dd>{describeClassPublic(support.payment.classPayment.before)} → {describeClassPublic(support.payment.classPayment.after)}</dd></>}
+          {support.payment?.classPayment && hasValidClassPayment(support.payment.classPayment) && (() => {
+            const ownerDisclosure = buildCostDisclosure({ price: support.price, classPayment: support.payment.classPayment, viewer: 'owner' });
+            return (
+              <>
+                <dt>Class</dt>
+                <dd>
+                  {describeClassPublic(support.payment.classPayment.before)} → {describeClassPublic(support.payment.classPayment.after)}
+                  {ownerDisclosure.privacyNote && <span className="p9-meta"> · {ownerDisclosure.privacyNote}</span>}
+                </dd>
+              </>
+            );
+          })()}
           {support.cooldown.value > 0 && <><dt>Cooldown</dt><dd>{support.cooldown.type === COOLDOWN_TYPE ? <>{cooldownProcedure(support.cooldown.value)}{bundle ? cooldownSeparation(support.effectTerms?.condition) : ''} <strong role="status">{cooldownState?.label || 'Select the exact owner attachment to view availability.'}</strong></> : `${support.cooldown.value} (${support.cooldown.type}) — starts when the GM accepts`}</dd></>}
         </dl>
+        <details className="p9-tech-disclosure">
+          <summary>Technical, save &amp; attestation details</summary>
+          <p className="p9-note">Supported room ability: nothing is spent until the GM accepts. {twoTarget ? 'Two-target immediate composition: one enemy damage component + one allied creature or player-character healing component, each with its own range and recorded roll, and one single cast price. If either target becomes invalid before GM confirmation, neither applies, nothing is spent, and both rolls stay for reapproval. An allied player character must accept the exact healing proposal before either effect settles.' : area ? 'M6A bounded area execution: one source payment, one shared roll (GM adjudicates each creature target’s final amount), and one atomic multi-actor result. Technical limit up to ' + maxAreaCap + ' creature targets (9 actors max including caster).' : composed ? 'Partially automated: one approved price, target and roll; the GM records one of the outcomes listed above.' : channeled ? 'One approved upfront price, target, range and caster-turn schedule; each due tick waits for separate GM resolution.' : bundle ? 'One approved price, target, effect bundle and duration; one GM-confirmed result.' : condition ? 'One approved price and duration, one successful canonical condition.' : 'One roll, one payment, one result.'}</p>
+          {condition && <p className="p9-note">Timing: {support.timing.durationText} — GM removes. {support.timing.gmNote}</p>}
+          {channeled && <p className="p9-note">Timing: {support.timing.durationText}. {support.timing.gmNote}</p>}
+          {bundle && <p className="p9-note">Duration &amp; automation: {support.timing.durationText}. {automationText(support.timing, support.effectTerms?.condition, support.effectTerms?.direct)} {support.timing.gmNote}</p>}
+          {bundle && saveOf(support.effectTerms) && <p className="p9-note">Save rules: {saveManualText(saveOf(support.effectTerms))} You approve both outcomes now; the GM records one of them and cannot substitute other terms. One creature target only.</p>}
+          {support.saveTerms && <p className="p9-note">Save rules: {describeDirectSave(support.saveTerms)} You approve both outcomes now; the GM records one of them and cannot substitute other terms. One other creature target only.</p>}
+          {composed && <p className="p9-note">Duration: “{support.effectTerms.timing.durationText}” — as authored. Not mapped to a turn boundary; the GM removes the exact instance. Formula: {support.reading.reading}.</p>}
+          {support.cooldown.value > 0 && support.cooldown.type === COOLDOWN_TYPE && <p className="p9-note">Cooldown rule: {cooldownProcedure(support.cooldown.value)}{bundle ? cooldownSeparation(support.effectTerms?.condition) : ''}</p>}
+          {formula && <p className="p9-note">Caster effective scores are owner-attested: {Object.entries(support.rollAttributes).map(([name, value]) => `${name} ${value}`).join(', ') || 'no attributes'}. The server verifies the calculation, not the sheet-derived scores. Caster changes require approval again{deterministic ? ' with a recalculated proposal' : ' with these same faces'}; the GM adjudicates range, saves and mitigation.</p>}
+          {support.rollHealth && <p className="p9-note">Authoritative caster base HP {support.rollHealth.current}/{support.rollHealth.max} · missing {Math.max(0, support.rollHealth.max - support.rollHealth.current)}. Temporary HP excluded. Bound to {source.ref?.tokenId}/{source.ref?.instanceId}, revision {source.token?.state?.actorContract?.revision}; changed caster state requires fresh approval with retained faces.</p>}
+          {!source.error && source.ref && <p className="p9-note">Source binding: {nameOf(source.token)} · selected primary owner PC · {source.ref.tokenId} / {source.ref.instanceId}</p>}
+        </details>
         {composed && <ClassDisclosure disclosure={support.disclosure} />}
         {!support.payment?.affordable && <p className="p9-diagnostic">{support.payment?.reason}</p>}
-        {!pending && (
+        {!pending && !acceptedCurrent && !statusUnresolved && (!showStatus || blockers.length > 0) && (
           <section className="p9-payment-summary" aria-label="Proposed payment summary">
-            <p><strong>Payment status:</strong> Proposed cost — not yet paid.</p>
-            {owner.triggerOfferId && <p>Triggered follow-up: normal cost still applies.</p>}
+            {!showStatus && <p><strong>Payment status:</strong> Proposed cost — not yet paid.</p>}
+            {!showStatus && owner.triggerOfferId && <p>Triggered follow-up: normal cost still applies.</p>}
             {blockers.length > 0 && (
               <div className="p9-diagnostic" role="status">
                 <p><strong>Why this cast cannot proceed:</strong></p>
@@ -847,28 +1133,92 @@ function OwnerPanel() {
         )}
         {source.error ? <div className="p9-diagnostic"><p>{source.error}</p>
            {ownerCandidates.length === 1 && <button type="button" onClick={() => selectOwnerAttachment(refOf(ownerCandidates[0]))}>Use this owner attachment</button>}</div> : <>
-          {(condition || bundle || owner.origin?.producer?.startsWith('item: ')) && <p>Source: {nameOf(source.token)} · selected primary owner PC · {source.ref.tokenId} / {source.ref.instanceId}</p>}
+          {(condition || bundle || owner.origin?.producer?.startsWith('item: ')) && <p className="p9-meta">Source: {nameOf(source.token)}</p>}
           {draftElsewhere && <div className="p9-diagnostic p12c-draft" role="alert"><p>An unsent recorded roll is retained for <strong>{describeDraft(draftElsewhere)}</strong>. A recorded roll never moves to another spell: cast it from that spell, or discard it explicitly.</p>
             <button type="button" disabled={busy} onClick={() => perform(async() => discardSpellDraft())}>Discard recorded roll</button></div>}
+          {twoTarget ? <div className="p9-two-target-owner" aria-label="Two-target selection and rolls">
+            <div className="p9-component-box" data-testid="p9-two-target-damage-box">
+              <p><strong>Damage component:</strong> {support.formulas.damage} {support.damageTypes.join('/')} · {support.twoTargetTerms.damage.targeting.rangeFeet} ft ({support.twoTargetTerms.damage.targeting.rangeType}) · enemies</p>
+              <div className="p12c-pick">
+                <button type="button" disabled={pending || busy || !source.ref} onClick={() => pickTwoTarget('damage')}>Pick enemy on map</button>
+                <span className="p9-meta">{support.twoTargetTerms.damage.targeting.rangeFeet} ft {support.twoTargetTerms.damage.targeting.rangeType}</span>
+              </div>
+              <label>Enemy target{' '}
+                <select aria-label="Enemy damage target" data-testid="p9-two-target-damage-select" value={dmgTarget ? ownerTargetKey(refOf(dmgTarget)) : ''} disabled={pending || busy} onChange={e => chooseTwoTarget('damage', e.target.value)}>
+                  <option value="">Select an enemy creature</option>
+                  {twoTargetDamageCandidates.map(token => <option key={ownerTargetKey(refOf(token))} value={ownerTargetKey(refOf(token))}>{nameOf(token)} · {token.id}{relationshipOptionSuffix('enemy', relEntries[ownerTargetKey(refOf(token))])}</option>)}
+                </select>
+              </label>
+              {dmgTarget && <p className="p9-advisory">{advisoryRange(source.token, dmgTarget, game, `${support.twoTargetTerms.damage.targeting.rangeType} ${support.twoTargetTerms.damage.targeting.rangeFeet} ft`)} {resistanceText(dmgTarget)}</p>}
+              {twoDmgRel && <p className={twoDmgRel.eligible ? 'p9-note' : 'p9-diagnostic'} role={twoDmgRel.eligible ? 'status' : 'alert'}>{twoDmgRel.text}</p>}
+              {!dmgTwoRoll && !pending && !acceptedCurrent && !draftElsewhere && <div className="p9-roll">
+                <button type="button" data-testid="p9-two-target-roll-damage" disabled={busy || !dmgTarget} onClick={() => recordTwoTargetRoll('damage', 'digital')}>Roll {support.readings.damage.dice.map(g => `${g.count}d${g.sides}`).join(' + ')} damage once</button>
+                <span>or physical faces:</span>
+                {support.readings.damage.dice.flatMap((group, i) => Array.from({ length: group.count }, (_, j) => (
+                  <input key={`dmg:${i}:${j}`} aria-label={`Damage d${group.sides} face ${j + 1}`} type="number" min="1" max={group.sides}
+                    value={twoTargetPhysical.damage[`${i}:${j}`] || ''}
+                    onChange={event => setTwoTargetPhysical({ ...twoTargetPhysical, damage: { ...twoTargetPhysical.damage, [`${i}:${j}`]: event.target.value } })} />
+                )))}
+                <button type="button" disabled={busy || !dmgTarget} onClick={() => recordTwoTargetRoll('damage', 'physical')}>Record physical damage roll</button>
+              </div>}
+              {dmgTwoRoll && <p className="p9-roll-result" data-testid="p9-two-target-damage-roll-result">Recorded {dmgTwoRoll.mode} damage roll: [{dmgTwoRoll.dice.map(group => group.faces.join(', ')).join(' | ')}] {dmgTwoRoll.constant >= 0 ? '+' : '-'} {Math.abs(dmgTwoRoll.constant)} = <strong>{dmgTwoRoll.total}</strong>. Kept on this device.</p>}
+            </div>
+            <div className="p9-component-box" data-testid="p9-two-target-healing-box">
+              <p><strong>Healing component:</strong> {support.formulas.healing} healing · {support.twoTargetTerms.healing.targeting.rangeFeet} ft ({support.twoTargetTerms.healing.targeting.rangeType}) · allies</p>
+              <div className="p12c-pick">
+                <button type="button" disabled={pending || busy || !source.ref} onClick={() => pickTwoTarget('healing')}>Pick ally on map</button>
+                <span className="p9-meta">{support.twoTargetTerms.healing.targeting.rangeFeet} ft {support.twoTargetTerms.healing.targeting.rangeType}</span>
+              </div>
+              <label>Ally target{' '}
+                <select aria-label="Ally healing target" data-testid="p9-two-target-healing-select" value={healTarget ? ownerTargetKey(refOf(healTarget)) : ''} disabled={pending || busy} onChange={e => chooseTwoTarget('healing', e.target.value)}>
+                  <option value="">Select an ally creature or player character</option>
+                  {twoTargetHealingCandidates.map(token => <option key={ownerTargetKey(refOf(token))} value={ownerTargetKey(refOf(token))}>{nameOf(token)} · {token.id}{relationshipOptionSuffix('ally', relEntries[ownerTargetKey(refOf(token))])}</option>)}
+                </select>
+              </label>
+              {healTarget && (() => { const hp = actorHpValues(healTarget, refOf(healTarget).kind); return <p className="p9-advisory">HP {hp.current ?? '?'}/{hp.max ?? '?'}{refOf(healTarget).kind === 'character' ? ' · player character consent required before the GM can settle either effect' : ''} · {advisoryRange(source.token, healTarget, game, `${support.twoTargetTerms.healing.targeting.rangeType} ${support.twoTargetTerms.healing.targeting.rangeFeet} ft`)}</p>; })()}
+              {twoHealRel && <p className={twoHealRel.eligible ? 'p9-note' : 'p9-diagnostic'} role={twoHealRel.eligible ? 'status' : 'alert'}>{twoHealRel.text}</p>}
+              {!healTwoRoll && !pending && !acceptedCurrent && !draftElsewhere && <div className="p9-roll">
+                <button type="button" data-testid="p9-two-target-roll-healing" disabled={busy || !healTarget} onClick={() => recordTwoTargetRoll('healing', 'digital')}>Roll {support.readings.healing.dice.map(g => `${g.count}d${g.sides}`).join(' + ')} healing once</button>
+                <span>or physical faces:</span>
+                {support.readings.healing.dice.flatMap((group, i) => Array.from({ length: group.count }, (_, j) => (
+                  <input key={`heal:${i}:${j}`} aria-label={`Healing d${group.sides} face ${j + 1}`} type="number" min="1" max={group.sides}
+                    value={twoTargetPhysical.healing[`${i}:${j}`] || ''}
+                    onChange={event => setTwoTargetPhysical({ ...twoTargetPhysical, healing: { ...twoTargetPhysical.healing, [`${i}:${j}`]: event.target.value } })} />
+                )))}
+                <button type="button" disabled={busy || !healTarget} onClick={() => recordTwoTargetRoll('healing', 'physical')}>Record physical healing roll</button>
+              </div>}
+              {healTwoRoll && <p className="p9-roll-result" data-testid="p9-two-target-healing-roll-result">Recorded {healTwoRoll.mode} healing roll: [{healTwoRoll.dice.map(group => group.faces.join(', ')).join(' | ')}] {healTwoRoll.constant >= 0 ? '+' : '-'} {Math.abs(healTwoRoll.constant)} = <strong>{healTwoRoll.total}</strong>. Kept on this device.</p>}
+            </div>
+            {!pending && !acceptedCurrent && <>
+              <p className="p9-note" data-testid="p9-two-target-single-price">Single cast price: <strong>{support.price.ap} AP · {support.price.mana} mana</strong> (paid once for both components when the GM confirms).</p>
+              <button type="button" data-testid="p9-approve-two-target" className="p9-primary"
+                disabled={busy || componentRequirementBlocked || !authoritativeTermsOk || (itemEligibility && !itemEligibility.eligible) || !dmgTarget || !healTarget || twoSameTarget || (twoDmgRel && !twoDmgRel.eligible) || (twoHealRel && !twoHealRel.eligible) || twoDmgOutOfRange || twoHealOutOfRange || !dmgTwoRoll || !healTwoRoll || !support.payment?.affordable || !affordable(pools, support.price)}
+                onClick={() => perform(() => sendSpellApproval({ spellId: owner.spellId, targetRefs: [refOf(dmgTarget), refOf(healTarget)], rolls: { damage: dmgTwoRoll, healing: healTwoRoll }, origin: owner.origin, ...(itemGrant ? { itemGrant } : {}) }))}>
+                Approve two-target cast &amp; single price
+              </button>
+            </>}
+          </div> : <>
           {area ? <div className="m6a-area-section" aria-label="Area placement and creature target selection">
             <div className="p12c-pick">
-              <button type="button" disabled={pending || busy || !source.ref} onClick={startAreaPlacement}>{isLineArea ? 'Aim line on map' : 'Place area on map'}</button>
-              {source.token?.position && !isLineArea && <button type="button" disabled={pending || busy} onClick={() => applyPlacedOrigin(source.token.position, activeTarget)}>Center at caster</button>}
-              <span className="p9-meta">{rangeLabel} — {isLineArea ? 'geometry is client preview only; eligibility, range and line of effect remain GM-adjudicated' : 'server verifies placed circle origin, range and targets; walls, line of effect and elevation remain GM-adjudicated'}</span>
+              <button type="button" disabled={pending || busy || !source.ref} onClick={startAreaPlacement}>{isLineArea ? 'Aim line on map' : isConeArea ? 'Aim cone on map' : 'Place area on map'}</button>
+              {source.token?.position && !isDirectionalArea && <button type="button" disabled={pending || busy} onClick={() => applyPlacedOrigin(source.token.position, activeTarget)}>Center at caster</button>}
+              <span className="p9-meta">{rangeLabel} — {isDirectionalArea ? 'server verifies the aimed geometry, reach and target centres; walls, line of effect and elevation remain GM-adjudicated' : 'server verifies placed circle origin, range and targets; walls, line of effect and elevation remain GM-adjudicated'}</span>
             </div>
             {activeOrigin && source.token?.position && Number.isFinite(gridSize) && Number.isFinite(feetPerTile) && (
               <p className="p9-advisory" role="status">
                 {isLineArea
-                  ? <>Line starts at the caster ({Math.round(activeOrigin.x)}, {Math.round(activeOrigin.y)}){lineHasAim ? ` → aim (${Math.round(activeTarget.x)}, ${Math.round(activeTarget.y)})` : ' · aim direction needed'}.</>
-                  : <>Placed circle origin ({Math.round(activeOrigin.x)}, {Math.round(activeOrigin.y)}) · planar distance {formatFeet(planarFeet(source.token.position, activeOrigin, gridSize, feetPerTile))} ft (authored {support.areaTerms.rangeFeet} ft).</>}
+                  ? <>Line starts at the caster ({Math.round(activeOrigin.x)}, {Math.round(activeOrigin.y)}){directionalHasAim ? ` → aim (${Math.round(activeTarget.x)}, ${Math.round(activeTarget.y)})` : ' · aim direction needed'}.</>
+                  : isConeArea
+                    ? <>Cone apex at the caster ({Math.round(activeOrigin.x)}, {Math.round(activeOrigin.y)}){directionalHasAim ? ` → aim (${Math.round(activeTarget.x)}, ${Math.round(activeTarget.y)})` : ' · aim direction needed'} · 90° · {support.areaTerms.rangeFeet} ft reach.</>
+                    : <>Placed circle origin ({Math.round(activeOrigin.x)}, {Math.round(activeOrigin.y)}) · planar distance {formatFeet(planarFeet(source.token.position, activeOrigin, gridSize, feetPerTile))} ft (authored {support.areaTerms.rangeFeet} ft).</>}
               </p>
             )}
             <p className="p9-note">
               Approved first-profile roll procedure: one shared roll proposes {roll ? <strong>{roll.total}</strong> : 'the base amount'} per selected creature target; the GM adjudicates each target’s final amount and adjustment reason before committing.
             </p>
-            {isLineArea && (
+            {isDirectionalArea && (
               <p className="p9-note">
-                Line targets are derived automatically from the aimed line geometry, range, visibility and targeting rules; re-aim the line on the map or click &ldquo;Aim line here&rdquo; to retarget.
+                {isConeArea ? 'Cone targets are derived automatically from target centres inside or exactly on the 90° boundary, the authored reach, visibility and targeting rules; re-aim the cone on the map to retarget.' : 'Line targets are derived automatically from the aimed line geometry, range, visibility and targeting rules; re-aim the line on the map or click “Aim line here” to retarget.'}
               </p>
             )}
             {capacityExceeded && (
@@ -883,11 +1233,12 @@ function OwnerPanel() {
                   {classifiedArea.map(item => {
                     const keyStr = pickKey(item.ref);
                     const checked = targetKeys.includes(keyStr);
-                    const geoBadge = (!activeOrigin || (isLineArea && !lineHasAim)) ? (isLineArea ? 'Aim line to evaluate overlap' : 'Place area to evaluate overlap')
-                      : item.status === 'candidate' ? 'Geometric overlap (candidate)'
-                      : item.status === 'edge' ? 'Edge/contact only — not geometrically included (GM decides)'
-                      : item.status === 'manual' ? 'Unknown/off-grid footprint — GM decides'
-                      : isLineArea ? 'Outside placed line' : 'Outside placed circle';
+                    const geoBadge = (!activeOrigin || (isDirectionalArea && !directionalHasAim)) ? (isDirectionalArea ? `Aim ${isConeArea ? 'cone' : 'line'} to evaluate centre membership` : 'Place area to evaluate overlap')
+                      : item.status === 'candidate'
+                        ? (isConeArea ? 'Centre inside or on the 90° boundary (candidate)' : 'Geometric overlap (candidate)')
+                        : item.status === 'edge' ? 'Edge/contact only — not geometrically included (GM decides)'
+                        : item.status === 'manual' ? 'Unknown/off-grid footprint — GM decides'
+                        : isLineArea ? 'Outside placed line' : isConeArea ? 'Centre outside the aimed cone' : 'Outside placed circle';
                     const itemRel = needsRelationshipCheck && item.eligibleCreature && !sameExactRef(item.ref, source.ref)
                       ? relationshipReason(restriction, relEntries[ownerTargetKey(item.ref)])
                       : null;
@@ -896,7 +1247,7 @@ function OwnerPanel() {
                         <label>
                           <input
                             type="checkbox"
-                            disabled={!item.eligibleCreature || isLineArea}
+                            disabled={!item.eligibleCreature || isDirectionalArea}
                             checked={checked}
                             onChange={() => toggleAreaTarget(keyStr)}
                           />
@@ -905,9 +1256,9 @@ function OwnerPanel() {
                           {item.excludedReason ? ` — ${item.excludedReason}` : ''}
                         </label>
                         {item.eligibleCreature && item.position && (
-                          isLineArea
+                          isDirectionalArea
                             ? <button type="button" disabled={pending || busy} onClick={() => applyPlacedOrigin(activeOrigin || source.token.position, item.position)}>
-                                Aim line here
+                                {isConeArea ? 'Aim cone here' : 'Aim line here'}
                               </button>
                             : <button type="button" disabled={pending || busy} onClick={() => applyPlacedOrigin(item.position)}>
                                 Place circle here
@@ -967,6 +1318,10 @@ function OwnerPanel() {
               </div>
             )}
             {targetKey && !target && <p className="p9-diagnostic" role="alert">The selected target is missing, replaced or no longer eligible. Select its exact current attachment and review again; nothing submitted.</p>}
+            {chain && <ChainOrderPreview plan={chainPlan} terms={support.chainTerms} roll={roll} disabled={pending || busy}
+              loading={chainRelLoading && !!targetKey} failed={chainRelError && !!targetKey}
+              nameFor={ref => nameOf(candidates.find(token => sameExactRef(refOf(token), ref)))}
+              onPickTie={chooseChainTie} onRetry={() => setRelRetry(n => n + 1)} />}
             {bundle && (cooldownRoute || formula || !pcConsent(support.effectTerms, 'character').ok) && <p className="p9-diagnostic" role="alert">PC targets unavailable: {support.effectTerms?.condition?.kind === 'periodic' ? 'a periodic effect applies to one creature only; a player character target stays manual.' : cooldownRoute ? 'an ability with a caster-start cooldown applies to one placed creature only; a player character target stays manual.' : formula ? 'an attribute-scaled immediate part with an effect applies to one placed creature only; a player character target stays manual.' : pcConsent(support.effectTerms, 'character').message}</p>}
           </>}
           {target && <p className="p9-advisory">{advisoryRange(source.token, target, game, `${support.raw?.targetingConfig?.rangeType || ''} ${support.raw?.targetingConfig?.rangeDistance ?? '?'} ft`)} {resistanceText(target)}</p>}
@@ -1035,9 +1390,17 @@ function OwnerPanel() {
             const preRollFlow = source.token?.committedHunterFlow;
             if (!Number.isSafeInteger(preRollFlow) || preRollFlow < FLOW_MIN || preRollFlow > FLOW_MAX) return <p>Hunter Flow is not confirmed for this actor.</p>;
             const candidateFlow = { mode: flowDice.mode === 'digital' ? 'digital' : 'physical', dice: [{ sides: 6, faces: [Number(flowDice.die1), Number(flowDice.die2)] }] };
-            let flowValid = false;
-            try { validateFlowCheckRoll(candidateFlow); flowValid = true; } catch (_) { flowValid = false; }
-            const flowPreview = flowValid ? resolveQuickDrawOutcome({ preRollFlow, flowDice: [Number(flowDice.die1), Number(flowDice.die2)], hit: true, baseRollTotal: roll?.total ?? 0 }) : null;
+            let flowPreview = null;
+            try {
+              const flowEval = evaluateClassCast('hunterFlow', {
+                before: { type: 'hunterFlow', flow: preRollFlow },
+                price: { kind: 'flow-check' },
+                castInput: candidateFlow,
+                roll,
+                hit: true
+              });
+              if (flowEval?.flowResult) flowPreview = flowEval;
+            } catch (_) { flowPreview = null; }
             return (
               <div className="p9-roll" aria-label="Hunter Flow 2d6 check">
                 <p className="p9-note"><strong>Hunter Flow check (pre-roll Flow {preRollFlow}/4):</strong> Roll 2d6 once for Quick Draw. Natural doubles or |d1 − d2| ≤ {preRollFlow} adds +2 stabbing damage on a hit (never makes a miss deal damage).</p>
@@ -1062,9 +1425,10 @@ function OwnerPanel() {
               else try { validateFlowCheckRoll(flowRollObj); } catch (_) { hunterFlowMissing = true; }
             }
             const outcomeIncomplete = isOutcomeSpell && (!draftOutcome || !draftBranch || !roll);
-            return <button type="button" className="p9-primary" disabled={busy || !authoritativeTermsOk || (area ? unavailableAreaTargets || selectedAreaRefs.length < 1 || targetKeys.length > maxAreaCap || invalidAreaSelections.length > 0 || unverifiedAreaSelections.length > 0 || (isLineArea && !lineHasAim) || (!isLineArea && !circleHasOrigin) : !target || targetRelationshipBlocked || (isLowestHpTarget && (lowestHpRelLoading || lowestHpRelError || !lowestHpEval?.ok || !lowestHpAllowedKeys.includes(targetKey)))) || (needsRoll && !roll) || outcomeIncomplete || hunterFlowMissing || !support.payment?.affordable || !affordable(pools, support.price)}
-              onClick={() => perform(() => sendSpellApproval({ spellId: owner.spellId, targetRef: area ? undefined : refOf(target), targetRefs: area ? selectedAreaRefs : undefined, areaOrigin: area ? activeOrigin : undefined, areaTarget: isLineArea ? activeTarget : undefined, roll: needsRoll ? roll : null, ...(isOutcomeSpell ? { outcome: draftOutcome, chosenBranch: draftBranch } : {}), flowCheck: flowRollObj, origin: owner.origin }))}>{area ? `Approve one source payment and ${selectedAreaRefs.length} creature target${selectedAreaRefs.length === 1 ? '' : 's'}` : isOutcomeSpell ? 'Approve price, target and resolved outcome' : composed ? 'Approve price, target, roll and listed outcomes' : bundle ? 'Approve exact price, target, effects and duration' : condition ? 'Approve exact price, target and Stunned duration' : 'Approve price and send to GM'}</button>;
+            return <button type="button" className="p9-primary" disabled={busy || componentRequirementBlocked || !authoritativeTermsOk || (itemEligibility && !itemEligibility.eligible) || (area ? unavailableAreaTargets || selectedAreaRefs.length < 1 || targetKeys.length > maxAreaCap || invalidAreaSelections.length > 0 || unverifiedAreaSelections.length > 0 || (isDirectionalArea && !directionalHasAim) || (!isDirectionalArea && !circleHasOrigin) : chain ? (!chainReady || targetRelationshipBlocked || chainRelLoading || chainRelError) : !target || targetRelationshipBlocked || (isLowestHpTarget && (lowestHpRelLoading || lowestHpRelError || !lowestHpEval?.ok || !lowestHpAllowedKeys.includes(targetKey)))) || (needsRoll && !roll) || outcomeIncomplete || hunterFlowMissing || !support.payment?.affordable || !affordable(pools, support.price)}
+              onClick={() => perform(() => sendSpellApproval({ spellId: owner.spellId, targetRef: area || chain ? undefined : refOf(target), targetRefs: area ? selectedAreaRefs : chain ? chainPlan.targetRefs : undefined, areaOrigin: area ? activeOrigin : undefined, areaTarget: isDirectionalArea ? activeTarget : undefined, roll: needsRoll ? roll : null, ...(isOutcomeSpell ? { outcome: draftOutcome, chosenBranch: draftBranch } : {}), flowCheck: flowRollObj, origin: owner.origin, ...(itemGrant ? { itemGrant } : {}) }))}>{area ? `Approve one source payment and ${selectedAreaRefs.length} creature target${selectedAreaRefs.length === 1 ? '' : 's'}` : chain ? `Approve one roll, one payment and ${chainPlan?.targetRefs?.length || 0} ordered target${chainPlan?.targetRefs?.length === 1 ? '' : 's'}` : isOutcomeSpell ? 'Approve price, target and resolved outcome' : composed ? 'Approve price, target, roll and listed outcomes' : bundle ? 'Approve exact price, target, effects and duration' : condition ? 'Approve exact price, target and Stunned duration' : 'Approve price and send to GM'}</button>;
           })()}
+          </>}
         </>}
       </>}
       {!!discarded.length && <details className="p12c-discarded"><summary>Discarded unsent rolls on this device ({discarded.length})</summary><ul>{discarded.map((d, i) => <li key={i}>{describeDraft(d)}</li>)}</ul></details>}
@@ -1082,23 +1446,43 @@ export function GmPanel() {
   const status = useSpellConsequenceStore(value => value.gmStatus);
   const characters = useCharacterTokenStore(value => value.characterTokens);
   const creatures = useCreatureStore(value => value.creatureTokens);
+  const creatureDefs = useCreatureStore(value => value.creatures);
+  const strikeData = useWeaponStrikeStore(value => value.data);
   const gridSize = useGameStore(value => value.gridSize), feetPerTile = useGameStore(value => value.feetPerTile);
+  const gridOffsetX = useGameStore(value => value.gridOffsetX) || 0, gridOffsetY = useGameStore(value => value.gridOffsetY) || 0, gridType = useGameStore(value => value.gridType) || 'square';
   const game = { gridSize, feetPerTile };
   const [drafts, setDrafts] = useState({});
   const [busy, setBusy] = useState(false);
   useSpellConsequenceStore(s => s.draftVersion);
   useEffect(() => { if (isGM) refreshSpellApprovals(); }, [isGM]);
+  useEffect(() => { if (isGM && !strikeData) loadStrikeData(); }, [isGM, strikeData]);
    const entries = Object.values(pending).filter(e => e.approval.roomId === roomId && e.approval.source.kind !== 'creature');
-  const extra = Object.entries(status).filter(([id, value]) => !pending[id] && ['unknown', 'unresolved', 'reapproval', 'accepted', 'declined', 'refused', 'retry'].includes(value.phase));
+  const extra = Object.entries(status).filter(([id, value]) => !pending[id] && (
+    ['unknown', 'unresolved', 'reapproval', 'accepted', 'declined', 'refused', 'retry'].includes(value.phase) ||
+    (value.phase === 'closed' && (ITEM_GRANT_INELIGIBLE_CODES.includes(value.code) || Boolean(value.itemGrant)))
+  ));
   if (!isGM || (!entries.length && !extra.length)) return null;
   const all = [...characters, ...creatures];
   const find = value => all.find(token => sameExactRef(refOf(token), value));
   const perform = async action => { setBusy(true); try { await action(); } finally { setBusy(false); } };
   return <section className="p9-gm" aria-label="Spell adjudication">
     {entries.map(({ approval, targetProposal }) => {
-      const draft = drafts[approval.approvalId] || {}, update = values => setDrafts({ ...drafts, [approval.approvalId]: { ...draft, ...values } });
+      const draft = drafts[approval.approvalId] || {}, update = values => setDrafts(prev => ({ ...prev, [approval.approvalId]: { ...(prev[approval.approvalId] || {}), ...values } }));
       const source = find(approval.source), target = find(approval.target), state = status[approval.approvalId];
+      const componentEntry = installedEntries(roomId).find(entry => actionId(entry.definitionRef) === approval.spell.definitionId);
+      const componentCheck = checkVerbalSomaticRequirements({
+        components: componentEntry?.canonicalDefinition?.resourceCost?.components,
+        definition: componentEntry?.canonicalDefinition,
+        sourceToken: source,
+        conditions: source?.state?.conditions || [],
+        stage: 'commit'
+      });
+      const componentBlocker = componentCheck.ok ? null : componentCheck.reason;
+      if (isTwoTarget(approval)) return <TwoTargetSpellCard key={approval.approvalId} approval={approval} source={source} find={find} state={state} targetProposal={targetProposal} draft={draft} update={update} busy={busy} perform={perform} game={game} />;
       if (isArea(approval)) return <AreaSpellCard key={approval.approvalId} approval={approval} source={source} find={find} state={state} targetProposal={targetProposal} draft={draft} update={update} busy={busy} perform={perform} game={game} />;
+      if (isChain(approval)) return <ChainSpellCard key={approval.approvalId} approval={approval} source={source} find={find} state={state} targetProposal={targetProposal} draft={draft} update={update} busy={busy} perform={perform}
+        game={{ ...game, offsetX: gridOffsetX, offsetY: gridOffsetY }} creatureDefs={creatureDefs} strikeData={strikeData} roomId={roomId} gridType={gridType}
+        candidates={all.filter(token => refOf(token)?.kind === 'creature' && token.mapId === approval.source.mapId && !sameExactRef(refOf(token), approval.source))} />;
       if (approval.spell.kind === 'class-effect') return <ClassEffectCard key={approval.approvalId} approval={approval} source={source} target={target} state={state} targetProposal={targetProposal} draft={draft} update={update} busy={busy} perform={perform} game={game} />;
       const condition = approval.spell.kind === 'condition', bundle = approval.spell.kind === 'effect', channeled = approval.spell.kind === 'channeled', direct = bundle && !!approval.effectTerms.direct;
       const gmCritGate = bundle ? critGateOf(approval.effectTerms) : null;
@@ -1108,15 +1492,72 @@ export function GmPanel() {
       // Direct-damage save: the GM records the table's outcome; the save changes only the Direct Damage part.
       const directSaveTerms = !bundle && !condition && !channeled ? approval.saveTerms || null : null;
       const formula = isFormula(approval);
+      const isSingleImmediateDamage = !bundle && !condition && !channeled && !isOutcome(approval) && !approval.flowCheck && approval.spell.kind === 'damage';
+      const loadedTargetDef = target?.creatureId ? creatureDefs?.find(c => c.id === target.creatureId) : null;
+      const bundledTargetDef = target?.creatureId ? strikeData?.creatures?.find(c => c.id === target.creatureId) : null;
+      const bundledTargetAbilities = target?.creatureId ? (strikeData?.abilities?.[target.creatureId] || []) : [];
+      let spellDefense = null, spellDefenseError = '';
+      if (isSingleImmediateDamage && target) {
+        try {
+          spellDefense = classifySpellDefenses({
+            approval,
+            target,
+            loaded: loadedTargetDef,
+            bundled: bundledTargetDef,
+            abilities: bundledTargetAbilities,
+            bundledDataLoaded: Boolean(strikeData)
+          });
+        } catch (e) { spellDefenseError = e.message; }
+      }
+      const displayedFinal = isSingleImmediateDamage && spellDefense?.automated && draft.final === undefined
+        ? spellDefense.afterDefense
+        : draft.final;
+      const beforeHp = approval.target.kind === 'character'
+        ? { current: target?.character?.health?.current, temp: target?.character?.tempHealth || 0 }
+        : { current: target?.state?.currentHp, temp: target?.state?.tempHealth || 0 };
+      const parsedFinal = displayedFinal === '' || displayedFinal === undefined ? NaN : Number(displayedFinal);
+      const spellBreakdown = isSingleImmediateDamage && target && Number.isSafeInteger(beforeHp.current) && beforeHp.current >= 0 && Number.isSafeInteger(beforeHp.temp) && beforeHp.temp >= 0 && Number.isSafeInteger(parsedFinal) && parsedFinal >= 0 && (!directSaveTerms || (DIRECT_SAVE_BRANCHES.includes(draft.branch) && !directSavePolicyRefusal(directSaveTerms)))
+        ? calculateDamageBreakdown({
+            route: 'wizard-spell',
+            damageTypes: approval.spell.damageTypes,
+            roll: approval.roll,
+            rollOutcome: 'hit',
+            proposed: approval.roll.total,
+            defense: spellDefense || null,
+            gmFinalAmount: parsedFinal,
+            adjustmentReason: draft.reason || '',
+            save: directSaveTerms,
+            saveBranch: directSaveTerms ? draft.branch : null,
+            beforeHp
+          })
+        : null;
       const resolved = condition || bundle || channeled, timingTerms = channeled ? approval.channelTerms.timing : bundle ? approval.effectTerms.timing : approval.conditionTerms?.timing;
       const resolution = resolved ? gmConditionResolution(approval.approvalId) || { gmConfirmed: false, timing: timingTerms, timingNote: '', evidence: '' } : null;
       const updateResolution = values => { try { saveGmConditionResolution(approval.approvalId, { ...resolution, ...values }); } catch (e) { update({ error: e.message }); } };
-      const badge = gmCardBadge(state, targetProposal);
+      const gmItemCheck = approval.itemGrant
+        ? evaluateEquippedItemEligibility({ equipment: source?.character?.equipment || {}, grant: approval.itemGrant })
+        : null;
+      const gmItemIneligible = Boolean(gmItemCheck && !gmItemCheck.eligible);
+      const badge = gmCardBadge(state, targetProposal, gmItemIneligible ? gmItemCheck.reason : null);
+      const gmActionLine = channeled
+        ? `GM action: confirm ${approval.price?.ap ?? 0} AP / ${approval.price?.mana ?? 0} mana upfront and resolve tick rolls at caster turn ${approval.channelTerms?.channel?.tickFrequency === 'START_OF_TURN' ? 'starts' : 'ends'}.`
+        : save
+          ? `GM action: verify range and eligibility, record the ${save.dc ? `DC ${save.dc} ` : ''}save outcome below, and confirm.`
+          : directSaveTerms
+            ? `GM action: verify range and eligibility, record the table’s save outcome below, and confirm.`
+            : bundle
+              ? `GM action: verify eligibility and range, check final amount, and apply the effect together.`
+              : condition
+                ? `GM action: confirm eligibility, success, and remove Stunned when its duration ends.`
+                : isOutcome(approval)
+                  ? `GM action: confirm the rolled outcome branch (${approval.chosenBranch?.label || 'rolled'}) and final amount.`
+                  : `GM action: verify legality, range, and mitigation, then accept or adjust the final amount.`;
       return <article key={approval.approvalId} className="p9-gm-card">
         <div className="p9-gm-card-head">
-          <h4>{nameOf(source)} → {nameOf(target)}: {approval.spell.name}</h4>
+          <h4>{nameOf(source)} → {nameOf(target)}: {getSpellDisplayName(approval.spell)}</h4>
           <span className={badge.kind === 'action' ? 'p9-action-badge' : 'p9-info-badge'}>{badge.text}</span>
         </div>
+        <p className="p9-gm-action-line">{gmActionLine}</p>
         {bundle && <><p>{describeEffect(approval.effectTerms)}</p>
           {gmCritGate && (
             <p className="p9-note" role="status">
@@ -1133,6 +1574,13 @@ export function GmPanel() {
           <p className="p9-meta">{approval.roll.reading}</p></> : <><p>{approval.spell.kind === 'damage' ? `${approval.spell.damageTypes.join('/')} damage` : 'direct healing'} · {approval.roll.mode} [{approval.roll.dice.map(group => group.faces.join(', ')).join(' | ')}] {approval.roll.constant >= 0 ? '+' : '-'} {Math.abs(approval.roll.constant)} = <strong>{approval.roll.total}</strong></p>
           <p className="p9-meta">{approval.roll.reading}</p></>}
         <GmPaymentSummary approval={approval} state={state} targetProposal={targetProposal} label="Owner-approved price" />
+        {componentBlocker && <p className="p9-diagnostic" role="alert">{componentBlocker}</p>}
+        {approval.itemGrant && (
+          <>
+            <p>Item-granted: {approval.itemGrant.itemName} ({getSlotDisplayName(approval.itemGrant.slot)})</p>
+            {gmItemIneligible && <p className="p9-diagnostic" role="alert">Approval stale: {gmItemCheck.reason}</p>}
+          </>
+        )}
         <details className="p9-tech-disclosure">
           <summary>Technical, range &amp; attestation details</summary>
           {bundle && <><p>{automationText(approval.effectTerms.timing, approval.effectTerms.condition, approval.effectTerms.direct)} {approval.effectTerms.timing.gmNote}</p>
@@ -1153,9 +1601,22 @@ export function GmPanel() {
             <label>Reason (required if different from {approval.roll.total}) <input type="text" value={draft.reason || ''} onChange={event => update({ reason: event.target.value })} /></label></>}
           <p>{save ? 'Payment and the direct part apply on both recorded outcomes; the effect installs only if the target fails. Attempts that are not executed stay GM-managed.' : 'Only successful application is automated. Failed/unexecuted attempt costs remain GM-managed.'}</p>
         </fieldset> : <><label><input type="checkbox" checked={draft.adjudicated === true} onChange={event => update({ adjudicated: event.target.checked })} /> I adjudicated legality, range, defense and mitigation</label>
-        <label>Final {isOutcome(approval) ? approval.chosenBranch.effect.kind : approval.spell.kind === 'damage' ? 'damage' : 'healing'}{directSaveTerms ? ' before the save' : ''} <input type="number" min="0" value={draft.final ?? ''} onChange={event => update({ final: event.target.value })} /></label>
-        <label>Reason (required if different from {approval.roll.total}) <input type="text" value={draft.reason || ''} onChange={event => update({ reason: event.target.value })} /></label>
-        {directSaveTerms && <DirectSaveOutcome approval={approval} draft={draft} update={update} />}</>}
+        {spellDefenseError && <p role="alert">{spellDefenseError}</p>}
+        {spellDefense && (strikeData || spellDefense.automated || spellDefense.manual.length > 0 || spellDefense.obsolete.length > 0) && (
+          <div className="p9-defense">
+            <p>{spellDefense.automated ? `${tierDisplayLabel(spellDefense.automated)}: ${approval.roll.total} → ${spellDefense.afterDefense} (Laws rounding)` : `No automated defense step: ${approval.roll.total} → ${spellDefense.afterDefense}`}</p>
+            {spellDefense.manual.map((item, i) => <details key={i}><summary>{item.name} · GM ruling</summary><p>{item.text}</p></details>)}
+            {spellDefense.obsolete.map((text, i) => <p className="p9-meta" key={i}>{text}</p>)}
+            {spellDefense.manual.length > 0 && <>
+              <label>Listed defense verdict <select value={draft.verdict || ''} onChange={e => update({ verdict: e.target.value })}><option value="">Choose one verdict</option><option value="not-applicable">No listed defense applies</option><option value="applied-in-final">Applied in the final amount</option></select></label>
+              <label>Verdict note (visible to everyone) <input maxLength={300} value={draft.verdictNote || ''} onChange={e => update({ verdictNote: e.target.value })} /></label>
+            </>}
+          </div>
+        )}
+        <label>Final {isOutcome(approval) ? approval.chosenBranch.effect.kind : approval.spell.kind === 'damage' ? 'damage' : 'healing'}{directSaveTerms ? ' before the save' : ''} <input type="number" min="0" value={displayedFinal ?? ''} onChange={event => update({ final: event.target.value })} /></label>
+        <label>Reason (required if different from {spellDefense?.automated ? spellDefense.afterDefense : approval.roll.total}) <input type="text" value={draft.reason || ''} onChange={event => update({ reason: event.target.value })} /></label>
+        {directSaveTerms && <DirectSaveOutcome approval={approval} draft={draft} update={update} finalAmount={displayedFinal} breakdown={spellBreakdown} />}
+        {spellBreakdown && <p className="p9-breakdown" role="status"><strong>Damage breakdown:</strong> {formatDamageBreakdownText(spellBreakdown)}</p>}</>}
          {draft.error && <p role="alert">{draft.error}</p>}
          {(condition || bundle) && approval.target.kind === 'character' && <TargetPolicy approvalId={approval.approvalId} bundle={bundle ? approval.effectTerms : null} disabled={busy || ['preparing', 'submitting', 'unknown', 'accepted', 'unresolved'].includes(state?.phase)} />}
          {formula && approval.target.kind === 'character' && !sameExactRef(approval.source, approval.target) && <TargetPolicy approvalId={approval.approvalId} formula disabled={busy || ['preparing', 'submitting', 'unknown', 'accepted', 'unresolved'].includes(state?.phase)} />}
@@ -1185,7 +1646,7 @@ export function GmPanel() {
                 </div>
               )}
               <div className="p9-actions">
-                <button type="button" className="p9-primary" disabled={busy || !hasValidPrice(approval.price) || !hasValidClassPayment(approval.classPayment) || ['preparing', 'submitting', 'unknown', 'accepted', 'unresolved'].includes(state?.phase) || (resolved && (!resolution.gmConfirmed || !resolution.timingNote.trim())) || (direct && (draft.final === '' || draft.final === undefined)) || (save && !effectBranches(approval.effectTerms).includes(branch)) || (directSaveTerms && (!DIRECT_SAVE_BRANCHES.includes(draft.branch) || !!directSavePolicyRefusal(directSaveTerms))) || (isQuickDrawFlow && typeof draft.hit !== 'boolean')} onClick={() => perform(() => gmAcceptSpell(approval.approvalId, { finalAmount: resolved && !direct ? 0 : draft.final === '' || draft.final === undefined ? NaN : Number(draft.final), reason: resolved && !direct ? '' : draft.reason || '', adjudicated: resolved ? resolution.gmConfirmed : draft.adjudicated === true, ...(save ? { branch } : {}), ...(directSaveTerms ? { branch: draft.branch } : {}), ...(isQuickDrawFlow ? { hit: draft.hit } : {}) }))}>{save || directSaveTerms ? 'Confirm recorded outcome' : channeled ? 'Confirm upfront payment and start channel' : bundle ? 'Confirm payment, result and effect together' : condition ? 'Confirm PC payment and Stunned together' : 'Accept one consequence'}</button>
+                <button type="button" className="p9-primary" disabled={busy || gmItemIneligible || !!componentBlocker || !hasValidPrice(approval.price) || !hasValidClassPayment(approval.classPayment) || ['preparing', 'submitting', 'unknown', 'accepted', 'unresolved'].includes(state?.phase) || (resolved && (!resolution.gmConfirmed || !resolution.timingNote.trim())) || (direct && (draft.final === '' || draft.final === undefined)) || (save && !effectBranches(approval.effectTerms).includes(branch)) || (directSaveTerms && (!DIRECT_SAVE_BRANCHES.includes(draft.branch) || !!directSavePolicyRefusal(directSaveTerms))) || (isQuickDrawFlow && typeof draft.hit !== 'boolean') || (spellDefense?.manual?.length > 0 && !draft.verdict)} onClick={() => perform(() => gmAcceptSpell(approval.approvalId, { finalAmount: resolved && !direct ? 0 : (isSingleImmediateDamage ? (displayedFinal === '' || displayedFinal === undefined ? NaN : Number(displayedFinal)) : (draft.final === '' || draft.final === undefined ? NaN : Number(draft.final))), reason: resolved && !direct ? '' : draft.reason || '', adjudicated: resolved ? resolution.gmConfirmed : draft.adjudicated === true, ...(save ? { branch } : {}), ...(directSaveTerms ? { branch: draft.branch } : {}), ...(isQuickDrawFlow ? { hit: draft.hit } : {}), ...((spellDefense && (spellDefense.automated || spellDefense.manual.length > 0)) ? { defense: spellDefense, verdict: draft.verdict || undefined, verdictNote: draft.verdictNote || '' } : {}) }))}>{save || directSaveTerms ? 'Confirm recorded outcome' : channeled ? 'Confirm upfront payment and start channel' : bundle ? 'Confirm payment, result and effect together' : condition ? 'Confirm PC payment and Stunned together' : 'Accept one consequence'}</button>
                 <button type="button" disabled={busy || ['submitting', 'unknown'].includes(state?.phase)} onClick={() => perform(() => gmDeclineSpell(approval.approvalId))}>Decline</button>
                 {state?.phase === 'unknown' && <button type="button" disabled={busy} onClick={() => perform(() => gmCheckSpellCommand(approval.approvalId))}>Check same command</button>}
               </div>
@@ -1197,27 +1658,32 @@ export function GmPanel() {
     })}
     {extra.map(([id, value]) => {
       const gmState = gmPaymentState(value, null);
-      return <p key={id} role="status" className="p9-meta">Spell {id.slice(0, 8)}: <strong>{gmState.stateLabel}</strong> — {value.message}
-        {value.phase === 'unknown' && <button type="button" disabled={busy} onClick={() => perform(() => gmCheckSpellCommand(id))}>Check same command</button>}</p>;
+      const itemLabel = value.itemGrant ? ` · ${value.itemGrant.itemName} (${getSlotDisplayName(value.itemGrant.slot)})` : '';
+      return <p key={id} role="status" className="p9-meta">{value.spellName || `Spell ${id.slice(0, 8)}`}{itemLabel}: <strong>{gmState.stateLabel}</strong> — {value.message}
+        {value.phase === 'unknown' && <button type="button" disabled={busy} onClick={() => perform(() => gmCheckSpellCommand(id))}>Check same command</button>}
+        {' '}<button type="button" disabled={busy} onClick={() => handleDismissGmStatus(id)}>Dismiss</button></p>;
     })}
   </section>;
 }
 
 /** Direct-damage save (handoff/direct-damage-save/CONTRACT.md): the GM records the table's save outcome for the Direct Damage part and
  * sees exactly the amount the shared rule will apply; the server derives the same number and refuses any other. */
-function DirectSaveOutcome({ approval, draft, update }) {
+function DirectSaveOutcome({ approval, draft, update, finalAmount, breakdown = null }) {
   const terms = approval.saveTerms, unanswered = directSavePolicyRefusal(terms);
-  const final = draft.final === '' || draft.final === undefined ? null : Number(draft.final);
-  let preview = null;
-  if (!unanswered && DIRECT_SAVE_BRANCHES.includes(draft.branch) && Number.isSafeInteger(final) && final >= 0) {
-    try { preview = directSaveApplied(terms, draft.branch, final); } catch (_) { preview = null; }
+  const rawFinal = finalAmount !== undefined ? finalAmount : draft.final;
+  const parsedFinal = rawFinal === '' || rawFinal === undefined || rawFinal === null ? null : Number(rawFinal);
+  const hasBreakdown = Boolean(!unanswered && breakdown && breakdown.save && breakdown.save.branch === draft.branch && Number.isSafeInteger(breakdown.appliedAmount) && Number.isSafeInteger(breakdown.preSaveFinal));
+  const effectiveFinal = hasBreakdown ? breakdown.preSaveFinal : parsedFinal;
+  let preview = hasBreakdown ? breakdown.appliedAmount : null;
+  if (!hasBreakdown && !unanswered && DIRECT_SAVE_BRANCHES.includes(draft.branch) && Number.isSafeInteger(effectiveFinal) && effectiveFinal >= 0) {
+    try { preview = directSaveApplied(terms, draft.branch, effectiveFinal); } catch (_) { preview = null; }
   }
   return <div className="p9-direct-save">
     <p className="p9-note">{describeDirectSave(terms)} {saveManualText(terms)}</p>
     {unanswered && <p className="p9-diagnostic" role="status">{unanswered} Nothing can be confirmed for this outcome yet; decline it or resolve it by hand.</p>}
     <div role="radiogroup" aria-label="Recorded save outcome">{directSaveLines(terms, `${approval.spell.damageTypes.join('/')} damage ${approval.roll.reading}`).map(line =>
       <label key={line.branch} className="p9-branch"><input type="radio" name={`branch-${approval.approvalId}`} checked={draft.branch === line.branch} onChange={() => update({ branch: line.branch })} /> {line.text}</label>)}</div>
-    {preview !== null && <p role="status">Direct Damage applied: <strong>{preview}</strong> (temporary HP first){preview !== final ? `, from your final amount ${final}` : ''}.</p>}
+    {preview !== null && <p role="status">Direct Damage applied: <strong>{preview}</strong> (temporary HP first){preview !== effectiveFinal ? `, from your final amount ${effectiveFinal}` : ''}.{hasBreakdown ? ` ${breakdown.tempHpAbsorbed} temp HP absorbed, ${breakdown.baseHpLost} base HP lost (${breakdown.beforeHp.current} → ${breakdown.finalHp.current} HP, ${breakdown.beforeHp.temp} → ${breakdown.finalHp.temp} temp).` : ''}</p>}
   </div>;
 }
 /** M1 GM card: record the table's outcome (one of the owner-approved branches), the final amount, and confirm once. */
@@ -1225,15 +1691,25 @@ function ClassEffectCard({ approval, source, target, state, targetProposal, draf
   const terms = approval.effectTerms, options = classBranches(terms), lines = classBranchLines(terms);
   const locked = ['preparing', 'submitting', 'unknown', 'accepted', 'unresolved'].includes(state?.phase);
   const branch = options.length === 1 ? options[0] : draft.branch;
-  const badge = gmCardBadge(state, targetProposal);
+  const gmItemCheck = approval.itemGrant
+    ? evaluateEquippedItemEligibility({ equipment: source?.character?.equipment || {}, grant: approval.itemGrant })
+    : null;
+  const gmItemIneligible = Boolean(gmItemCheck && !gmItemCheck.eligible);
+  const badge = gmCardBadge(state, targetProposal, gmItemIneligible ? gmItemCheck.reason : null);
   return <article className="p9-gm-card">
     <div className="p9-gm-card-head">
-      <h4>{nameOf(source)} → {nameOf(target)}: {approval.spell.name}</h4>
+      <h4>{nameOf(source)} → {nameOf(target)}: {getSpellDisplayName(approval.spell)}</h4>
       <span className={badge.kind === 'action' ? 'p9-action-badge' : 'p9-info-badge'}>{badge.text}</span>
     </div>
     <p>{approval.roll.mode} [{approval.roll.dice.map(group => group.faces.join(', ')).join(' | ')}] {approval.roll.constant >= 0 ? '+' : '-'} {Math.abs(approval.roll.constant)} = <strong>{approval.roll.total}</strong></p>
     <p className="p9-meta">{approval.roll.reading}</p>
     <GmPaymentSummary approval={approval} state={state} targetProposal={targetProposal} label="Owner-approved price" />
+    {approval.itemGrant && (
+      <>
+        <p>Item-granted: {approval.itemGrant.itemName} ({getSlotDisplayName(approval.itemGrant.slot)})</p>
+        {gmItemIneligible && <p className="p9-diagnostic" role="alert">Approval stale: {gmItemCheck.reason}</p>}
+      </>
+    )}
     <ClassRiderOutcome approval={approval} targetToken={target} />
     <details className="p9-tech-disclosure">
       <summary>Technical, range &amp; class details</summary>
@@ -1249,8 +1725,181 @@ function ClassEffectCard({ approval, source, target, state, targetProposal, draf
     </fieldset>
     {draft.error && <p role="alert">{draft.error}</p>}
     <div className="p9-actions">
-      <button type="button" className="p9-primary" disabled={busy || locked || !hasValidPrice(approval.price) || !hasValidClassPayment(approval.classPayment) || !branch || draft.adjudicated !== true || draft.final === '' || draft.final === undefined}
+      <button type="button" className="p9-primary" disabled={busy || locked || gmItemIneligible || !hasValidPrice(approval.price) || !hasValidClassPayment(approval.classPayment) || !branch || draft.adjudicated !== true || draft.final === '' || draft.final === undefined}
         onClick={() => perform(() => gmAcceptSpell(approval.approvalId, { finalAmount: Number(draft.final), reason: draft.reason || '', adjudicated: draft.adjudicated === true, branch }))}>Confirm recorded outcome</button>
+      <button type="button" disabled={busy || ['submitting', 'unknown'].includes(state?.phase)} onClick={() => perform(() => gmDeclineSpell(approval.approvalId))}>Decline</button>
+      {state?.phase === 'unknown' && <button type="button" disabled={busy} onClick={() => perform(() => gmCheckSpellCommand(approval.approvalId))}>Check same command</button>}
+    </div>
+    {state?.message && <p role="status">{state.message}</p>}
+  </article>;
+}
+
+/** PROP-CHAIN-1 GM card. One roll, one source payment. The GM states whether the primary target was hit, rules on any exact tie,
+ * and settles each target's own defenses from the falloff amount. A miss stops the chain; a hit continues even when temporary HP absorbs it. */
+function ChainSpellCard({ approval, source, find, state, targetProposal, draft, update, busy, perform, game, creatureDefs, strikeData, candidates, roomId, gridType }) {
+  const locked = ['preparing', 'submitting', 'unknown', 'accepted', 'unresolved'].includes(state?.phase);
+  const terms = approval.chainTerms;
+  const perTarget = draft.targets || {};
+  const setTargetDraft = (idx, values) => update({ targets: { ...perTarget, [idx]: { ...(perTarget[idx] || {}), ...values } } });
+  const candKey = candidates.map(token => resolverRefKey(refOf(token))).join(',');
+  const [rels, setRels] = useState({ scope: '', entries: {} });
+  const scope = `${roomId}|${approval.approvalId}|${candKey}`;
+  useEffect(() => {
+    let cancelled = false;
+    setRels({ scope, entries: {} });
+    Promise.all(candidates.map(async token => {
+      const r = refOf(token);
+      let entry;
+      try {
+        const res = await readTargetRelationship(roomId, approval.source, r);
+        entry = res?.success && ['ally', 'enemy', 'neutral'].includes(res.value) ? { status: 'ready', value: res.value } : { status: 'error' };
+      } catch (_) { entry = { status: 'error' }; }
+      if (!cancelled) setRels(prev => (prev.scope === scope ? { scope, entries: { ...prev.entries, [resolverRefKey(r)]: entry } } : prev));
+    }));
+    return () => { cancelled = true; };
+    // scope captures every primitive input of this relationship batch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope]);
+  const relEntries = rels.scope === scope ? rels.entries : {};
+  const relReady = candidates.every(token => relEntries[resolverRefKey(refOf(token))]?.status === 'ready');
+  const relFailed = candidates.some(token => relEntries[resolverRefKey(refOf(token))]?.status === 'error');
+  let plan = null;
+  if (relReady && source) {
+    try {
+      plan = resolveChainSequence(terms, approval.targets[0], {
+        sourceRef: approval.source, sourceToken: source,
+        gridMetrics: { gridType, gridSize: game.gridSize, feetPerTile: game.feetPerTile, offsetX: game.offsetX || 0, offsetY: game.offsetY || 0 },
+        candidates: candidates.map(token => {
+          const r = refOf(token), key = resolverRefKey(r);
+          return { key, ref: r, kind: 'creature', token, position: token.position, currentHp: token.state?.currentHp, hidden: resolverIsHidden(token), relationship: relEntries[key]?.value };
+        }),
+        submittedTargets: approval.targets
+      });
+    } catch (e) { plan = { ok: false, reason: e.message }; }
+  }
+  const orderMatches = !!plan?.ok && plan.targetRefs.length === approval.targets.length && plan.targetRefs.every((r, i) => resolverSameRef(r, approval.targets[i]));
+  const tiedHops = plan?.ok ? plan.hops.filter(hop => hop.tied && hop.hopIndex < approval.targets.length) : [];
+  const ties = draft.ties || {};
+  const rulingDiffers = tiedHops.filter(hop => ties[hop.hopIndex] && ties[hop.hopIndex] !== resolverRefKey(approval.targets[hop.hopIndex]));
+  const unruledTies = tiedHops.filter(hop => !ties[hop.hopIndex]);
+  const hitKnown = typeof draft.hit === 'boolean';
+  const kindText = approval.spell.damageTypes.join('/');
+  // Each target resolves its OWN defenses from its falloff amount. A target after a primary miss is never reached.
+  const rows = approval.targets.map((tRef, idx) => {
+    const token = find(tRef), row = perTarget[idx] || {};
+    const { reached } = hopExpectation(approval.roll.total, idx, terms.decayPercent, draft.hit === true);
+    const missed = draft.hit === false && (idx === 0 || !reached);
+    const hopApproval = { ...approval, roll: { ...approval.roll, total: idx === 0 || draft.hit === true ? hopExpectation(approval.roll.total, idx, terms.decayPercent, true).proposedAmount : 0 } };
+    const hopProposed = hopApproval.roll.total;
+    let defense = null, defenseError = '';
+    if (!missed && token && approval.spell.kind === 'damage') {
+      try {
+        defense = classifySpellDefenses({
+          approval: hopApproval, target: token,
+          loaded: token.creatureId ? creatureDefs?.find(c => c.id === token.creatureId) : null,
+          bundled: token.creatureId ? strikeData?.creatures?.find(c => c.id === token.creatureId) : null,
+          abilities: token.creatureId ? (strikeData?.abilities?.[token.creatureId] || []) : [],
+          bundledDataLoaded: Boolean(strikeData)
+        });
+      } catch (e) { defenseError = e.message; }
+    }
+    const automatedFinal = defense?.automated ? defense.afterDefense : hopProposed;
+    const finalText = row.final === undefined ? String(automatedFinal) : row.final;
+    const final = missed ? 0 : (finalText === '' ? NaN : Number(finalText));
+    const defenseLine = defense?.automated
+      ? `${tierDisplayLabel(defense.automated)}: ${hopProposed} → ${defense.afterDefense}`
+      : '';
+    const autoReason = !missed && Number.isSafeInteger(final) && final !== hopProposed ? [defenseLine, row.verdictNote].filter(Boolean).join(' · ') : '';
+    const reason = (row.reason && row.reason.trim()) || autoReason || (row.verdictNote || '');
+    const needsVerdict = !missed && (defense?.manual?.length || 0) > 0 && !row.verdict;
+    const beforeHp = { current: token?.state?.currentHp, temp: token?.state?.tempHealth || 0 };
+    let breakdown = null;
+    if (!missed && defense !== null && Number.isSafeInteger(final) && final >= 0 && Number.isSafeInteger(beforeHp.current) && beforeHp.current >= 0) {
+      try {
+        breakdown = calculateDamageBreakdown({ route: 'wizard-spell', damageTypes: approval.spell.damageTypes, roll: hopApproval.roll, rollOutcome: 'hit', proposed: hopProposed,
+          defense, gmFinalAmount: final, adjustmentReason: reason, save: null, saveBranch: null, beforeHp });
+      } catch (_) { breakdown = null; }
+    }
+    const reasonMissing = !missed && Number.isSafeInteger(final) && final !== hopProposed && !reason.trim();
+    return { tRef, idx, token, row, missed, reached, hopProposed, defense, defenseError, finalText, final, reason, needsVerdict, breakdown, reasonMissing, hp: beforeHp };
+  });
+  const amountsOk = rows.every(item => item.missed || (Number.isSafeInteger(item.final) && item.final >= 0 && !item.reasonMissing && !item.needsVerdict));
+  const absorbedBy = item => item.breakdown && item.hp.temp > 0 && item.final > 0 && item.final <= item.hp.temp;
+  const gmItemCheck = approval.itemGrant
+    ? evaluateEquippedItemEligibility({ equipment: source?.character?.equipment || {}, grant: approval.itemGrant })
+    : null;
+  const gmItemIneligible = Boolean(gmItemCheck && !gmItemCheck.eligible);
+  const badge = gmCardBadge(state, targetProposal, gmItemIneligible ? gmItemCheck.reason : null);
+  const ready = hitKnown && !!plan?.ok && orderMatches && unruledTies.length === 0 && rulingDiffers.length === 0 && draft.adjudicated === true && amountsOk;
+  return <article className="p9-gm-card" aria-label={`Chain adjudication for ${getSpellDisplayName(approval.spell)}`}>
+    <div className="p9-gm-card-head">
+      <h4>{nameOf(source)} → [{approval.targets.map(t => nameOf(find(t))).join(' → ')}]: {getSpellDisplayName(approval.spell)}</h4>
+      <span className={badge.kind === 'action' ? 'p9-action-badge' : 'p9-info-badge'}>{badge.text}</span>
+    </div>
+    <p>Chain · primary within {terms.primaryRangeFeet} ft · up to {terms.maxJumps} more, nearest eligible visible enemy within {terms.hopRangeFeet} ft of the previous target · {terms.decayPercent}% falloff per hop from the original roll · {approval.targets.length} ordered target{approval.targets.length === 1 ? '' : 's'}</p>
+    <p>{kindText} damage · {approval.roll.mode} [{approval.roll.dice.map(group => group.faces.join(', ')).join(' | ')}] {approval.roll.constant >= 0 ? '+' : '-'} {Math.abs(approval.roll.constant)} = <strong>{approval.roll.total}</strong> (one roll for the whole chain)</p>
+    <GmPaymentSummary approval={approval} state={state} targetProposal={targetProposal} label="One source payment" />
+    {approval.itemGrant && (
+      <>
+        <p>Item-granted: {approval.itemGrant.itemName} ({getSlotDisplayName(approval.itemGrant.slot)})</p>
+        {gmItemIneligible && <p className="p9-diagnostic" role="alert">Approval stale: {gmItemCheck.reason}</p>}
+      </>
+    )}
+    <fieldset disabled={busy || locked}>
+      <legend>Primary target: {nameOf(find(approval.targets[0]))}</legend>
+      <label><input type="radio" name={`chain-hit-${approval.approvalId}`} checked={draft.hit === true} onChange={() => update({ hit: true })} /> Hit — the chain continues, even if temporary HP absorbs all of it</label>
+      <label><input type="radio" name={`chain-hit-${approval.approvalId}`} checked={draft.hit === false} onChange={() => update({ hit: false })} /> Miss — the chain stops; nothing is applied; the price is still paid once</label>
+    </fieldset>
+    {!relReady && !relFailed && <p className="p9-note" role="status">Checking target relationships to verify the chain order…</p>}
+    {relFailed && <p className="p9-diagnostic" role="alert">Could not verify target relationships for the chain order. Reopen the card to retry; nothing was submitted.</p>}
+    {plan && !plan.ok && <p className="p9-diagnostic" role="alert">The chain cannot be verified against the map now: {plan.reason}. Decline to send it back; nothing was spent.</p>}
+    {plan?.ok && !orderMatches && <p className="p9-diagnostic" role="alert">The nearest-enemy order on the map no longer matches the approved order. Confirming is refused with nothing spent; decline so the owner can approve the new order with the same roll.</p>}
+    {tiedHops.length > 0 && <fieldset disabled={busy || locked}>
+      <legend>Exact ties — the GM decides</legend>
+      {tiedHops.map(hop => <div key={hop.hopIndex}>
+        <p>Hop {hop.hopIndex}: {hop.tiedRefs.length} eligible enemies are exactly {Math.round(hop.distanceFeet * 10) / 10} ft from the previous target. The owner approved <strong>{nameOf(find(approval.targets[hop.hopIndex]))}</strong>.</p>
+        {hop.tiedRefs.map(r => <label key={resolverRefKey(r)}><input type="radio" name={`chain-tie-${approval.approvalId}-${hop.hopIndex}`} checked={ties[hop.hopIndex] === resolverRefKey(r)} onChange={() => update({ ties: { ...ties, [hop.hopIndex]: resolverRefKey(r) } })} /> {nameOf(find(r))}{resolverSameRef(r, approval.targets[hop.hopIndex]) ? ' (owner’s proposal)' : ''}</label>)}
+        {rulingDiffers.some(item => item.hopIndex === hop.hopIndex) && <p className="p9-diagnostic" role="alert">A different tied target needs a fresh owner approval. Decline this approval (nothing is spent; the recorded roll is kept) and tell the owner to approve the chain with {nameOf(find(hop.tiedRefs.find(r => resolverRefKey(r) === ties[hop.hopIndex])))} at hop {hop.hopIndex}.</p>}
+      </div>)}
+    </fieldset>}
+    <fieldset disabled={busy || locked}>
+      <legend>Per-target outcome ({approval.targets.length} creature{approval.targets.length === 1 ? '' : 's'}, in chain order)</legend>
+      {rows.map(item => <div key={resolverRefKey(item.tRef)} className="m6a-gm-target-row">
+        <p><strong>{item.idx === 0 ? 'Primary' : `Hop ${item.idx}`}: {nameOf(item.token)}</strong> ({item.tRef.tokenId} / {item.tRef.instanceId}){Number.isSafeInteger(item.hp.current) ? ` · HP ${item.hp.current}/${item.token?.state?.maxHp ?? item.token?.stats?.maxHp ?? '?'}${item.hp.temp ? ` (+${item.hp.temp} temp)` : ''}` : ''}</p>
+        {item.missed ? <p className="p9-note" role="status">{item.idx === 0 ? 'Missed: no damage.' : 'Not reached: the primary missed, so the chain stopped.'}</p> : !hitKnown ? <p className="p9-meta">Choose Hit or Miss for the primary target first.</p> : <>
+          <p className="p9-advisory">{advisoryRange(item.idx === 0 ? source : find(approval.targets[item.idx - 1]), item.token, game, item.idx === 0 ? `${terms.primaryRangeFeet} ft` : `${terms.hopRangeFeet} ft from the previous target`)} {resistanceText(item.token)}</p>
+          <p>Falloff amount for this target: <strong>{item.hopProposed}</strong> (floor of {approval.roll.total} × (1 − {terms.decayPercent}%)^{item.idx}).</p>
+          {item.defenseError && <p role="alert">{item.defenseError}</p>}
+          {item.defense && <div className="p9-defense">
+            <p>{item.defense.automated ? `${tierDisplayLabel(item.defense.automated)}: ${item.hopProposed} → ${item.defense.afterDefense} (Laws rounding)` : `No automated defense step: ${item.hopProposed} → ${item.defense.afterDefense}`}</p>
+            {item.defense.manual.map((m, i) => <details key={i}><summary>{m.name} · GM ruling</summary><p>{m.text}</p></details>)}
+            {item.defense.obsolete.map((text, i) => <p className="p9-meta" key={i}>{text}</p>)}
+            {item.defense.manual.length > 0 && <>
+              <label>Listed defense verdict for {nameOf(item.token)} <select value={item.row.verdict || ''} onChange={e => setTargetDraft(item.idx, { verdict: e.target.value })}><option value="">Choose one verdict</option><option value="not-applicable">No listed defense applies</option><option value="applied-in-final">Applied in the final amount</option></select></label>
+              <label>Verdict note (visible to everyone) <input maxLength={300} value={item.row.verdictNote || ''} onChange={e => setTargetDraft(item.idx, { verdictNote: e.target.value })} /></label>
+            </>}
+          </div>}
+          <label>Final damage for {nameOf(item.token)} <input aria-label={`Final damage for ${nameOf(item.token)}`} type="number" min="0" value={item.finalText} onChange={e => setTargetDraft(item.idx, { final: e.target.value })} /></label>
+          <label>Reason for {nameOf(item.token)} (required if different from {item.hopProposed}) <input aria-label={`Adjustment reason for ${nameOf(item.token)}`} type="text" value={item.row.reason || ''} onChange={e => setTargetDraft(item.idx, { reason: e.target.value })} /></label>
+          {item.breakdown && <p className="p9-breakdown" role="status"><strong>Damage breakdown:</strong> {formatDamageBreakdownText(item.breakdown)}</p>}
+          {absorbedBy(item) && <p className="p9-note" role="status">Temporary HP absorbs all of this hit. It is still a hit: the chain continues.</p>}
+        </>}
+      </div>)}
+      <label>
+        <input type="checkbox" checked={draft.adjudicated === true} onChange={e => update({ adjudicated: e.target.checked })} />
+        {' '}I adjudicated legality, range, visibility, barriers, exact ties and each target’s defenses
+      </label>
+    </fieldset>
+    {draft.error && <p role="alert">{draft.error}</p>}
+    <div className="p9-actions">
+      <button type="button" className="p9-primary"
+        disabled={busy || locked || gmItemIneligible || !hasValidPrice(approval.price) || !hasValidClassPayment(approval.classPayment) || !ready}
+        onClick={() => perform(() => gmAcceptSpell(approval.approvalId, {
+          adjudicated: draft.adjudicated === true,
+          hit: draft.hit,
+          tieRulings: tiedHops.map(hop => ({ hopIndex: hop.hopIndex, ref: approval.targets[hop.hopIndex] })),
+          targetOutcomes: rows.map(item => ({ ref: item.tRef, finalAmount: item.missed ? 0 : item.final, adjustmentReason: item.missed ? '' : item.reason }))
+        }))}>Confirm one chain consequence</button>
       <button type="button" disabled={busy || ['submitting', 'unknown'].includes(state?.phase)} onClick={() => perform(() => gmDeclineSpell(approval.approvalId))}>Decline</button>
       {state?.phase === 'unknown' && <button type="button" disabled={busy} onClick={() => perform(() => gmCheckSpellCommand(approval.approvalId))}>Check same command</button>}
     </div>
@@ -1272,23 +1921,35 @@ function AreaSpellCard({ approval, source, find, state, targetProposal, draft, u
     const val = perTarget[idx]?.final;
     return val !== undefined && val !== '' && Number.isSafeInteger(Number(val)) && Number(val) >= 0;
   });
-  const badge = gmCardBadge(state, targetProposal);
-  return <article className="p9-gm-card" aria-label={`Area adjudication for ${approval.spell.name}`}>
+  const gmItemCheck = approval.itemGrant
+    ? evaluateEquippedItemEligibility({ equipment: source?.character?.equipment || {}, grant: approval.itemGrant })
+    : null;
+  const gmItemIneligible = Boolean(gmItemCheck && !gmItemCheck.eligible);
+  const badge = gmCardBadge(state, targetProposal, gmItemIneligible ? gmItemCheck.reason : null);
+  return <article className="p9-gm-card" aria-label={`Area adjudication for ${getSpellDisplayName(approval.spell)}`}>
     <div className="p9-gm-card-head">
-      <h4>{nameOf(source)} → [{approval.targets.map(t => nameOf(find(t))).join(', ')}]: {approval.spell.name}</h4>
+      <h4>{nameOf(source)} → [{approval.targets.map(t => nameOf(find(t))).join(', ')}]: {getSpellDisplayName(approval.spell)}</h4>
       <span className={badge.kind === 'action' ? 'p9-action-badge' : 'p9-info-badge'}>{badge.text}</span>
     </div>
     <p>
       {approval.areaTerms?.aoeShape === 'line'
         ? `Area line ${approval.areaTerms?.lengthFeet}×${approval.areaTerms?.widthFeet} ft · starts at the caster · ${approval.targets.length} creature target${approval.targets.length === 1 ? '' : 's'}`
-        : `Area circle ${approval.areaTerms?.radiusFeet}-ft radius · ${approval.areaTerms?.rangeFeet}-ft placement range · ${approval.targets.length} creature target${approval.targets.length === 1 ? '' : 's'}`}
-      {approval.areaOrigin ? (approval.areaTerms?.aoeShape === 'line' ? ` · from the caster (${Math.round(approval.areaOrigin.x)}, ${Math.round(approval.areaOrigin.y)})` : ` · placed origin (${Math.round(approval.areaOrigin.x)}, ${Math.round(approval.areaOrigin.y)})`) : ''}
+        : approval.areaTerms?.aoeShape === 'cone'
+          ? `Area 90° cone · ${approval.areaTerms?.rangeFeet}-ft reach · from the caster’s centre · ${approval.targets.length} creature target${approval.targets.length === 1 ? '' : 's'}`
+          : `Area circle ${approval.areaTerms?.radiusFeet}-ft radius · ${approval.areaTerms?.rangeFeet}-ft placement range · ${approval.targets.length} creature target${approval.targets.length === 1 ? '' : 's'}`}
+      {approval.areaOrigin ? (['line', 'cone'].includes(approval.areaTerms?.aoeShape) ? ` · from the caster (${Math.round(approval.areaOrigin.x)}, ${Math.round(approval.areaOrigin.y)})` : ` · placed origin (${Math.round(approval.areaOrigin.x)}, ${Math.round(approval.areaOrigin.y)})`) : ''}
       {approval.areaTarget ? ` · aim (${Math.round(approval.areaTarget.x)}, ${Math.round(approval.areaTarget.y)})` : ''}
     </p>
     <p>
       {approval.spell.kind === 'damage' ? `${approval.spell.damageTypes.join('/')} damage` : 'direct healing'} · {approval.roll.mode} [{approval.roll.dice.map(group => group.faces.join(', ')).join(' | ')}] {approval.roll.constant >= 0 ? '+' : '-'} {Math.abs(approval.roll.constant)} = <strong>{approval.roll.total}</strong> (proposed per target)
     </p>
     <GmPaymentSummary approval={approval} state={state} targetProposal={targetProposal} label="Single source payment" />
+    {approval.itemGrant && (
+      <>
+        <p>Item-granted: {approval.itemGrant.itemName} ({getSlotDisplayName(approval.itemGrant.slot)})</p>
+        {gmItemIneligible && <p className="p9-diagnostic" role="alert">Approval stale: {gmItemCheck.reason}</p>}
+      </>
+    )}
     {(approval.roll.reading || (approval.rollAttributes && Object.keys(approval.rollAttributes).length > 0)) && (
       <details className="p9-tech-disclosure">
         <summary>Technical, formula &amp; attestation details</summary>
@@ -1333,7 +1994,7 @@ function AreaSpellCard({ approval, source, find, state, targetProposal, draft, u
       <button
         type="button"
         className="p9-primary"
-        disabled={busy || locked || !hasValidPrice(approval.price) || !hasValidClassPayment(approval.classPayment) || draft.adjudicated !== true || !allAmountsEntered}
+        disabled={busy || locked || gmItemIneligible || !hasValidPrice(approval.price) || !hasValidClassPayment(approval.classPayment) || draft.adjudicated !== true || !allAmountsEntered}
         onClick={() => perform(() => gmAcceptSpell(approval.approvalId, {
           adjudicated: draft.adjudicated === true,
           targetOutcomes: approval.targets.map((tRef, idx) => ({
@@ -1352,21 +2013,163 @@ function AreaSpellCard({ approval, source, find, state, targetProposal, draft, u
   </article>;
 }
 
+/** Two-target GM card: shows both component results (enemy damage + ally healing) and the single shared cast cost. */
+function TwoTargetSpellCard({ approval, source, find, state, targetProposal, draft, update, busy, perform, game, cooldown }) {
+  const locked = ['preparing', 'submitting', 'unknown', 'accepted', 'unresolved'].includes(state?.phase);
+  const dmgRef = approval.targets?.[0], healRef = approval.targets?.[1];
+  const dmgTarget = find(dmgRef), healTarget = find(healRef);
+  const dmgTerms = approval.twoTargetTerms.damage, healTerms = approval.twoTargetTerms.healing;
+  const hasRider = Boolean(approval.twoTargetTerms?.condition && approval.twoTargetTerms?.timing);
+  const resolution = hasRider
+    ? gmConditionResolution(approval.approvalId) || { gmConfirmed: false, timing: approval.twoTargetTerms.timing, timingNote: '', evidence: '' }
+    : null;
+  const updateResolution = values => {
+    try {
+      saveGmConditionResolution(approval.approvalId, { ...resolution, ...values });
+    } catch (e) {
+      update({ error: e.message });
+    }
+  };
+  const dmgRoll = approval.rolls.damage, healRoll = approval.rolls.healing;
+  const dmgDraft = draft.damage || {}, healDraft = draft.healing || {};
+  const setComp = (role, values) => update({ [role]: { ...(draft[role] || {}), ...values } });
+  const fillProposedRolls = () => update({
+    damage: { ...(draft.damage || {}), final: String(dmgRoll.total) },
+    healing: { ...(draft.healing || {}), final: String(healRoll.total) }
+  });
+  const dmgFinalNum = dmgDraft.final === '' || dmgDraft.final === undefined ? null : Number(dmgDraft.final);
+  const healFinalNum = healDraft.final === '' || healDraft.final === undefined ? null : Number(healDraft.final);
+  const amountsEntered = dmgFinalNum !== null && healFinalNum !== null &&
+    Number.isSafeInteger(dmgFinalNum) && dmgFinalNum >= 0 &&
+    Number.isSafeInteger(healFinalNum) && healFinalNum >= 0;
+  const dmgHp = dmgTarget ? actorHpValues(dmgTarget, dmgRef?.kind) : null;
+  const healHp = healTarget ? actorHpValues(healTarget, healRef?.kind) : null;
+  const healPc = healRef?.kind === 'character';
+  const targetAccepted = !healPc || Boolean(targetProposal && targetProposal.accepted && !targetProposal.withdrawn);
+  const healCappedPreview = healHp && Number.isSafeInteger(healFinalNum) && healFinalNum >= 0 && Number.isFinite(healHp.current) && Number.isFinite(healHp.max)
+    ? Math.max(0, Math.min(healFinalNum, healHp.max - healHp.current))
+    : null;
+  const dmgFeet = source?.position && dmgTarget?.position ? planarFeet(source.position, dmgTarget.position, game.gridSize, game.feetPerTile) : null;
+  const healFeet = source?.position && healTarget?.position ? planarFeet(source.position, healTarget.position, game.gridSize, game.feetPerTile) : null;
+  const dmgMovedOut = dmgFeet !== null && dmgFeet > dmgTerms.targeting.rangeFeet + 1e-6;
+  const healMovedOut = healFeet !== null && healFeet > healTerms.targeting.rangeFeet + 1e-6;
+  const gmItemCheck = approval.itemGrant
+    ? evaluateEquippedItemEligibility({ equipment: source?.character?.equipment || {}, grant: approval.itemGrant })
+    : null;
+  const gmItemIneligible = Boolean(gmItemCheck && !gmItemCheck.eligible);
+  const badge = gmCardBadge(state, targetProposal, gmItemIneligible ? gmItemCheck.reason : null);
+  return <article className="p9-gm-card p9-two-target-gm-card" aria-label={`Two-target adjudication for ${getSpellDisplayName(approval.spell)}`} data-testid="p9-gm-two-target-card">
+    <div className="p9-gm-card-head">
+      <h4>{nameOf(source)} → [{nameOf(dmgTarget)}, {nameOf(healTarget)}]: {getSpellDisplayName(approval.spell)}</h4>
+      <span className={badge.kind === 'action' ? 'p9-action-badge' : 'p9-info-badge'}>{badge.text}</span>
+    </div>
+    <p className="p9-gm-action-line">GM action: Verify both targets remain valid and confirm both final amounts{hasRider ? ' plus the timed enemy rider' : ''} atomically; if either is invalid, neither applies and nothing is spent.</p>
+    <p className="p9-meta">Two-target immediate composition{hasRider ? ' with timed enemy rider' : ''} · atomic single receipt for {hasRider ? 'both results, timed rider, ' : 'both results '}and single cost</p>
+    {hasRider && <p data-testid="p9-gm-two-target-rider-terms">{describeEffect({ direct: null, condition: approval.twoTargetTerms.condition, timing: approval.twoTargetTerms.timing })}</p>}
+    <div data-testid="p9-gm-two-target-cost">
+      <GmPaymentSummary approval={approval} state={state} targetProposal={targetProposal} label="Single cast price (paid once)" cooldown={cooldown} />
+    </div>
+    {approval.itemGrant && (
+      <>
+        <p>Item-granted: {approval.itemGrant.itemName} ({getSlotDisplayName(approval.itemGrant.slot)})</p>
+        {gmItemIneligible && <p className="p9-diagnostic" role="alert">Approval stale: {gmItemCheck.reason}</p>}
+      </>
+    )}
+    {healPc && <div data-testid="p9-gm-two-target-pc-consent"><TargetPolicy approvalId={approval.approvalId} twoTarget disabled={busy || locked} /></div>}
+    <fieldset disabled={busy || locked}>
+      <legend>Both component results</legend>
+      <button type="button" data-testid="p9-gm-two-target-use-proposed" onClick={fillProposedRolls}>Use proposed rolls ({dmgRoll.total} damage / {healRoll.total} healing)</button>
+      <div className="m6a-gm-target-row" data-testid="p9-gm-two-target-damage">
+        <p><strong>Damage result — Enemy: {nameOf(dmgTarget)}</strong> ({dmgRef?.tokenId} / {dmgRef?.instanceId}){dmgHp ? ` · HP ${dmgHp.current}/${dmgHp.max}${dmgHp.temp ? ` (+${dmgHp.temp} temp)` : ''}` : ''}</p>
+        <p>{dmgTerms.damageTypes.join('/')} damage · {dmgRoll.mode} [{dmgRoll.dice.map(group => group.faces.join(', ')).join(' | ')}] {dmgRoll.constant >= 0 ? '+' : '-'} {Math.abs(dmgRoll.constant)} = <strong>{dmgRoll.total}</strong> ({dmgRoll.reading})</p>
+        <p className="p9-advisory">{advisoryRange(source, dmgTarget, game, `${dmgTerms.targeting.rangeFeet} ft ${dmgTerms.targeting.rangeType}`)} {resistanceText(dmgTarget)}</p>
+        {hasRider && <MovementOutcome terms={{ direct: dmgTerms, condition: approval.twoTargetTerms.condition, timing: approval.twoTargetTerms.timing }} definitionId={approval.spell.definitionId} sourceRef={approval.source} targetToken={dmgTarget} approvalId={approval.approvalId} />}
+        {dmgMovedOut && <p className="p9-diagnostic" role="alert">Enemy moved out of {dmgTerms.targeting.rangeFeet} ft range ({formatFeet(dmgFeet)} ft) after approval — confirmation refuses whole with zero partial damage, healing, or payment.</p>}
+        <label>Final damage for {nameOf(dmgTarget)}{' '}
+          <input aria-label={`Final damage for ${nameOf(dmgTarget)}`} data-testid="p9-gm-two-target-damage-final" type="number" min="0" value={dmgDraft.final ?? ''} onChange={e => setComp('damage', { final: e.target.value })} />
+        </label>
+        <label>Damage adjustment reason (required if different from {dmgRoll.total}){' '}
+          <input aria-label={`Damage adjustment reason for ${nameOf(dmgTarget)}`} data-testid="p9-gm-two-target-damage-reason" type="text" value={dmgDraft.reason || ''} onChange={e => setComp('damage', { reason: e.target.value })} />
+        </label>
+      </div>
+      <div className="m6a-gm-target-row" data-testid="p9-gm-two-target-healing">
+        <p><strong>Healing result — Ally: {nameOf(healTarget)}</strong> ({healRef?.tokenId} / {healRef?.instanceId}){healHp ? ` · HP ${healHp.current}/${healHp.max}${healCappedPreview !== null ? ` (+${healCappedPreview} restored after max-HP cap)` : ''}` : ''}</p>
+        <p>Direct healing · {healRoll.mode} [{healRoll.dice.map(group => group.faces.join(', ')).join(' | ')}] {healRoll.constant >= 0 ? '+' : '-'} {Math.abs(healRoll.constant)} = <strong>{healRoll.total}</strong> ({healRoll.reading})</p>
+        <p className="p9-advisory">{advisoryRange(source, healTarget, game, `${healTerms.targeting.rangeFeet} ft ${healTerms.targeting.rangeType}`)}</p>
+        {healMovedOut && <p className="p9-diagnostic" role="alert">Ally moved out of {healTerms.targeting.rangeFeet} ft range ({formatFeet(healFeet)} ft) after approval — confirmation refuses whole with zero partial damage, healing, or payment.</p>}
+        <label>Final healing for {nameOf(healTarget)}{' '}
+          <input aria-label={`Final healing for ${nameOf(healTarget)}`} data-testid="p9-gm-two-target-healing-final" type="number" min="0" value={healDraft.final ?? ''} onChange={e => setComp('healing', { final: e.target.value })} />
+        </label>
+        <label>Healing adjustment reason (required if different from {healRoll.total}){' '}
+          <input aria-label={`Healing adjustment reason for ${nameOf(healTarget)}`} data-testid="p9-gm-two-target-healing-reason" type="text" value={healDraft.reason || ''} onChange={e => setComp('healing', { reason: e.target.value })} />
+        </label>
+      </div>
+      {hasRider && (
+        <div className="p9-two-target-rider-resolution" data-testid="p9-gm-two-target-rider-resolution">
+          <p className="p9-advisory">{automationText(approval.twoTargetTerms.timing, approval.twoTargetTerms.condition, dmgTerms)} {approval.twoTargetTerms.timing.gmNote}</p>
+          <label>GM timing clarification (required)<input data-testid="p9-gm-two-target-timing-note" maxLength={300} value={resolution.timingNote} onChange={e => updateResolution({ timingNote: e.target.value, gmConfirmed: false })} /></label>
+          <label>Private manual resolution evidence<textarea data-testid="p9-gm-two-target-evidence" maxLength={2000} value={resolution.evidence} onChange={e => updateResolution({ evidence: e.target.value, gmConfirmed: false })} /></label>
+          <label><input type="checkbox" data-testid="p9-gm-two-target-rider-confirm" checked={resolution.gmConfirmed === true} onChange={e => updateResolution({ gmConfirmed: e.target.checked })} /> I resolved timed enemy rider timing, eligibility and immunity</label>
+        </div>
+      )}
+      <label>
+        <input type="checkbox" data-testid="p9-gm-two-target-confirm" checked={draft.adjudicated === true} onChange={e => update({ adjudicated: e.target.checked })} />
+        {' '}I adjudicated per-component range, target eligibility and mitigation for both enemy damage and ally healing
+      </label>
+    </fieldset>
+    {draft.error && <p role="alert">{draft.error}</p>}
+    <div className="p9-actions">
+      <button type="button" data-testid="p9-gm-two-target-accept" className="p9-primary"
+        disabled={busy || locked || gmItemIneligible || !hasValidPrice(approval.price) || !hasValidClassPayment(approval.classPayment) || draft.adjudicated !== true || !amountsEntered || (healPc && !targetAccepted) || (hasRider && (!resolution.gmConfirmed || !resolution.timingNote.trim()))}
+        onClick={() => perform(() => gmAcceptSpell(approval.approvalId, {
+          adjudicated: draft.adjudicated === true,
+          twoTargetOutcomes: {
+            damage: { finalAmount: dmgFinalNum, adjustmentReason: dmgDraft.reason || '' },
+            healing: { finalAmount: healFinalNum, adjustmentReason: healDraft.reason || '' }
+          }
+        }))}>
+        Accept two-target consequence
+      </button>
+      <button type="button" disabled={busy || ['submitting', 'unknown'].includes(state?.phase)} onClick={() => perform(() => gmDeclineSpell(approval.approvalId))}>Decline</button>
+      {state?.phase === 'unknown' && <button type="button" disabled={busy} onClick={() => perform(() => gmCheckSpellCommand(approval.approvalId))}>Check same command</button>}
+    </div>
+    {state?.message && <p role="status">{state.message}</p>}
+  </article>;
+}
+
 /** Same authored action workflow, with the current GM as the explicit creature authority. */
 function CreaturePanel() {
   const open = useSpellConsequenceStore(s => s.creatureOpen), gm = useGameStore(s => s.isGMMode);
+  const roomId = useGameStore(s => s.multiplayerRoom?.id);
+  const gridSize = useGameStore(s => s.gridSize);
+  const feetPerTile = useGameStore(s => s.feetPerTile);
   useSpellConsequenceStore(s => s.draftVersion);
+  const activeCreatureApprovalId = useSpellConsequenceStore(s => s.activeCreatureApprovalId);
   const gmStatus = useSpellConsequenceStore(s => s.gmStatus), pending = useSpellConsequenceStore(s => s.gmPending);
   const message = useSpellConsequenceStore(s => s.creatureMessage);
   const sourceDetails = useSpellConsequenceStore(s => s.creatureSources) || [];
   const creatures = useCreatureStore(s => s.creatureTokens);
+  const creatureDefs = useCreatureStore(s => s.creatures);
   const characters = useCharacterTokenStore(s => s.characterTokens);
+  const strikeData = useWeaponStrikeStore(s => s.data);
   const blockStatuses = useBlockingStore(s => s.gmStatus);
   const [physical, setPhysical] = useState({}), [targetKey, setTargetKey] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const [amount, setAmount] = useState(''), [reason, setReason] = useState(''), [adjudicated, setAdjudicated] = useState(false);
+  const [amount, setAmount] = useState(''), [reason, setReason] = useState(''), [verdict, setVerdict] = useState(''), [verdictNote, setVerdictNote] = useState(''), [adjudicated, setAdjudicated] = useState(false);
   const [blockApplicable, setBlockApplicable] = useState(false);
   const picking = useTargetingStore(s => s.pickSession?.id === 'p14-creature');
+  const wasPickingRef = useRef(false);
+  useEffect(() => {
+    if (wasPickingRef.current && !picking && open) {
+      document.querySelector('.p9-panel button[aria-label="Close"]')?.focus();
+    }
+    wasPickingRef.current = picking;
+  }, [picking, open]);
+  useEffect(() => { if (gm && !strikeData) loadStrikeData(); }, [gm, strikeData]);
   const latest = creatureAttempt(), c = latest?.creature;
+  const serverPending = activeCreatureApprovalId
+    ? pending[activeCreatureApprovalId]
+    : (!c ? Object.values(pending).find(e => e.approval?.roomId === roomId && e.approval?.source?.kind === 'creature') : null);
+  const effectiveApproval = latest?.approval || serverPending?.approval || null;
   useEffect(() => {
     if (!open) useTargetingStore.getState().cancelTargetPickFor('p14-creature');
     if (!open) return undefined;
@@ -1374,93 +2177,176 @@ function CreaturePanel() {
     document.querySelector('[aria-label="Creature ability action"] button')?.focus();
     return () => { if (launcher?.isConnected) launcher.focus(); };
   }, [open]);
-  const initialTarget = c?.target ? ref(c.target) : '';
-  useEffect(() => { setTargetKey(initialTarget); setPhysical({}); setAmount(''); setReason(''); setAdjudicated(false); setError(''); }, [c?.attemptId, initialTarget]);
-  if (!gm || !c) return null;
-  if (!open) return <p className="p9-chip" role="status">{c.entry.canonicalDefinition.name} · retained {latest.phase}
-    <button type="button" onClick={() => { useSpellConsequenceStore.setState({ creatureOpen: true }); refreshSpellApprovals(); }}>Open retained creature action</button></p>;
-  const close = () => useSpellConsequenceStore.setState({ creatureOpen: false });
+  const resetKey = c?.attemptId || effectiveApproval?.approvalId || '';
+  const initialTarget = c?.target ? ref(c.target) : (effectiveApproval?.target ? ref(effectiveApproval.target) : '');
+  useEffect(() => { setTargetKey(initialTarget); setPhysical({}); setAmount(''); setReason(''); setVerdict(''); setVerdictNote(''); setAdjudicated(false); setError(''); }, [resetKey, initialTarget]);
+  if (!gm || (!c && !serverPending)) return null;
+  const phase = c ? latest.phase : 'awaiting';
+  const sourceRef = c?.source || effectiveApproval?.source || null;
+  const installed = roomId && effectiveApproval?.spell?.definitionId
+    ? installedEntries(roomId).find(e => actionId(e.definitionRef) === effectiveApproval.spell.definitionId)
+    : null;
+  const effectiveEntry = c?.entry || installed || null;
+  const d = effectiveEntry?.canonicalDefinition || null;
+  const titleName = getSpellDisplayName({ definitionId: d?.catalogueSource?.recordId || effectiveApproval?.spell?.definitionId, name: d?.name || effectiveApproval?.spell?.name }) || 'Creature ability';
+  if (!open) return <p className="p9-chip" role="status">{titleName} · retained {phase}
+    <button type="button" onClick={() => { useSpellConsequenceStore.setState({ creatureOpen: true, ...(effectiveApproval?.approvalId ? { activeCreatureApprovalId: effectiveApproval.approvalId } : {}) }); refreshSpellApprovals(); }}>Open retained creature action</button></p>;
+  const close = () => useSpellConsequenceStore.setState({ creatureOpen: false, activeCreatureApprovalId: null });
   const perform = async action => { setBusy(true); setError(''); try { await action(); } catch (e) { setError(e.message); } finally { setBusy(false); } };
-  const source = creatures.find(t => sameExactRef(refOf(t), c.source)), d = c.entry.canonicalDefinition, bundle = !!d.effects, condition = !bundle && d.effect.kind === 'condition';
+  const source = creatures.find(t => sameExactRef(refOf(t), sourceRef));
+  const bundle = !!d?.effects;
+  const channeled = !!d?.tickEffect || effectiveApproval?.spell?.kind === 'channeled';
+  const condition = !bundle && !channeled && ((d ? d.effect?.kind === 'condition' : false) || effectiveApproval?.spell?.kind === 'condition');
   // A10: a bundle may carry one direct part (rolled) next to its GM-resolved canonical effect.
-  const directPart = bundle ? d.effects.direct : condition ? null : d.effect, needsRoll = !!directPart, resolved = condition || bundle;
-  const reading = needsRoll ? readAuthoredFormula(directPart.formula) : null;
-   const candidates = [...creatures, ...characters].filter(t => refOf(t) && refOf(t).mapId === c.source.mapId &&
-      (sameExactRef(refOf(t), c.source) ? c.selfAllowed && !bundle : d.targeting.rangeFeet > 0 && d.targeting.restriction !== 'self' && (refOf(t).kind === 'creature' || (t.state.actorContract.primary && (!bundle || pcConsent(d.effects, 'creature').ok)))));
-   const target = candidates.find(t => ref(refOf(t)) === targetKey), roll = c.roll, id = latest.approval?.approvalId, status = gmStatus[id];
-   const selected = [...creatures, ...characters].find(t => sameExactRef(refOf(t), c.target)) || target;
-   const hp = selected && (refOf(selected)?.kind === 'creature' ? { current: selected.state?.currentHp, max: selected.state?.maxHp ?? selected.stats?.maxHp } : selected.character?.health);
-   const capped = hp && amount !== '' && Number.isSafeInteger(Number(amount)) && Number(amount) >= 0 ? Math.max(0, Math.min(Number(amount), hp.max - hp.current)) : null;
-  const defenses = sourceDetails.find(e => sameExactRef(e.source, c.target || refOf(target)))?.defenses;
-   const resolution = c.resolution || { gmConfirmed: false, timing: d.timing, timingNote: '', evidence: '' };
-   const choose = value => { setTargetKey(ref(value)); if (resolved) saveCreatureResolution({ ...resolution, gmConfirmed: false }, value); if (needsRoll && roll) saveCreatureRoll(roll, value); setAdjudicated(false); };
+  const directPart = bundle ? d.effects.direct : (condition || channeled) ? null : (d?.effect || (effectiveApproval?.spell ? { kind: effectiveApproval.spell.kind, formula: effectiveApproval.roll?.reading || '', damageTypes: effectiveApproval.spell.damageTypes || [] } : null));
+  const needsRoll = !!directPart, resolved = condition || bundle;
+  const reading = needsRoll && !effectiveApproval && directPart?.formula ? readAuthoredFormula(directPart.formula) : null;
+  const effectiveRangeFeet = Number(d?.targeting?.rangeFeet ?? effectiveApproval?.targeting?.rangeFeet ?? 0);
+  const effectiveRestriction = d?.targeting?.restriction || 'target';
+  const effectivePrice = effectiveEntry?.descriptor?.price || effectiveApproval?.price;
+  const defVersion = effectiveEntry?.definitionRef?.definitionVersion ?? effectiveEntry?.descriptor?.version ?? 'admitted';
+  const candidates = d ? [...creatures, ...characters].filter(t => refOf(t) && refOf(t).mapId === sourceRef?.mapId &&
+      (sameExactRef(refOf(t), sourceRef) ? c?.selfAllowed && !bundle : effectiveRangeFeet > 0 && effectiveRestriction !== 'self' && (refOf(t).kind === 'creature' || (t.state.actorContract.primary && (!bundle || pcConsent(d.effects, 'creature').ok))))) : [];
+  const target = candidates.find(t => ref(refOf(t)) === targetKey), roll = c?.roll || effectiveApproval?.roll || null, id = effectiveApproval?.approvalId, status = gmStatus[id];
+  const effectiveTargetRef = c?.target || effectiveApproval?.target || null;
+  const selected = [...creatures, ...characters].find(t => sameExactRef(refOf(t), effectiveTargetRef)) || target;
+  const hp = selected && (refOf(selected)?.kind === 'creature' ? { current: selected.state?.currentHp, max: selected.state?.maxHp ?? selected.stats?.maxHp } : selected.character?.health);
+  const capped = hp && amount !== '' && Number.isSafeInteger(Number(amount)) && Number(amount) >= 0 ? Math.max(0, Math.min(Number(amount), hp.max - hp.current)) : null;
+  const defenses = sourceDetails.find(e => sameExactRef(e.source, effectiveTargetRef || refOf(target)))?.defenses;
+  const resolution = c?.resolution || effectiveApproval?.resolution || (d?.timing ? { gmConfirmed: false, timing: d.timing, timingNote: '', evidence: '' } : { gmConfirmed: false, timing: null, timingNote: '', evidence: '' });
+  const choose = value => { setTargetKey(ref(value)); if (resolved) saveCreatureResolution({ ...resolution, gmConfirmed: false }, value); if (needsRoll && roll) saveCreatureRoll(roll, value); setVerdict(''); setVerdictNote(''); setAdjudicated(false); };
   const record = mode => perform(async () => saveCreatureRoll(mode === 'digital' ? digitalRoll(reading) : recordRoll('physical', reading, reading.dice.map((g, i) => Array.from({ length: g.count }, (_, j) => Number(physical[`${i}:${j}`])))), refOf(target)));
-  const canAccept = latest.phase === 'awaiting' && pending[id] && !['preparing', 'submitting', 'unknown', 'accepted', 'unresolved'].includes(status?.phase);
+  const canAccept = Boolean(id && (!c || phase === 'awaiting') && pending[id] && !['preparing', 'submitting', 'unknown', 'accepted', 'unresolved'].includes(status?.phase));
+  const attemptKey = c?.attemptId || id;
+  const isSingleImmediateDamage = Boolean(canAccept && !bundle && !condition && !channeled && effectiveApproval?.spell?.kind === 'damage' && selected);
+  const loadedTargetDef = selected?.creatureId ? creatureDefs?.find(cd => cd.id === selected.creatureId) : null;
+  const bundledTargetDef = selected?.creatureId ? strikeData?.creatures?.find(cd => cd.id === selected.creatureId) : null;
+  const bundledTargetAbilities = selected?.creatureId ? (strikeData?.abilities?.[selected.creatureId] || []) : [];
+  let spellDefense = null, spellDefenseError = '';
+  if (isSingleImmediateDamage) {
+    try {
+      spellDefense = classifySpellDefenses({
+        approval: effectiveApproval,
+        target: selected,
+        loaded: loadedTargetDef,
+        bundled: bundledTargetDef,
+        abilities: bundledTargetAbilities,
+        bundledDataLoaded: Boolean(strikeData)
+      });
+    } catch (e) { spellDefenseError = e.message; }
+  }
+  const displayedFinal = isSingleImmediateDamage && spellDefense?.automated && amount === ''
+    ? String(spellDefense.afterDefense)
+    : amount;
+  const beforeHp = selected
+    ? (refOf(selected)?.kind === 'character'
+      ? { current: selected.character?.health?.current, temp: selected.character?.tempHealth || 0 }
+      : { current: selected.state?.currentHp, temp: selected.state?.tempHealth || 0 })
+    : null;
+  const parsedFinal = displayedFinal === '' || displayedFinal === undefined ? NaN : Number(displayedFinal);
+  const spellBreakdown = isSingleImmediateDamage && beforeHp && Number.isSafeInteger(beforeHp.current) && beforeHp.current >= 0 && Number.isSafeInteger(beforeHp.temp) && beforeHp.temp >= 0 && Number.isSafeInteger(parsedFinal) && parsedFinal >= 0
+    ? calculateDamageBreakdown({
+        route: 'wizard-spell',
+        damageTypes: effectiveApproval.spell.damageTypes,
+        roll,
+        rollOutcome: 'hit',
+        proposed: roll?.total ?? 0,
+        defense: spellDefense || null,
+        gmFinalAmount: parsedFinal,
+        adjustmentReason: reason || '',
+        beforeHp
+      })
+    : null;
+  const outOfRangeMessage = (() => {
+    if (!(effectiveRangeFeet > 0) || !source || !selected || sameExactRef(refOf(source), refOf(selected))) return '';
+    const sPos = source.position, tPos = selected.position;
+    if (![sPos?.x, sPos?.y, tPos?.x, tPos?.y].every(Number.isFinite)) return '';
+    if (!Number.isFinite(gridSize) || gridSize <= 0 || !Number.isFinite(feetPerTile) || feetPerTile <= 0) return '';
+    const distFeet = planarDistanceFeet({ x: Number(sPos.x), y: Number(sPos.y) }, { x: Number(tPos.x), y: Number(tPos.y) }, { gridSize, feetPerTile });
+    if (distFeet !== null && distFeet > effectiveRangeFeet + EPSILON_RANGE) {
+      return `Target is ${Math.round(distFeet * 10) / 10} ft away, beyond the ability's ${effectiveRangeFeet} ft range. Nothing was spent or applied — cancel this pending action or move back into range.`;
+    }
+    return '';
+  })();
   if (picking) return null;
-  return createPortal(<div className="p9-overlay" role="dialog" aria-modal="true" aria-label="Creature ability action" onKeyDown={e => { if (e.key === 'Escape') close(); }}>
+  return createPortal(<div className="p9-overlay" role="dialog" aria-modal="true" aria-label="Creature ability action" onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }}>
     <div className="p9-panel">
-      <header><h3>{d.name}</h3><button type="button" aria-label="Close creature action" onClick={close}>×</button></header>
-      <p>Source: {nameOf(source)} · {c.source.mapId} / {c.source.tokenId} · incarnation {c.source.instanceId}</p>
-      <p>Admitted version {c.entry.definitionRef.definitionVersion} · {bundle ? describeEffect({ direct: d.effects.direct, condition: d.effects.condition, timing: d.timing }) : condition ? 'canonical Stunned' : `${d.effect.kind} · ${d.effect.formula} · ${d.effect.damageTypes?.join('/') || 'healing'}`}</p>
-      <p>{hasValidPrice(c.entry.descriptor.price) ? `Exact price: ${c.entry.descriptor.price.ap} AP / ${c.entry.descriptor.price.mana} mana · temporary first. Nothing spent before confirmation.` : 'Authoritative payment terms unavailable; no total is invented.'}</p>
-        <p>Authored range {d.targeting.rangeFeet} ft · one {d.targeting.restriction} target. {bundle ? `One distinct placed creature or primary PC. ${bundleNote}` : condition ? 'One distinct bound creature or primary PC. The GM resolves eligibility, range, saves, immunity and success. Hostile Stunned needs no target acknowledgement; disconnected targets do not veto installation.' : c.selfAllowed ? 'Self healing uses this exact creature; no owner offer or equipment.' : 'Self is unavailable for this targeting/effect profile. Primary PCs require the exact owner’s acceptance.'}</p>
-      {bundle && (target || c.target)?.kind !== 'creature' && (target || selected) && refOf(target || selected)?.kind === 'character' && <p className="p9-consent">Player character target. {d.effects.condition.kind === 'periodic' ? 'A periodic effect can be applied by this route to one creature only; a player character target stays manual.' : consentText(pcConsent(d.effects, 'creature'))}</p>}
-      {resolved && <>{bundle ? <><p>{d.effects.condition.kind === 'stunned' ? STUNNED.description : d.effects.condition.kind === 'periodic' ? `${conditionLabel(d.effects.condition)}. One creature target; a second periodic effect on it is refused for the GM to resolve.` : d.effects.condition.kind === 'attribute' ? `${conditionLabel(d.effects.condition)}: flat change to one attribute score, added once on top of the target's sheet score. ${ATTRIBUTE.combinationPolicy}` : d.effects.condition.kind === 'damageReduction' ? `${conditionLabel(d.effects.condition)}: positive flat damage reduction, added once to effective flat DR. ${DAMAGE_REDUCTION.combinationPolicy}` : `${conditionLabel(d.effects.condition)}: flat change to movement speed (feet per movement AP), applied after other speed conditions; never below 0 ft.`}</p>
+      <header><h3>{titleName}</h3><button type="button" aria-label="Close creature action" onClick={close}>×</button></header>
+      <p>Source: {nameOf(source)} · {sourceRef?.mapId} / {sourceRef?.tokenId} · incarnation {sourceRef?.instanceId}</p>
+      <p>Admitted version {defVersion} · {bundle ? describeEffect({ direct: d.effects.direct, condition: d.effects.condition, timing: d.timing }) : condition ? 'canonical Stunned' : channeled ? describeChanneled(d?.channel ? { channel: d.channel, tickEffect: d.tickEffect, timing: d.timing } : effectiveApproval?.channelTerms) : `${directPart?.kind || effectiveApproval?.spell?.kind} · ${directPart?.formula || effectiveApproval?.roll?.reading || ''} · ${directPart?.damageTypes?.join('/') || effectiveApproval?.spell?.damageTypes?.join('/') || 'healing'}`}</p>
+      <p>{hasValidPrice(effectivePrice) ? `Exact price: ${effectivePrice.ap} AP / ${effectivePrice.mana} mana · temporary first. Nothing spent before confirmation.` : 'Authoritative payment terms unavailable; no total is invented.'}</p>
+        <p>Authored range {effectiveRangeFeet} ft · one {effectiveRestriction} target. {bundle ? `One distinct placed creature or primary PC. ${bundleNote}` : condition ? 'One distinct bound creature or primary PC. The GM resolves eligibility, range, saves, immunity and success. Hostile Stunned needs no target acknowledgement; disconnected targets do not veto installation.' : c?.selfAllowed ? 'Self healing uses this exact creature; no owner offer or equipment.' : 'Self is unavailable for this targeting/effect profile. Primary PCs require the exact owner’s acceptance.'}</p>
+      {bundle && (target || effectiveTargetRef)?.kind !== 'creature' && (target || selected) && refOf(target || selected)?.kind === 'character' && <p className="p9-consent">Player character target. {d.effects.condition.kind === 'periodic' ? 'A periodic effect can be applied by this route to one creature only; a player character target stays manual.' : consentText(pcConsent(d.effects, 'creature'))}</p>}
+      {resolved && d && <>{bundle ? <><p>{d.effects.condition.kind === 'stunned' ? STUNNED.description : d.effects.condition.kind === 'periodic' ? `${conditionLabel(d.effects.condition)}. One creature target; a second periodic effect on it is refused for the GM to resolve.` : d.effects.condition.kind === 'attribute' ? `${conditionLabel(d.effects.condition)}: flat change to one attribute score, added once on top of the target's sheet score. ${ATTRIBUTE.combinationPolicy}` : d.effects.condition.kind === 'damageReduction' ? `${conditionLabel(d.effects.condition)}: positive flat damage reduction, added once to effective flat DR. ${DAMAGE_REDUCTION.combinationPolicy}` : `${conditionLabel(d.effects.condition)}: flat change to movement speed (feet per movement AP), applied after other speed conditions; never below 0 ft.`}</p>
         <p>{d.timing.durationText}. {automationText(d.timing, d.effects.condition, d.effects.direct)} {d.timing.gmNote}</p>
-        {latest.phase !== 'accepted' && <MovementOutcome terms={{ direct: d.effects.direct, condition: d.effects.condition, timing: d.timing }} definitionId={actionId(c.entry.definitionRef)} sourceRef={c.source}
-          targetToken={[...creatures, ...characters].find(t => sameExactRef(refOf(t), c.target || (target && refOf(target))))} approvalId={latest.approval?.approvalId} />}
-        {latest.phase !== 'accepted' && <AttributeOutcome terms={{ direct: d.effects.direct, condition: d.effects.condition, timing: d.timing }} definitionId={actionId(c.entry.definitionRef)} sourceRef={c.source}
-          targetToken={[...creatures, ...characters].find(t => sameExactRef(refOf(t), c.target || (target && refOf(target))))} approvalId={latest.approval?.approvalId} />}
-        {latest.phase !== 'accepted' && <DamageReductionOutcome terms={{ direct: d.effects.direct, condition: d.effects.condition, timing: d.timing }} definitionId={actionId(c.entry.definitionRef)} sourceRef={c.source}
-          targetToken={[...creatures, ...characters].find(t => sameExactRef(refOf(t), c.target || (target && refOf(target))))} approvalId={latest.approval?.approvalId} />}</> : <><p>{STUNNED.description}</p><p>{d.timing.durationText} — GM removes. {d.timing.gmNote}</p></>}
+        {phase !== 'accepted' && <MovementOutcome terms={{ direct: d.effects.direct, condition: d.effects.condition, timing: d.timing }} definitionId={actionId(effectiveEntry.definitionRef)} sourceRef={sourceRef}
+          targetToken={[...creatures, ...characters].find(t => sameExactRef(refOf(t), effectiveTargetRef || (target && refOf(target))))} approvalId={effectiveApproval?.approvalId} />}
+        {phase !== 'accepted' && <AttributeOutcome terms={{ direct: d.effects.direct, condition: d.effects.condition, timing: d.timing }} definitionId={actionId(effectiveEntry.definitionRef)} sourceRef={sourceRef}
+          targetToken={[...creatures, ...characters].find(t => sameExactRef(refOf(t), effectiveTargetRef || (target && refOf(target))))} approvalId={effectiveApproval?.approvalId} />}
+        {phase !== 'accepted' && <DamageReductionOutcome terms={{ direct: d.effects.direct, condition: d.effects.condition, timing: d.timing }} definitionId={actionId(effectiveEntry.definitionRef)} sourceRef={sourceRef}
+          targetToken={[...creatures, ...characters].find(t => sameExactRef(refOf(t), effectiveTargetRef || (target && refOf(target))))} approvalId={effectiveApproval?.approvalId} />}</> : <><p>{STUNNED.description}</p><p>{d.timing.durationText} — GM removes. {d.timing.gmNote}</p></>}
         <details><summary>Preserved duration metadata (no automatic interpretation)</summary><pre>{JSON.stringify(d.timing.authoredDuration, null, 2)}</pre></details>
         <p>Any ambiguous timing needs an explicit GM ruling below. STR/AGI save failure and the table’s advantage procedure remain manually recorded/applied. Preparing or cancelling spends nothing. Recording no application does not make a tabletop attempt free; unsuccessful attempts and their costs are manual.</p>
-        {!latest.approval && <fieldset disabled={busy || !target}><legend>GM-resolved successful application</legend>
+        {!effectiveApproval && <fieldset disabled={busy || !target}><legend>GM-resolved successful application</legend>
           <label>GM timing note (required)<input maxLength={300} value={resolution.timingNote} onChange={e => saveCreatureResolution({ ...resolution, timing: d.timing, timingNote: e.target.value, gmConfirmed: false }, refOf(target))} /></label>
           <label>Manual resolution evidence (optional)<textarea maxLength={2000} value={resolution.evidence} onChange={e => saveCreatureResolution({ ...resolution, timing: d.timing, evidence: e.target.value, gmConfirmed: false }, refOf(target))} /></label>
           <label><input type="checkbox" checked={resolution.gmConfirmed === true} onChange={e => saveCreatureResolution({ ...resolution, timing: d.timing, gmConfirmed: e.target.checked }, refOf(target))} /> I resolved eligibility/range/saves/immunity and confirm that this {bundle ? 'whole effect' : 'Stunned'} outcome succeeded</label>
         </fieldset>}
-        {latest.approval && <p>Retained successful outcome: {resolution.timingNote}. Manual evidence: {resolution.evidence || 'none recorded; software did not roll or verify a save'}.</p>}
+        {effectiveApproval && <p>Retained successful outcome: {resolution.timingNote}. Manual evidence: {resolution.evidence || 'none recorded; software did not roll or verify a save'}.</p>}
       </>}
-      {!latest.approval && <>
-          <button type="button" disabled={busy} onClick={() => useTargetingStore.getState().startTargetPick({ id: 'p14-creature', label: d.name, sourceRef: c.source, candidates: candidates.map(refOf), rangeFeet: d.targeting.rangeFeet, rangeLabel: `Authored ${d.targeting.rangeFeet} ft — advisory`, reasonFor: () => 'Choose an eligible exact bound target on this map; Self requires compatible direct healing.', onPick: choose, onCancel: () => {} })}>Pick creature on map</button>
+      {c && !effectiveApproval && <>
+          <button type="button" disabled={busy} onClick={() => useTargetingStore.getState().startTargetPick({ id: 'p14-creature', label: titleName, sourceRef, candidates: candidates.map(refOf), rangeFeet: effectiveRangeFeet, rangeLabel: `Authored ${effectiveRangeFeet} ft — advisory`, reasonFor: () => 'Choose an eligible exact bound target on this map; Self requires compatible direct healing.', onPick: choose, onCancel: () => {} })}>Pick creature on map</button>
          <label>Creature or primary PC target<select value={targetKey} disabled={busy} onChange={e => choose(refOf(candidates.find(t => ref(refOf(t)) === e.target.value)))}>
-           <option value="">Select an exact placed creature</option>{candidates.map(t => <option key={ref(refOf(t))} value={ref(refOf(t))}>{sameExactRef(refOf(t), c.source) ? `Self — ${nameOf(t)}` : nameOf(t)} · {t.id}</option>)}
+           <option value="">Select an exact placed creature</option>{candidates.map(t => <option key={ref(refOf(t))} value={ref(refOf(t))}>{sameExactRef(refOf(t), sourceRef) ? `Self — ${nameOf(t)}` : nameOf(t)} · {t.id}</option>)}
         </select></label>
         {target && needsRoll && !roll && <div className="p9-roll"><button type="button" disabled={busy} onClick={() => record('digital')}>Roll {directPart.formula} once</button>
           {reading.dice.flatMap((g, i) => Array.from({ length: g.count }, (_, j) => <label key={`${i}:${j}`}>d{g.sides} face {j + 1}<input type="number" min="1" max={g.sides} value={physical[`${i}:${j}`] ?? ''} onChange={e => setPhysical({ ...physical, [`${i}:${j}`]: e.target.value })} /></label>))}
           <button type="button" disabled={busy} onClick={() => record('physical')}>Record physical roll</button></div>}
       </>}
       {roll && <p className="p9-roll-result">Retained {roll.mode} faces [{roll.dice.map(g => g.faces.join(', ')).join(' | ')}] · {roll.reading} = {roll.total}. Closing/reloading retains this attempt and its faces.</p>}
-        {c.target && <p>Target: {nameOf([...creatures, ...characters].find(t => sameExactRef(refOf(t), c.target)))} · {c.target.mapId} / {c.target.tokenId} · incarnation {c.target.instanceId}</p>}
-       {hp && needsRoll && <p>Current HP: {hp.current} / {hp.max}{directPart.kind === 'healing' && capped !== null && latest.phase !== 'accepted' ? ` · Proposed healing ${amount} · Actual HP to restore after cap: ${capped}` : ''}</p>}
+        {effectiveTargetRef && <p>Target: {nameOf([...creatures, ...characters].find(t => sameExactRef(refOf(t), effectiveTargetRef)))} · {effectiveTargetRef.mapId} / {effectiveTargetRef.tokenId} · incarnation {effectiveTargetRef.instanceId}</p>}
+       {hp && needsRoll && <p>Current HP: {hp.current} / {hp.max}{directPart?.kind === 'healing' && capped !== null && phase !== 'accepted' ? ` · Proposed healing ${amount} · Actual HP to restore after cap: ${capped}` : ''}</p>}
+      {outOfRangeMessage && <p className="p9-diagnostic" role="alert">{outOfRangeMessage}</p>}
       {defenses && <details><summary>Target's authored defenses and abilities (GM adjudication)</summary><p>Flat DR: {defenses.flatDR ?? 'not declared'}. Resistances/vulnerabilities and specific defensive effects remain manual.</p><pre className="creature-ability-json">{JSON.stringify(defenses, null, 2)}</pre></details>}
-       {roll && (!bundle || (c.target?.kind === 'character' && pcConsent(d.effects, 'creature').a5)) && c.target?.kind === 'character' && !latest.approval && <fieldset disabled={busy}><legend>Exact owner proposal</legend>
-         <label>Proposed {directPart.kind === 'healing' ? 'healing' : 'damage before equipment block'}<input type="number" min="0" value={amount} onChange={e => setAmount(e.target.value)} /></label>
-         {directPart.kind === 'damage' && <label><input type="checkbox" checked={blockApplicable} onChange={e => setBlockApplicable(e.target.checked)} /> I rule that equipment blocking applies to this ability</label>}
-         <label>Targeting and {directPart.kind === 'healing' ? 'healing' : 'blocking applicability'} ruling (required)<input maxLength={300} value={reason} onChange={e => setReason(e.target.value)} /></label>
+       {c && roll && (!bundle || (effectiveTargetRef?.kind === 'character' && pcConsent(d.effects, 'creature').a5)) && effectiveTargetRef?.kind === 'character' && !effectiveApproval && <fieldset disabled={busy}><legend>Exact owner proposal</legend>
+         <label>Proposed {directPart?.kind === 'healing' ? 'healing' : 'damage before equipment block'}<input type="number" min="0" value={amount} onChange={e => setAmount(e.target.value)} /></label>
+         {directPart?.kind === 'damage' && <label><input type="checkbox" checked={blockApplicable} onChange={e => setBlockApplicable(e.target.checked)} /> I rule that equipment blocking applies to this ability</label>}
+         <label>Targeting and {directPart?.kind === 'healing' ? 'healing' : 'blocking applicability'} ruling (required)<input maxLength={300} value={reason} onChange={e => setReason(e.target.value)} /></label>
          <p>Healing requires explicit owner acceptance of this amount, with no equipment. Changing it requires a new acceptance with these retained source faces.</p>
        </fieldset>}
-        {((needsRoll ? !!roll : true) && (!resolved || (resolution.gmConfirmed && resolution.timingNote.trim()))) && !['accepted', 'reconciled', 'unresolved'].includes(latest.phase) && !latest.pcOffer && <button type="button" disabled={busy || ['preparing', 'submitting', 'unknown', 'unresolved'].includes(status?.phase)} onClick={() => perform(() => prepareCreatureAbility({ proposedAmount: amount === '' ? NaN : Number(amount), blockApplicable, ruling: reason }))}>{bundle ? latest.approval ? 'Revalidate original effect attempt' : c.target?.kind === 'character' && pcConsent(d.effects, 'creature').a5 ? 'Offer exact proposal to PC owner' : 'Validate successful effect application' : condition ? latest.approval ? 'Revalidate original condition attempt' : 'Validate successful condition application' : latest.approval ? 'Revalidate original attempt (same roll)' : c.target?.kind === 'character' ? 'Offer exact proposal to PC owner' : 'Validate source, target and retained roll'}</button>}
-       {latest.pcOffer && <p role="status">Continue in block/consent adjudication below. {blockStatuses[c.attemptId]?.message || 'Original owner offer retained.'}
-         <button type="button" disabled={busy} onClick={() => perform(() => blockStatuses[c.attemptId]?.command ? gmCheckBlockCommand(c.attemptId) : gmCheckOffer(c.attemptId))}>Check original PC offer or command</button></p>}
-      {(roll || resolved) && latest.approval && !['accepted', 'reconciled', 'unknown', 'unresolved'].includes(latest.phase) && !['preparing', 'submitting', 'unknown', 'unresolved'].includes(status?.phase) && <button type="button" disabled={busy} onClick={() => perform(revalidateCreatureContext)}>{needsRoll ? 'Refresh admission or change target (keep faces)' : 'Refresh admission or change target (keep evidence)'}</button>}
-        {canAccept && !latest.pcOffer && <>
-         {(condition || bundle) && c.target?.kind === 'character' && <TargetPolicy approvalId={id} bundle={bundle ? d.effects : null} disabled={busy} />}
+        {c && ((needsRoll ? !!roll : true) && (!resolved || (resolution.gmConfirmed && resolution.timingNote.trim()))) && !['accepted', 'reconciled', 'unresolved'].includes(phase) && !latest?.pcOffer && <button type="button" disabled={busy || ['preparing', 'submitting', 'unknown', 'unresolved'].includes(status?.phase)} onClick={() => perform(() => prepareCreatureAbility({ proposedAmount: amount === '' ? NaN : Number(amount), blockApplicable, ruling: reason }))}>{bundle ? effectiveApproval ? 'Revalidate original effect attempt' : effectiveTargetRef?.kind === 'character' && pcConsent(d.effects, 'creature').a5 ? 'Offer exact proposal to PC owner' : 'Validate successful effect application' : condition ? effectiveApproval ? 'Revalidate original condition attempt' : 'Validate successful condition application' : effectiveApproval ? 'Revalidate original attempt (same roll)' : effectiveTargetRef?.kind === 'character' ? 'Offer exact proposal to PC owner' : 'Validate source, target and retained roll'}</button>}
+       {latest?.pcOffer && <p role="status">Continue in block/consent adjudication below. {blockStatuses[attemptKey]?.message || 'Original owner offer retained.'}
+         <button type="button" disabled={busy} onClick={() => perform(() => blockStatuses[attemptKey]?.command ? gmCheckBlockCommand(attemptKey) : gmCheckOffer(attemptKey))}>Check original PC offer or command</button></p>}
+      {c && (roll || resolved) && effectiveApproval && !['accepted', 'reconciled', 'unknown', 'unresolved'].includes(phase) && !['preparing', 'submitting', 'unknown', 'unresolved'].includes(status?.phase) && <button type="button" disabled={busy} onClick={() => perform(revalidateCreatureContext)}>{needsRoll ? 'Refresh admission or change target (keep faces)' : 'Refresh admission or change target (keep evidence)'}</button>}
+        {canAccept && !latest?.pcOffer && <>
+         {(condition || bundle) && effectiveTargetRef?.kind === 'character' && <TargetPolicy approvalId={id} bundle={bundle ? d.effects : null} disabled={busy} />}
         <label><input type="checkbox" checked={adjudicated} onChange={e => setAdjudicated(e.target.checked)} /> {bundle ? 'I reviewed the retained successful outcome, timing, effects, exact price and (if any) mitigation' : condition ? 'I reviewed the retained successful outcome, timing and exact authored price' : 'I adjudicated legality, range, target restrictions, defense and mitigation'}</label>
+        {spellDefenseError && <p role="alert">{spellDefenseError}</p>}
+        {spellDefense && (strikeData || spellDefense.automated || spellDefense.manual.length > 0 || spellDefense.obsolete.length > 0) && (
+          <div className="p9-defense">
+            <p>{spellDefense.automated ? `${tierDisplayLabel(spellDefense.automated)}: ${roll?.total ?? 0} → ${spellDefense.afterDefense} (Laws rounding)` : `No automated defense step: ${roll?.total ?? 0} → ${spellDefense.afterDefense}`}</p>
+            {spellDefense.manual.map((item, i) => <details key={i}><summary>{item.name} · GM ruling</summary><p>{item.text}</p></details>)}
+            {spellDefense.obsolete.map((text, i) => <p className="p9-meta" key={i}>{text}</p>)}
+            {spellDefense.manual.length > 0 && <>
+              <label>Listed defense verdict <select value={verdict} onChange={e => setVerdict(e.target.value)}><option value="">Choose one verdict</option><option value="not-applicable">No listed defense applies</option><option value="applied-in-final">Applied in the final amount</option></select></label>
+              <label>Verdict note (visible to everyone) <input maxLength={300} value={verdictNote} onChange={e => setVerdictNote(e.target.value)} /></label>
+            </>}
+          </div>
+        )}
         {needsRoll && <>
-        <label>Final {directPart.kind === 'damage' ? 'damage' : 'healing'}<input type="number" min="0" value={amount} onChange={e => setAmount(e.target.value)} /></label>
-        <label>Reason (required if different from {roll.total})<input type="text" value={reason} onChange={e => setReason(e.target.value)} /></label>
+        <label>Final {directPart.kind === 'damage' ? 'damage' : 'healing'}<input type="number" min="0" value={isSingleImmediateDamage ? displayedFinal : amount} onChange={e => setAmount(e.target.value)} /></label>
+        <label>Reason (required if different from {spellDefense?.automated ? spellDefense.afterDefense : roll.total})<input type="text" value={reason} onChange={e => setReason(e.target.value)} /></label>
+        {spellBreakdown && <p className="p9-breakdown" role="status"><strong>Damage breakdown:</strong> {formatDamageBreakdownText(spellBreakdown)}</p>}
         </>}
-        <button type="button" className="p9-primary" disabled={busy || !adjudicated || (needsRoll && amount === '')} onClick={() => perform(() => gmAcceptSpell(id, { finalAmount: needsRoll ? amount === '' ? NaN : Number(amount) : 0, reason: needsRoll ? reason : '', adjudicated }))}>{bundle ? 'Confirm payment, result and effect together' : condition ? 'Confirm payment and Stunned together' : 'Confirm one creature consequence'}</button>
+        <button type="button" className="p9-primary" disabled={busy || !adjudicated || !!outOfRangeMessage || (needsRoll && (isSingleImmediateDamage ? displayedFinal === '' : amount === '')) || (spellDefense?.manual?.length > 0 && !verdict)} onClick={() => perform(() => gmAcceptSpell(id, { finalAmount: needsRoll ? ((isSingleImmediateDamage ? displayedFinal : amount) === '' ? NaN : Number(isSingleImmediateDamage ? displayedFinal : amount)) : 0, reason: needsRoll ? reason : '', adjudicated, ...((spellDefense && (spellDefense.automated || spellDefense.manual.length > 0)) ? { defense: spellDefense, verdict: verdict || undefined, verdictNote } : {}) }))}>{bundle ? 'Confirm payment, result and effect together' : condition ? 'Confirm payment and Stunned together' : 'Confirm one creature consequence'}</button>
       </>}
       {status?.phase === 'unknown' && <button type="button" disabled={busy} onClick={() => perform(() => gmCheckSpellCommand(id))}>Check same command</button>}
-      {(status?.phase === 'unresolved' || latest.phase === 'unresolved') && <p role="alert">Exact recovery unavailable. Manual reconciliation required; no new attempt is created.</p>}
-      <p role="status">{latest.phase === 'accepted' ? `Accepted · ${latest.result?.status || 'accepted live'} · receipt ${latest.result?.receipt?.commandId}` : status?.message || message || `Retained ${latest.phase}.`}</p>
-       {latest.result?.receipt && bundle && <p>Payment{needsRoll ? ', HP' : ''} and {conditionLabel(d.effects.condition)} installed together in one accepted receipt{(() => { try { const text = combinationText(JSON.parse(latest.result.receipt.adjudication.chosenResult).combination, d.effects.condition); return text ? ` — ${text}` : ''; } catch (_) { return ''; } })()}. Exact instance {c.attemptId} · source {c.source.tokenId} / {c.source.instanceId}. {d.timing.durationText}. {automationText(d.timing)}</p>}
-       {latest.result?.receipt && !bundle && (condition ? <p>Payment and canonical Stunned installed together. Exact instance {c.attemptId} · source {c.source.tokenId} / {c.source.instanceId}. {resolution.timing.durationText} — GM removes.</p> : <p>Payment and HP installed together. {(latest.result.receipt.actors || []).map(a => `${a.ref.tokenId}: AP ${a.finalResources?.ap?.current ?? 'unavailable'}+${a.finalResources?.ap?.temp ?? 0} temp, mana ${a.finalResources?.mana?.current ?? 'unavailable'}+${a.finalResources?.mana?.temp ?? 0} temp, HP ${a.finalResources?.hp?.current ?? 'unavailable'}+${a.finalResources?.hp?.temp ?? 0} temp`).join(' · ')}</p>)}
-       {latest.result?.receipt && !bundle && d.effect.kind === 'healing' && <p>GM-approved healing: {latest.result.receipt.adjudication.finalAmount}. Actual HP restored: {JSON.parse(latest.result.receipt.adjudication.chosenResult).actualHealing ?? 'see accepted HP result'}.</p>}
-      {!['unknown', 'unresolved'].includes(status?.phase) && <button type="button" disabled={busy} onClick={() => perform(cancelCreatureAbility)}>Finish or explicitly cancel (keep evidence)</button>}
+      {(status?.phase === 'unresolved' || phase === 'unresolved') && <p role="alert">Exact recovery unavailable. Manual reconciliation required; no new attempt is created.</p>}
+      <p role="status">{phase === 'accepted' ? `Accepted · ${latest?.result?.status || 'accepted live'} · receipt ${latest?.result?.receipt?.commandId}` : status?.message || message || `Retained ${phase}.`}</p>
+       {latest?.result?.receipt && bundle && <p>Payment{needsRoll ? ', HP' : ''} and {conditionLabel(d.effects.condition)} installed together in one accepted receipt{(() => { try { const text = combinationText(JSON.parse(latest.result.receipt.adjudication.chosenResult).combination, d.effects.condition); return text ? ` — ${text}` : ''; } catch (_) { return ''; } })()}. Exact instance {attemptKey} · source {sourceRef?.tokenId} / {sourceRef?.instanceId}. {d.timing.durationText}. {automationText(d.timing)}</p>}
+       {latest?.result?.receipt && !bundle && (condition ? <p>Payment and canonical Stunned installed together. Exact instance {attemptKey} · source {sourceRef?.tokenId} / {sourceRef?.instanceId}. {resolution.timing.durationText} — GM removes.</p> : <p>Payment and HP installed together. {(latest.result.receipt.actors || []).map(a => `${a.ref.tokenId}: AP ${a.finalResources?.ap?.current ?? 'unavailable'}+${a.finalResources?.ap?.temp ?? 0} temp, mana ${a.finalResources?.mana?.current ?? 'unavailable'}+${a.finalResources?.mana?.temp ?? 0} temp, HP ${a.finalResources?.hp?.current ?? 'unavailable'}+${a.finalResources?.hp?.temp ?? 0} temp`).join(' · ')}</p>)}
+       {latest?.result?.receipt && !bundle && !channeled && d?.effect?.kind === 'healing' && <p>GM-approved healing: {latest.result.receipt.adjudication.finalAmount}. Actual HP restored: {JSON.parse(latest.result.receipt.adjudication.chosenResult).actualHealing ?? 'see accepted HP result'}.</p>}
+      {!['unknown', 'unresolved'].includes(status?.phase) && <button type="button" disabled={busy} onClick={() => perform(() => (c ? cancelCreatureAbility() : cancelPendingCreatureApproval(id)))}>Finish or explicitly cancel (keep evidence)</button>}
       {error && <p className="p9-diagnostic" role="alert">{error}</p>}
     </div>
   </div>, document.body);
@@ -1469,9 +2355,12 @@ function CreaturePanel() {
 function OwnerChip() {
   const owner = useSpellConsequenceStore(value => value.owner);
   const status = useSpellConsequenceStore(value => value.ownerStatus);
-  if (owner || !status?.latest?.approval || !['awaiting', 'unknown', 'reapproval', 'prepared', 'unresolved'].includes(status.phase)) return null;
-  return <p className="p9-chip" role="status">{status.latest.approval.spell.name}: {status.message}
-    <button type="button" onClick={() => useSpellConsequenceStore.setState({ owner: { spellId: status.latest.approval.spell.definitionId, origin: status.latest.origin } })}>Open</button></p>;
+  const closedCode = status?.latest?.closedCode || status?.closedCode || null;
+  const closedItemIneligible = status?.phase === 'closed' && Boolean(closedCode && ITEM_GRANT_INELIGIBLE_CODES.includes(closedCode));
+  if (owner || !status?.latest?.approval || (!['awaiting', 'unknown', 'reapproval', 'prepared', 'unresolved'].includes(status.phase) && !closedItemIneligible)) return null;
+  return <p className="p9-chip" role="status">{getSpellDisplayName(status.latest.approval.spell)}: {status.message}
+    <button type="button" onClick={() => useSpellConsequenceStore.setState({ owner: { spellId: status.latest.approval.spell.definitionId, ...(status.latest.approval.itemGrant ? { itemGrant: status.latest.approval.itemGrant } : {}), origin: status.latest.origin } })}>Open</button>
+    {closedItemIneligible && <button type="button" onClick={handleDismissOwnerStatus}>Dismiss</button>}</p>;
 }
 
 function AdmittedAbilities() {
@@ -1484,22 +2373,29 @@ function AdmittedAbilities() {
     <button type="button" disabled={busy} onClick={() => perform(refreshAuthoredAbilities)}>Refresh admitted abilities</button>
     <p role="status">{message}</p>
     {!entries.length && <p>No admitted ability has been loaded for this room.</p>}
-    {entries.map(e => <div key={actionId(e.definitionRef)} className="p9-admitted-row">{e.descriptor?.capabilityId === 'authored-passive-entry:v1' ? <><strong>{e.canonicalDefinition.name}</strong> · version {e.definitionRef.definitionVersion} · Passive · {e.descriptor.targeting.radiusFeet} ft {e.descriptor.targeting.restriction} radius · {definitionSummary(e.canonicalDefinition)}</> : e.descriptor?.capabilityId === 'authored-passive-turn:v1' ? <><strong>{e.canonicalDefinition.name}</strong> · version {e.definitionRef.definitionVersion} · {definitionSummary(e.canonicalDefinition)}</> : <><strong>{e.canonicalDefinition.name}</strong> · version {e.definitionRef.definitionVersion} · {e.descriptor.price.ap} AP / {e.descriptor.price.mana} mana · {definitionSummary(e.canonicalDefinition)} · {e.descriptor.targeting.rangeFeet} ft</>}
-      <span>{e.revoked ? ' — Revoked (history retained)' : e.descriptor?.capabilityId === 'authored-passive-entry:v1' ? ' — Admitted passive aura; activate in Passive ability activation' : e.descriptor?.capabilityId === 'authored-passive-turn:v1' ? ' — Admitted passive turn-boundary trigger; activate in Passive ability activation' : e.creatureOnly ? ' — Exact creature-source admission; use placed Inspect' : e.canonicalDefinition.outcomeTable ? ' — PC→distinct creature outcome-branched spell' : e.canonicalDefinition.effects ? ` — PC→distinct creature${pcConsent(e.canonicalDefinition.effects, 'character').ok ? ' or primary PC' : ''} composed effect` : e.canonicalDefinition.effect?.kind === 'condition' ? ` — PC→distinct creature or primary PC canonical Stunned · ${e.canonicalDefinition.timing.durationText} — GM removes` : ' — Admitted for immediate damage/healing'}</span>
-      {!e.revoked && !e.creatureOnly && !['authored-passive-entry:v1', 'authored-passive-turn:v1'].includes(e.descriptor?.capabilityId) && <button type="button" disabled={busy} onClick={() => { if (!routeSpellCast({ id: actionId(e.definitionRef) }, { producer: 'admitted-library' })) setMessage('This installed binding is unavailable to your current character.'); }}>Use admitted ability</button>}
+    {entries.map(e => {
+      const displayDefName = getSpellDisplayName({
+        definitionId: e.canonicalDefinition?.catalogueSource?.recordId || e.definitionRef?.definitionId,
+        name: e.canonicalDefinition?.name
+      });
+      return <div key={actionId(e.definitionRef)} className="p9-admitted-row">{e.descriptor?.capabilityId === 'authored-passive-entry:v1' ? <><strong>{displayDefName}</strong> · version {e.definitionRef.definitionVersion} · Passive · {e.descriptor.targeting.radiusFeet} ft {e.descriptor.targeting.restriction} radius · {definitionSummary(e.canonicalDefinition)}</> : e.descriptor?.capabilityId === 'authored-passive-turn:v1' ? <><strong>{displayDefName}</strong> · version {e.definitionRef.definitionVersion} · {definitionSummary(e.canonicalDefinition)}</> : <><strong>{displayDefName}</strong> · version {e.definitionRef.definitionVersion} · {e.descriptor.price.ap} AP / {e.descriptor.price.mana} mana · {definitionSummary(e.canonicalDefinition)} · {e.descriptor.targeting.rangeFeet} ft</>}
+      <span>{e.revoked ? ' — Revoked (history retained)' : e.descriptor?.capabilityId === 'authored-passive-entry:v1' ? ' — Admitted passive aura; activate in Passive ability activation' : e.descriptor?.capabilityId === 'authored-passive-turn:v1' ? ' — Admitted passive turn-boundary trigger; activate in Passive ability activation' : e.creatureOnly ? ' — Exact creature-source admission; use placed Inspect' : e.itemGranted ? ' — Item-granted ability; equip and use from the owned item' : e.canonicalDefinition.outcomeTable ? ' — PC→distinct creature outcome-branched spell' : e.canonicalDefinition.effects ? ` — PC→distinct creature${pcConsent(e.canonicalDefinition.effects, 'character').ok ? ' or primary PC' : ''} composed effect` : e.canonicalDefinition.effect?.kind === 'condition' ? ` — PC→distinct creature or primary PC canonical Stunned · ${e.canonicalDefinition.timing.durationText} — GM removes` : ' — Admitted for immediate damage/healing'}</span>
+      {!e.revoked && !e.creatureOnly && !e.itemGranted && !['authored-passive-entry:v1', 'authored-passive-turn:v1'].includes(e.descriptor?.capabilityId) && <button type="button" disabled={busy} onClick={() => { if (!routeSpellCast({ id: actionId(e.definitionRef) }, { producer: 'admitted-library' })) setMessage('This installed binding is unavailable to your current character.'); }}>Use admitted ability</button>}
+
       {gm && !e.revoked && <button type="button" disabled={busy} onClick={() => perform(() => changeAuthoredAdmission('revoke', e.definitionRef))}>Revoke this version</button>}
-    </div>)}
+    </div>;
+    })}
   </section></details>;
 }
 
-function TargetPolicy({ approvalId, disabled, bundle = null, formula = false }) {
+function TargetPolicy({ approvalId, disabled, bundle = null, formula = false, twoTarget = false }) {
   const proposal = useSpellConsequenceStore(s => s.gmPending[approvalId]?.targetProposal);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const what = bundle ? 'effect bundle' : formula ? 'healing' : 'Stunned', consent = bundle ? pcConsent(bundle, 'character') : null;
+  const what = twoTarget ? 'two-target allied-PC healing' : bundle ? 'effect bundle' : formula ? 'healing' : 'Stunned', consent = bundle ? pcConsent(bundle, 'character') : null;
   return <div className="p9-note">{bundle && consent?.ok && <p>{consentText(consent)}</p>}
-    {formula && <p>Direct formula healing: the target's owner must explicitly accept the exact proposed amount. Source payment consent is separate.</p>}
+    {(formula || twoTarget) && <p>{twoTarget ? 'Ally player-character consent: that owner must accept the exact proposed healing amount before the damage and healing settle together. Declining closes the whole cast before any payment or effect.' : 'Direct formula healing: the target\'s owner must explicitly accept the exact proposed amount. Source payment consent is separate.'}</p>}
     <p>{proposal ? `Voluntary ${what} - ${proposal.withdrawn ? 'target acceptance withdrawn; close this attempt' : proposal.accepted ? 'exact target accepted' : 'waiting for explicit target acceptance; silence never accepts'}. Source payment consent remains separate.` : `Hostile ${what} - current GM success authority. Target notification is informational, not permission.`}</p>
-    {!proposal && !formula && <button type="button" disabled={disabled || busy} onClick={async() => { setBusy(true); setError(''); try { await designateVoluntaryCondition(approvalId); } catch (e) { setError(e.message); } finally { setBusy(false); } }}>GM: designate voluntary application</button>}
+    {!proposal && !formula && !twoTarget && <button type="button" disabled={disabled || busy} onClick={async() => { setBusy(true); setError(''); try { await designateVoluntaryCondition(approvalId); } catch (e) { setError(e.message); } finally { setBusy(false); } }}>GM: designate voluntary application</button>}
     {error && <p role="alert">{error}</p>}</div>;
 }
 
@@ -1526,12 +2422,12 @@ function TargetConditions() {
   return <details className="p9-admitted" open={open} onToggle={e => setOpen(e.currentTarget.open)}><summary>Stunned notices and voluntary proposals ({records.length + proposals.length}) <span className={hasActionable ? 'p9-action-badge' : 'p9-info-badge'}>{hasActionable ? 'Needs your action' : 'Informational'}</span></summary>
     <section aria-label="Target Stunned notices">
       {retained.map(e => <p key={e.command.commandId} role="status">Original target response {e.command.proposalId}: outcome unavailable. No replacement consent is created. <button type="button" disabled={busy} onClick={() => respond(e.proposal || e.command, e.command.accept)}>Check original target response</button></p>)}
-      {ownProposals.map(p => <div key={p.proposalId}><h4>{p.healing ? 'Direct healing proposal' : p.bundle ? 'Voluntary effect bundle' : 'GM-designated voluntary Stunned'}</h4>{p.healing && <p className="p9-bundle">Direct healing {p.healing.formula} — proposed amount {p.healing.proposedAmount}. A different amount needs your fresh acceptance. Your affirmative acceptance is required before the GM can install it.</p>}{p.bundle && <p className="p9-bundle">{p.bundle.direct ? `${p.bundle.direct.kind === 'damage' ? `${(p.bundle.direct.damageTypes || []).join('/')} damage` : 'Direct healing'} ${p.bundle.direct.formula} (the GM finalizes the amount${p.bundle.direct.kind === 'healing' ? '; a different amount needs your fresh acceptance' : ''}) + ` : ''}{conditionLabel(p.bundle.condition)} · {p.bundle.timing.durationText} — {policyText(p.bundle.timing.expiryPolicy, p.bundle.timing.occurrences)}. {p.bundle.condition.kind === 'movement' ? `Your movement speed changes by ${p.bundle.condition.feet > 0 ? '+' : '−'}${Math.abs(p.bundle.condition.feet)} ft per movement AP, combined with other effects and never below 0 ft.`
+      {ownProposals.map(p => <div key={p.proposalId} data-testid="p9-target-proposal" data-proposal-id={p.proposalId} id={`p9-target-proposal-${p.proposalId}`}><h4>{p.twoTarget ? 'Two-target allied-PC consent' : p.healing ? 'Direct healing proposal' : p.bundle ? 'Voluntary effect bundle' : 'GM-designated voluntary Stunned'}</h4>{p.healing && <p className="p9-bundle">{p.twoTarget ? <>Two-target cast: accept the exact {p.healing.formula} healing amount ({p.healing.proposedAmount}) and the enemy damage part will settle with it in one receipt and one payment.</> : <>Direct healing {p.healing.formula} — proposed amount {p.healing.proposedAmount}. A different amount needs your fresh acceptance.</>} Your affirmative acceptance is required before the GM can install it.</p>}{p.bundle && <p className="p9-bundle">{p.bundle.direct ? `${p.bundle.direct.kind === 'damage' ? `${(p.bundle.direct.damageTypes || []).join('/')} damage` : 'Direct healing'} ${p.bundle.direct.formula} (the GM finalizes the amount${p.bundle.direct.kind === 'healing' ? '; a different amount needs your fresh acceptance' : ''}) + ` : ''}{conditionLabel(p.bundle.condition)} · {p.bundle.timing.durationText} — {policyText(p.bundle.timing.expiryPolicy, p.bundle.timing.occurrences)}. {p.bundle.condition.kind === 'movement' ? `Your movement speed changes by ${p.bundle.condition.feet > 0 ? '+' : '−'}${Math.abs(p.bundle.condition.feet)} ft per movement AP, combined with other effects and never below 0 ft.`
           : p.bundle.condition.kind === 'attribute' ? `Your ${attributeName(p.bundle.condition.attribute)} score changes by ${signed(p.bundle.condition.amount)} while it lasts: added once to your sheet score, used by supported spell formulas that name this attribute; a basic strike changes only when its weapon uses this attribute. Base attributes are not edited. ${ATTRIBUTE.notAutomated}`
           : p.bundle.condition.kind === 'damageReduction' ? `Your flat Damage Reduction (DR) increases by +${p.bundle.condition.amount} while it lasts: added once to your sheet Damage Reduction (DR) and shown to the GM in combat adjudication (never automatically subtracted before or after equipment blocking). Base stats and equipment are not edited. ${DAMAGE_REDUCTION.notAutomated}` : STUNNED.description}</p>}<p>{p.source} (exact opaque source handle {p.sourceHandle}) → exact target {p.target.tokenId}/{p.target.instanceId}. {p.healing ? 'The exact proposed healing amount is bound to this acceptance.' : p.bundle ? '' : `Canonical Stunned: ${STUNNED.description} ${p.durationText} — GM removes.`} {hasValidPrice(p.price) && hasValidClassPayment(p.classPayment) ? `Source price ${p.price.ap} AP / ${p.price.mana} mana${classPriceNote(p.classPayment)}.` : 'Authoritative source payment terms unavailable; no total is invented.'} Admitted definition {p.definitionId} · version/hash {p.definitionVersionOrHash}. Exact proposal {p.proposalId} · server-bound terms handle {p.termsHash}. No source resources are authorized by your acceptance.</p>
         <p><strong>Payment status:</strong> {p.withdrawn ? 'Closed / withdrawn — no payment was recorded.' : 'Awaiting target & GM consent — not yet paid.'}</p>
-        <p>{p.withdrawn ? 'Withdrawn. A fresh proposal is required.' : p.accepted ? 'Your exact acceptance is recorded; installation still requires the GM.' : 'Waiting for your affirmative acceptance. Silence, timeout and disconnection never accept.'}</p>
-        {!p.withdrawn && <><button type="button" disabled={busy || p.accepted} onClick={() => respond(p, true)}>{p.healing ? 'Accept this exact healing proposal' : p.bundle ? 'Accept this exact effect bundle' : 'Accept this exact voluntary Stunned'}</button><button type="button" disabled={busy} onClick={() => respond(p, false)}>Withdraw target acceptance before installation</button></>}
+        <p>{p.withdrawn ? 'Withdrawn. A fresh proposal is required.' : p.accepted ? 'Your exact acceptance is recorded; installation still requires the GM.' : p.twoTarget ? 'Waiting for your affirmative acceptance. Declining closes the entire cast with no spend and no effects. Silence, timeout and disconnection never accept.' : 'Waiting for your affirmative acceptance. Silence, timeout and disconnection never accept.'}</p>
+        {!p.withdrawn && <><button type="button" disabled={busy || p.accepted} onClick={() => respond(p, true)}>{p.twoTarget ? 'Accept this two-target cast (exact healing)' : p.healing ? 'Accept this exact healing proposal' : p.bundle ? 'Accept this exact effect bundle' : 'Accept this exact voluntary Stunned'}</button><button type="button" disabled={busy} onClick={() => respond(p, false)}>{p.twoTarget ? 'Decline entire two-target cast (no spend or effects)' : 'Withdraw target acceptance before installation'}</button></>}
       </div>)}
       {records.map(r => <p key={r.id} role="status">{isStunned(r) ? 'Accepted canonical Stunned' : isAttributeModifier(r) ? `Active ${r.name} (${attributeName(attributeModifierOf(r).attribute)} ${signed(attributeModifierOf(r).amount)}; added once to your sheet score — supported spell formulas that name this attribute use the changed score; a basic strike changes only when its weapon uses this attribute. Your base attributes are not edited)` : isDamageReductionModifier(r) ? `Active ${r.name} (Flat DR +${damageReductionModifierOf(r).amount}; added once to your sheet Damage Reduction (DR) and shown to the GM in combat adjudication; never automatically subtracted before or after equipment blocking. Your base stats and equipment are not edited)` : `Active ${r.label || 'movement effect'} (${(r.effects?.movementSpeed || 0) > 0 ? '+' : '−'}${Math.abs(r.effects?.movementSpeed || 0)} ft per movement AP; added to other movement effects, never below 0 ft — your sheet and movement validation use the combined speed)`} · instance {r.id} · {expiryLabel(r)}. Source identity is withheld on this notice. View the same instance on your sheet/token.</p>)}
       <details className="p9-tech-disclosure">

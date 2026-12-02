@@ -14,6 +14,7 @@ import { normalizeRaceDisplayName } from '../../utils/raceDisplayNames';
 import { CONDITIONS } from '../../data/conditionsData';
 import useConditionStore from '../../store/conditionStore';
 import { expiryLabel as sharedExpiryLabel } from '../../services/sharedConditionProfile';
+import { conditionDetail } from '../../utils/conditionDetail';
 import { useSharedConditionStore } from '../../services/sharedConditionService';
 import useChatStore from '../../store/chatStore';
 import ClassResourceBar from './ClassResourceBar';
@@ -155,6 +156,18 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
   const [overhealData, setOverhealData] = useState(null); // { resourceType, adjustment, overhealAmount, currentValue, maxValue }
   const [showPortraitZoom, setShowPortraitZoom] = useState(false);
   const [showShopWindow, setShowShopWindow] = useState(false);
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 720
+  }));
+
+  useEffect(() => {
+    const handleResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   const {
     currentTarget,
@@ -254,14 +267,33 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
       }
     };
 
+    const handleKeyDownCapture = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (typeof event.stopImmediatePropagation === 'function') {
+          event.stopImmediatePropagation();
+        }
+        if (showContextMenu) {
+          setShowContextMenu(false);
+          setHoveredMenuItem(null);
+        }
+        if (conditionContextMenu.show) {
+          setConditionContextMenu({ show: false, condition: null, position: { x: 0, y: 0 } });
+        }
+      }
+    };
+
     if (showContextMenu || conditionContextMenu.show) {
       document.addEventListener('mousedown', handleClickOutside);
+      window.addEventListener('keydown', handleKeyDownCapture, true);
     }
 
     // Always return a cleanup function to ensure consistent hook count
     return () => {
       if (showContextMenu || conditionContextMenu.show) {
         document.removeEventListener('mousedown', handleClickOutside);
+        window.removeEventListener('keydown', handleKeyDownCapture, true);
       }
     };
   }, [showContextMenu, conditionContextMenu.show]);
@@ -765,27 +797,27 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
     }
   }
 
-  // Get conditions from token state
+  // Get conditions from the viewer's projected token state
   let rawConditions = [];
+  let targetConditionToken = null;
   if (targetType === 'creature' && currentTarget?.id) {
-    const token = tokens.find(t => t.id === currentTarget.id);
-    rawConditions = token?.state?.conditions || [];
+    targetConditionToken = tokens.find(t => t.id === currentTarget.id) || null;
+    rawConditions = targetConditionToken?.state?.conditions || [];
   } else if ((targetType === 'party_member' || targetType === 'player') && currentTarget?.id) {
     // Also get conditions from character tokens for party members
     const characterTokenStore = require('../../store/characterTokenStore').default;
     if (currentTarget.id === 'current-player') {
-      const playerToken = characterTokenStore.getState().characterTokens.find(t => t.isPlayerToken);
-      rawConditions = playerToken?.state?.conditions || [];
+      targetConditionToken = characterTokenStore.getState().characterTokens.find(t => t.isPlayerToken) || null;
     } else {
       // Find by playerId or token id for other party members
-      const memberToken = characterTokenStore.getState().characterTokens.find(t => 
+      targetConditionToken = characterTokenStore.getState().characterTokens.find(t => 
         t.playerId === currentTarget.id || 
         t.id === currentTarget.id ||
         t.playerId === currentTarget.userId ||
         t.playerId === currentTarget.socketId
-      );
-      rawConditions = memberToken?.state?.conditions || [];
+      ) || null;
     }
+    rawConditions = targetConditionToken?.state?.conditions || [];
   }
 
   // CONSOLIDATION & DEDUPLICATION LOGIC
@@ -872,6 +904,7 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
       effectSummary: condition.effectSummary || matchingStoreCondition?.effectSummary || conditionData.effectSummary || '',
       type: inferredType,
       __isTokenDerived: true,
+      __conditionRecord: condition,
       __storeConditionId: matchingStoreCondition?.id || null
     };
 
@@ -1857,11 +1890,24 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
     setTargetHUDPosition({ x: data.x, y: data.y });
   };
 
-  // Tooltip handlers
+  // Tooltip handlers. Keyboard focus has no pointer coordinates, so anchor to the focused icon.
   const handleTooltipShow = (e, content) => {
+    const rect = e?.currentTarget?.getBoundingClientRect?.();
+    const hasPointer = Number.isFinite(e?.clientX) && Number.isFinite(e?.clientY);
     setTooltip({ show: true, content });
-    setMousePosition({ x: e.clientX, y: e.clientY });
+    setMousePosition(hasPointer
+      ? { x: e.clientX, y: e.clientY }
+      : { x: rect ? rect.left + rect.width / 2 : 0, y: rect ? rect.top : 0 });
   };
+  const handleConditionKeyDown = (e) => {
+    if (e.key === 'Escape') handleTooltipHide();
+  };
+  const conditionDetailText = (content) => [
+    content?.title,
+    ...(content?.changes || []),
+    content?.expiry,
+    content?.expiryDetail
+  ].filter(Boolean).join('. ');
 
   const handleTooltipHide = () => {
     setTooltip({ show: false, content: '' });
@@ -2190,12 +2236,18 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
   // Resolved once for the enlarged-portrait popup
   const targetLightboxBackground = getTargetBackground();
 
+  const clampedPosition = {
+    x: Math.max(12, Math.min(targetHUDPosition.x, viewport.width - (viewport.width <= 1366 ? 322 : 392))),
+    y: Math.max(72, Math.min(targetHUDPosition.y, viewport.height - 190))
+  };
+
   return (
     <>
       <div className="target-hud-frame">
         <Draggable
           handle=".target-frame"
-          position={targetHUDPosition}
+          cancel="button, input, select, textarea, .target-hud-shop-btn, .party-portrait, .buff-icon, .debuff-icon, .resource-bar, .party-corner-mount"
+          position={clampedPosition}
           onDrag={handleDrag}
           nodeRef={nodeRef}
           enableUserSelectHack={true} // Enable user select hack to prevent text selection during drag
@@ -2496,13 +2548,17 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
                         const remainingTime = buff.__isTokenDerived ? getFallbackConditionRemainingSeconds(buff, currentTime) : getRemainingTime('buff', buff.id);
                         
                         // Dynamic effect summary from effects object
+                        const detail = conditionDetail(buff, { token: targetConditionToken, combat: effectCombat, creatures });
                         const formattedEffects = formatBuffEffects(buff.effects);
-                        const effectSummary = formattedEffects || buff.effectSummary;
+                        const effectSummary = detail?.changes?.length ? detail.summary : (formattedEffects || buff.effectSummary);
 
                         const tooltipContent = {
                           title: buff.name,
                           type: 'buff',
                           color: buff.color || '#32CD32',
+                          changes: detail?.changes?.map(change => change.text) || [],
+                          expiry: detail?.timing?.text || null,
+                          expiryDetail: detail?.timing?.detail || '',
                           effectSummary: effectSummary,
                           description: buff.description,
                           effects: buff.effects,
@@ -2525,8 +2581,15 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
                               style={{
                                 backgroundColor: buff.color || '#32CD32'
                               }}
+                              role="button"
+                              tabIndex={0}
+                              aria-label={`${buff.name} condition details`}
+                              title={conditionDetailText(tooltipContent)}
                               onMouseEnter={(e) => handleTooltipShow(e, tooltipContent)}
                               onMouseLeave={handleTooltipHide}
+                              onFocus={(e) => handleTooltipShow(e, tooltipContent)}
+                              onBlur={handleTooltipHide}
+                              onKeyDown={handleConditionKeyDown}
                               onContextMenu={(e) => handleConditionRightClick(e, buff, 'buff')}
                             >
                               {buff.icon && buff.icon.startsWith('/assets/') ? (
@@ -2563,13 +2626,17 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
                       {targetDebuffs.map((debuff) => {
                         const remainingTime = debuff.__isTokenDerived ? getFallbackConditionRemainingSeconds(debuff, currentTime) : getRemainingTime('debuff', debuff.id);
                         
+                        const detail = conditionDetail(debuff, { token: targetConditionToken, combat: effectCombat, creatures });
                         const formattedEffects = formatDebuffEffects(debuff.effects);
-                        const effectSummary = formattedEffects || debuff.effectSummary;
+                        const effectSummary = detail?.changes?.length ? detail.summary : (formattedEffects || debuff.effectSummary);
 
                         const tooltipContent = {
                           title: debuff.name,
                           type: 'debuff',
                           color: debuff.color || '#DC143C',
+                          changes: detail?.changes?.map(change => change.text) || [],
+                          expiry: detail?.timing?.text || null,
+                          expiryDetail: detail?.timing?.detail || '',
                           effectSummary: effectSummary,
                           description: debuff.description,
                           effects: debuff.effects,
@@ -2592,8 +2659,15 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
                               style={{
                                 backgroundColor: debuff.color || '#DC143C'
                               }}
+                              role="button"
+                              tabIndex={0}
+                              aria-label={`${debuff.name} condition details`}
+                              title={conditionDetailText(tooltipContent)}
                               onMouseEnter={(e) => handleTooltipShow(e, tooltipContent)}
                               onMouseLeave={handleTooltipHide}
+                              onFocus={(e) => handleTooltipShow(e, tooltipContent)}
+                              onBlur={handleTooltipHide}
+                              onKeyDown={handleConditionKeyDown}
                               onContextMenu={(e) => handleConditionRightClick(e, debuff, 'debuff')}
                             >
                               {debuff.icon && debuff.icon.startsWith('/assets/') ? (
@@ -2968,15 +3042,23 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
           });
         }
 
-        return (
+        const vw = viewport.width || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+        const vh = viewport.height || (typeof window !== 'undefined' ? window.innerHeight : 720);
+        const clampedLeft = Math.max(8, Math.min(contextMenuPosition.x, Math.max(8, vw - 240)));
+        const clampedTop = Math.max(8, Math.min(contextMenuPosition.y, Math.max(8, vh - 260)));
+        const hasOpenSubmenu = hoveredMenuItem !== null && Boolean(menuItems[hoveredMenuItem]?.submenu);
+        const flipSubmenuLeft = clampedLeft + 300 > vw;
+        const containerLeft = (flipSubmenuLeft && hasOpenSubmenu) ? Math.max(8, clampedLeft - 134) : clampedLeft;
+
+        return createPortal(
           <div
             ref={contextMenuRef}
             className="context-menu-container"
             style={{
               position: 'fixed',
-              left: contextMenuPosition.x,
-              top: contextMenuPosition.y,
-              zIndex: 10000,
+              left: containerLeft,
+              top: clampedTop,
+              zIndex: 100000,
               backgroundColor: '#f0e6d2',
               border: '2px solid #a08c70',
               borderRadius: '8px',
@@ -2985,8 +3067,9 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
               color: '#7a3b2e',
               padding: '8px',
               display: 'flex',
+              flexDirection: flipSubmenuLeft ? 'row-reverse' : 'row',
               gap: '0',
-              minWidth: hoveredMenuItem !== null && menuItems[hoveredMenuItem]?.submenu ? '280px' : '160px'
+              minWidth: hasOpenSubmenu ? '280px' : '160px'
             }}
             onMouseLeave={() => {
               // Close menu when mouse leaves entire container
@@ -3047,7 +3130,7 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
                     >
                       {item.icon}
                       <span>{item.label}</span>
-                      {item.submenu && <i className="fas fa-chevron-right" style={{ marginLeft: 'auto', fontSize: '10px' }} />}
+                      {item.submenu && <i className={`fas ${flipSubmenuLeft ? 'fa-chevron-left' : 'fa-chevron-right'}`} style={{ marginLeft: 'auto', fontSize: '10px' }} />}
                     </button>
                   )}
                 </React.Fragment>
@@ -3062,11 +3145,13 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
                   flexDirection: 'column',
                   backgroundColor: '#f0e6d2',
                   border: '1px solid #a08c70',
-                  borderLeft: 'none',
-                  borderRadius: '0 4px 4px 0',
+                  borderLeft: flipSubmenuLeft ? '1px solid #a08c70' : 'none',
+                  borderRight: flipSubmenuLeft ? 'none' : '1px solid #a08c70',
+                  borderRadius: flipSubmenuLeft ? '4px 0 0 4px' : '0 4px 4px 0',
                   padding: '8px 4px',
                   minWidth: '130px',
-                  marginLeft: '4px',
+                  marginLeft: flipSubmenuLeft ? 0 : '4px',
+                  marginRight: flipSubmenuLeft ? '4px' : 0,
                   opacity: hoveredMenuItem !== null ? 1 : 0,
                   visibility: hoveredMenuItem !== null ? 'visible' : 'hidden',
                   transition: 'opacity 0.1s ease, visibility 0.1s ease'
@@ -3117,7 +3202,8 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
                 ))}
               </div>
             )}
-          </div>
+          </div>,
+          document.body
         );
       })()}
       {/* Condition Duration Modal */}
@@ -3201,16 +3287,30 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
               {tooltip.content.description}
             </div>
           )}
+          {Array.isArray(tooltip.content.changes) && tooltip.content.changes.length > 0 && (
+            <div
+              className="condition-current-changes"
+              style={{
+                fontSize: '12px',
+                color: '#a0d995',
+                fontWeight: '600',
+                marginBottom: '8px',
+                padding: '6px 10px',
+                backgroundColor: 'rgba(122, 59, 46, 0.15)',
+                borderRadius: '4px',
+                borderLeft: '3px solid #7a3b2e',
+                lineHeight: '1.5',
+              }}
+            >
+              <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '2px' }}>Currently changes</div>
+              {tooltip.content.changes.map(change => <div key={change}>{change}</div>)}
+            </div>
+          )}
           {tooltip.content.effectSummary && (
             <div style={{
               fontSize: '12px',
-              color: '#a0d995',
-              fontWeight: '600',
+              color: '#d4c5b9',
               marginBottom: '8px',
-              padding: '6px 10px',
-              backgroundColor: 'rgba(122, 59, 46, 0.15)',
-              borderRadius: '4px',
-              borderLeft: '3px solid #7a3b2e',
               lineHeight: '1.5',
             }}>
               {tooltip.content.effectSummary}
@@ -3235,32 +3335,46 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
               })}
             </div>
           )}
-          <div style={{
-            marginTop: '6px',
-            fontSize: '11px',
-            color: '#8b6f47',
-            fontWeight: 'bold',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '4px',
-          }}>
-            <i className="fas fa-hourglass-half" style={{ fontSize: '10px' }}></i>
-            {tooltip.content.remainingSeconds <= 0 ? 'Expired' : `Duration: ${tooltip.content.duration}`}
+          <div
+            className="condition-expiry"
+            style={{
+              marginTop: '6px',
+              fontSize: '11px',
+              color: '#e8d3a8',
+              fontWeight: 'bold',
+              lineHeight: '1.5',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <i className="fas fa-hourglass-half" style={{ fontSize: '10px' }}></i>
+              {tooltip.content.remainingSeconds <= 0
+                ? 'Expired'
+                : tooltip.content.expiry
+                  ? tooltip.content.expiry
+                  : `Duration: ${tooltip.content.duration}`}
+            </div>
+            {tooltip.content.expiryDetail && (
+              <div style={{ marginLeft: '14px', fontSize: '10px', color: '#bfa77a', fontWeight: '600' }}>
+                {tooltip.content.expiryDetail}
+              </div>
+            )}
           </div>
         </div>
       )}
       {/* Condition Context Menu */}
-      {conditionContextMenu.show && (
+      {conditionContextMenu.show && createPortal(
         <>
           <div
             className="context-menu-overlay"
+            style={{ zIndex: 99999 }}
             onClick={() => setConditionContextMenu({ show: false, condition: null, position: { x: 0, y: 0 } })}
           />
           <div
             className={`unified-context-menu small condition-context-menu ${conditionContextMenu.condition?.type === 'buff' ? 'buff-context-menu' : 'debuff-context-menu'}`}
             style={{
-              left: conditionContextMenu.position.x,
-              top: conditionContextMenu.position.y
+              left: Math.max(8, Math.min(conditionContextMenu.position.x, Math.max(8, (viewport.width || 1280) - 240))),
+              top: Math.max(8, Math.min(conditionContextMenu.position.y, Math.max(8, (viewport.height || 720) - 260))),
+              zIndex: 100000
             }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -3287,7 +3401,8 @@ const TargetHUD = ({ position, onOpenCharacterSheet }) => {
               </div>
             </div>
           </div>
-        </>
+        </>,
+        document.body
       )}
       {/* Creature Inspection Window */}
       {showCreatureInspect && targetType === 'creature' && inspectCreatureData && (

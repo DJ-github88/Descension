@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import RestResourcePreview from './RestResourcePreview';
 import './RestOverlay.css';
 
 const REST_MESSAGES = {
@@ -26,7 +27,7 @@ const REST_MESSAGES = {
     ]
 };
 
-const RestOverlay = ({ isOpen, restType, customText, onClose }) => {
+const RestOverlay = ({ isOpen, restType, customText, preview = [], onClose }) => {
     const [displayedText, setDisplayedText] = useState('');
     const [isTyping, setIsTyping] = useState(false);
     const [isFadingOut, setIsFadingOut] = useState(false);
@@ -125,6 +126,7 @@ const RestOverlay = ({ isOpen, restType, customText, onClose }) => {
                     {displayedText}
                     {isTyping && <span className="typing-cursor">|</span>}
                 </div>
+                <RestResourcePreview rows={preview} restType={restType} />
             </div>
         </div>,
         document.body

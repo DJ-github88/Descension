@@ -78,19 +78,33 @@ const MythrillWindow = forwardRef((props, ref) => {
     const unregisterWindow = useWindowManagerStore(state => state.unregisterWindow);
     const layoutVersion = useWindowManagerStore(state => state.layoutVersion);
 
+    const initialClampedSize = (() => {
+        if (typeof window === 'undefined') {
+            return { width: defaultSize.width, height: defaultSize.height };
+        }
+        return {
+            width: Math.min(defaultSize.width, Math.max(300, window.innerWidth - 24)),
+            height: Math.min(defaultSize.height, Math.max(260, window.innerHeight - 64))
+        };
+    })();
+
     // Compute a cascade offset once on mount so successive windows don't pile
     // at the same (x, y). Centered windows skip this (they self-position).
     const cascadedPosition = useState(() => {
-        if (centered) return defaultPosition;
+        if (centered || typeof window === 'undefined') return defaultPosition;
         const offset = useWindowManagerStore.getState().getCascadeOffset();
-        return { x: defaultPosition.x + offset.x, y: defaultPosition.y + offset.y };
+        const rawX = defaultPosition.x + offset.x;
+        const rawY = defaultPosition.y + offset.y;
+        const maxX = Math.max(12, window.innerWidth - initialClampedSize.width - 12);
+        const maxY = Math.max(12, window.innerHeight - initialClampedSize.height - 48);
+        return {
+            x: Math.max(12, Math.min(rawX, maxX)),
+            y: Math.max(12, Math.min(rawY, maxY))
+        };
     })[0];
 
     // State for window size
-    const [windowSize, setWindowSize] = useState({
-        width: defaultSize.width,
-        height: defaultSize.height
-    });
+    const [windowSize, setWindowSize] = useState(initialClampedSize);
 
     // Listen for window scale changes - DraggableWindow now handles scaling properly
     useEffect(() => {
@@ -237,19 +251,9 @@ const MythrillWindow = forwardRef((props, ref) => {
 
     const handleWindowMouseDown = useCallback((e) => {
         if (!isDragging && windowElementRef.current && windowElementRef.current.contains(e.target)) {
-            const target = e.target;
-            if (target.tagName !== 'BUTTON' &&
-                target.tagName !== 'INPUT' &&
-                target.tagName !== 'SELECT' &&
-                target.tagName !== 'TEXTAREA' &&
-                !target.closest('button') &&
-                !target.closest('input') &&
-                !target.closest('select') &&
-                !target.closest('textarea')) {
-                const newZIndex = bringToFront(windowId);
-                if (newZIndex) {
-                    setZIndex(newZIndex);
-                }
+            const newZIndex = bringToFront(windowId);
+            if (newZIndex) {
+                setZIndex(newZIndex);
             }
         }
     }, [isDragging, windowId, bringToFront]);

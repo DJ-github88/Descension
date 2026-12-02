@@ -66,7 +66,7 @@ const AUTHORITATIVE_ROOM_EVENTS = new Set([
   'reaction_window_open', 'reaction_window_list', 'reaction_window_change', 'reaction_window_interrupt',
   'actor_riposte_offer', 'actor_riposte_list', 'actor_riposte_cancel', 'actor_riposte_revalidate',
   'actor_riposte_parent',
-  'actor_snapshot', 'actor_bind', 'actor_consequence', 'actor_recovery', 'actor_propose', 'actor_adjudicate', 'actor_turn_boundary',
+  'actor_snapshot', 'actor_bind', 'actor_consequence', 'actor_recovery', 'actor_propose', 'actor_adjudicate', 'actor_turn_boundary', 'actor_manual_ruling',
   // Shared trigger foundation v1.1 (diagnostic): same fresh-authority guard and session-room target rule.
   'actor_trigger_list', 'actor_trigger_register', 'actor_trigger_revoke', 'actor_trigger_dismiss',
   // First playable passive activation v1 (same fresh-authority guard and session-room target rule).
@@ -97,7 +97,7 @@ const AUTHORITATIVE_ROOM_EVENTS = new Set([
   'combat_started', 'combat_ended', 'combat_log', 'dice_update', 'combat_turn_changed', 'item_looted',
   // group loot rolls (need / greed / pass)
   'loot_roll_start', 'loot_roll_choice', 'loot_roll_reroll',
-  'inventory_update', 'inventory_share_grant', 'inventory_share_revoke', 'spell_cast', 'dice_roll',
+  'inventory_update', 'inventory_share_grant', 'inventory_share_revoke', 'actor_inventory_view', 'actor_inventory_sync', 'spell_cast', 'dice_roll',
   // shared chat
   'chat_message', 'user_typing', 'user_stopped_typing',
   // audio room state

@@ -30,8 +30,12 @@ import {
   DRAFT_EXCLUDED_KEYS,
   WIZARD_ONLY_KEYS,
   cloneCanonicalJson,
-  sanitizeImportedSpellRecord
+  sanitizeImportedSpellRecord,
+  normalizePropagationConfig,
+  normalizeEffectTargetingPropagation,
+  resolveSpellPropagation
 } from './canonicalSpellContract';
+import { normalizeResourceCostMaterialLinks } from './spellMaterialLinks';
 
 export {
   TRANSIENT_WIZARD_KEYS,
@@ -41,7 +45,10 @@ export {
   DERIVED_DISPLAY_KEYS,
   DRAFT_EXCLUDED_KEYS,
   WIZARD_ONLY_KEYS,
-  sanitizeImportedSpellRecord
+  sanitizeImportedSpellRecord,
+  normalizePropagationConfig,
+  normalizeEffectTargetingPropagation,
+  resolveSpellPropagation
 };
 
 const ALL_DRAFT_STRIP_KEYS = new Set([
@@ -217,15 +224,25 @@ export function buildAuthoredDraft(wizardState) {
     : [];
 
   draft.targetingConfig = cloneJson(finalizeTargetingConfig(src.targetingConfig));
+  const rawPropagation = src.propagation !== undefined
+    ? src.propagation
+    : draft.targetingConfig?.propagation;
+  if (draft.targetingConfig && typeof draft.targetingConfig === 'object') {
+    delete draft.targetingConfig.propagation;
+  }
   draft.targetingMode = src.targetingMode || 'unified';
-  draft.effectTargeting = src.effectTargeting ? cloneJson(src.effectTargeting) : {};
+  draft.effectTargeting = src.effectTargeting
+    ? normalizeEffectTargetingPropagation(src.effectTargeting)
+    : {};
   draft.targetingTags = src.targetingTags ? cloneJson(src.targetingTags) : {};
 
   draft.durationConfig = src.durationConfig ? cloneJson(src.durationConfig) : {};
   draft.persistentConfig = src.persistentConfig ? cloneJson(src.persistentConfig) : {};
-  draft.propagation = src.propagation ? cloneJson(src.propagation) : null;
+  draft.propagation = rawPropagation ? normalizePropagationConfig(rawPropagation) : null;
 
-  draft.resourceCost = src.resourceCost ? cloneJson(src.resourceCost) : null;
+  draft.resourceCost = src.resourceCost
+    ? normalizeResourceCostMaterialLinks(cloneJson(src.resourceCost))
+    : null;
   draft.cooldownConfig = src.cooldownConfig ? cloneJson(src.cooldownConfig) : {};
   draft.channelingConfig = src.channelingConfig ? cloneJson(src.channelingConfig) : {};
   draft.trapConfig = src.trapConfig ? cloneJson(src.trapConfig) : {};

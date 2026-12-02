@@ -54,16 +54,25 @@ function progress(record, combat) {
   const item = scheduleFor(record, combat), total = profile.structuredOccurrences(record);
   if (!item || !total) return null;
   const left = remaining(item, combat.effectLifecycle.sequence);
-  return { boundary: item.boundary, total, remaining: left, counted: total - left, finalSequence: item.dueSequence,
+  const out = { boundary: item.boundary, total, remaining: left, counted: total - left, finalSequence: item.dueSequence,
     nextSequence: left ? item.dueSequence - (left - 1) * (item.period || 1) : null, clockSequence: combat.effectLifecycle.sequence, combatId: item.combatId };
+  if (profile.isChanneledTick(record)) {
+    const nextTickIndex = left ? (Number.isSafeInteger(item.nextTickIndex) ? item.nextTickIndex : (total - left + 1)) : null;
+    out.nextTickIndex = nextTickIndex;
+    if (nextTickIndex !== null) {
+      out.nextFormula = profile.tickFormulaAt(record, nextTickIndex);
+    }
+  }
+  return out;
 }
 function label(record, combat) {
   const item = scheduleFor(record, combat);
   if (!item) return null;
   if (profile.isChanneledTick(record)) {
     const info = progress(record, combat), unit = item.boundary === 'start' ? 'start' : 'end';
+    const nextFormulaText = Array.isArray(record.channelTickFormulas) && info.nextFormula ? `; next tick ${info.nextTickIndex} of ${info.total}: ${info.nextFormula}` : '';
     return `Channeled — ticks recorded automatically at the ${unit} of the caster's turns (up to ${record.channelRangeFeet} ft) — ${info.counted} of ${info.total} recorded, ${info.remaining} still to come` +
-      `${info.nextSequence !== null ? `; next at authenticated boundary ${info.nextSequence}` : ''}; the last tick (boundary ${info.finalSequence}), moving out of range, or interruption ends the channel (combat ${item.combatId}). ` +
+      `${info.nextSequence !== null ? `; next at authenticated boundary ${info.nextSequence}${nextFormulaText}` : ''}; the last tick (boundary ${info.finalSequence}), moving out of range, or interruption ends the channel (combat ${item.combatId}). ` +
       'Each tick changes HP only when the GM resolves it with its roll. GM removal/interruption of this exact instance remains available.';
   }
   if (profile.isPeriodicTick(record)) {

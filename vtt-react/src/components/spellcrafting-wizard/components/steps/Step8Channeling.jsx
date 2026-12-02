@@ -32,9 +32,19 @@ import {
   faLink,
   faWind
 } from '@fortawesome/free-solid-svg-icons';
+import {
+  compactTickFormula,
+  tickKindForEffectTypes,
+  tickRowsFor,
+  readTickFormulas,
+  buildTickPerRoundFormulas,
+  hasVariedTickFormulas
+} from '../../utils/channelTickFormulas';
 // Pathfinder styles imported via main.css
 
 const SUSTAIN_RESOURCE_TYPES = ['mana', 'rage', 'energy', 'focus', 'health'];
+// Channeling types the compiler admits for the single-effect channel contract.
+const TICK_SEQUENCE_CHANNEL_TYPES = ['channeled', 'sustained', 'drain'];
 
 function pickSustainResourceType(resourceCost) {
   const rv = resourceCost?.resourceValues;
@@ -84,6 +94,13 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
   const targetingConfig = state.targetingConfig || {};
   const propagation = state.propagation || {};
   const effectTypes = state.effectTypes || [];
+  // Settled single-effect channels author one formula per scheduled tick. The
+  // Step 3 effect formula is Tick 1, so both surfaces always agree.
+  const channelTickKind = tickKindForEffectTypes(effectTypes);
+  const channelBaseFormulaRaw = channelTickKind === 'healing'
+    ? state.healingConfig?.formula
+    : state.damageConfig?.formula;
+  const channelBaseFormula = compactTickFormula(channelBaseFormulaRaw);
 
   // Get DoT and HoT effects from damage and healing steps
   const getDotHotEffects = () => {
@@ -437,6 +454,8 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
   const isEditingSavedSpell = Boolean(state.editMode || state.editingSpellId);
   const hasStoredChannelingConfig = Boolean(state.channelingConfig && Object.keys(state.channelingConfig).length > 0);
   const preserveEmptyUntilEditRef = useRef(isEditingSavedSpell && !hasStoredChannelingConfig);
+  // Once the author edits a tick the sequence is authored data even if it stays uniform.
+  const channelTickDirtyRef = useRef(false);
 
   // Local channeling configuration
   const [channelingConfig, setChannelingConfig] = useState(() => {
@@ -536,6 +555,14 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
     };
   });
 
+  // The editor only owns the settled single-effect channel shape the compiler admits.
+  const isSettledChannelTickChannel = Boolean(
+    state.spellType === 'CHANNELED' &&
+    channelTickKind &&
+    !hasChanneledEffects &&
+    TICK_SEQUENCE_CHANNEL_TYPES.includes(channelingConfig?.type)
+  );
+
   // Effect to update context when configuration changes
   useEffect(() => {
     if (preserveEmptyUntilEditRef.current) return;
@@ -544,6 +571,37 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
 
       // Make sure we preserve any existing HoT/DoT formulas
       const updatedConfig = { ...channelingConfig };
+
+      // Settled single-effect channels: keep authored ticks sequential, sized to the
+      // authored duration, and keep Tick 1 equal to the Step 3 effect formula.
+      // A flat channel without authored ticks stays byte-identical (no perRoundFormulas).
+      if (isSettledChannelTickChannel) {
+        const current = updatedConfig.perRoundFormulas;
+        const read = readTickFormulas(current, updatedConfig.maxDuration, channelTickKind, channelBaseFormula);
+        const hasAuthoredTicks = !read.absent || channelTickDirtyRef.current;
+        if (hasAuthoredTicks) {
+          const rows = tickRowsFor(current, updatedConfig.maxDuration, channelTickKind, channelBaseFormula);
+          const nextPerRound = buildTickPerRoundFormulas(
+            current,
+            updatedConfig.maxDuration,
+            channelTickKind,
+            channelBaseFormula,
+            rows
+          );
+          if (JSON.stringify(nextPerRound) !== JSON.stringify(current || {})) {
+            updatedConfig.perRoundFormulas = nextPerRound;
+          }
+          if (channelBaseFormula && channelBaseFormula !== channelBaseFormulaRaw) {
+            dispatch({
+              type: channelTickKind === 'healing' ? ACTION_TYPES.UPDATE_HEALING_CONFIG : ACTION_TYPES.UPDATE_DAMAGE_CONFIG,
+              payload: {
+                ...(channelTickKind === 'healing' ? state.healingConfig : state.damageConfig),
+                formula: channelBaseFormula
+              }
+            });
+          }
+        }
+      }
 
       // Ensure perRoundFormulas match the current maxDuration
       if (updatedConfig.perRoundFormulas) {
@@ -684,6 +742,21 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
     if (changes.maxDuration && changes.maxDuration !== channelingConfig.maxDuration) {
       const { dotEffects, hotEffects } = getDotHotEffects();
       const perRoundFormulas = { ...newConfig.perRoundFormulas } || {};
+
+      // Settled single-effect channels: trim or extend the per-tick list so it
+      // always equals the authored duration, preserving authored formulas.
+      if (isSettledChannelTickChannel) {
+        const current = perRoundFormulas[channelTickKind === 'healing' ? 'hot_healing' : 'dot_damage'];
+        const alias = perRoundFormulas[channelTickKind === 'healing' ? 'healing' : 'damage'];
+        const authored = Array.isArray(current) ? current : (Array.isArray(alias) ? alias : null);
+        if (authored || channelTickDirtyRef.current) {
+          const rows = tickRowsFor(perRoundFormulas, changes.maxDuration, channelTickKind, channelBaseFormula);
+          Object.assign(
+            perRoundFormulas,
+            buildTickPerRoundFormulas(perRoundFormulas, changes.maxDuration, channelTickKind, channelBaseFormula, rows)
+          );
+        }
+      }
 
       // Update DoT effects
       dotEffects.forEach(effect => {
@@ -1062,6 +1135,61 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
     }
   };
 
+  // Edit one scheduled tick. The editor writes the canonical effect key
+  // (`dot_damage` / `hot_healing`), sequential 1..duration rounds, and keeps
+  // Tick 1 equal to the Step 3 effect formula so nothing disagrees.
+  const updateChannelTickFormula = (roundIndex, value) => {
+    preserveEmptyUntilEditRef.current = false;
+    channelTickDirtyRef.current = true;
+    const formula = compactTickFormula(value);
+    const nextBase = roundIndex === 0 ? formula : channelBaseFormula;
+    const rows = tickRowsFor(
+      channelingConfig.perRoundFormulas,
+      channelingConfig.maxDuration,
+      channelTickKind,
+      nextBase
+    );
+    const nextRow = { ...(rows[roundIndex] || {}), round: roundIndex + 1, formula };
+    rows[roundIndex] = nextRow;
+    const nextPerRound = buildTickPerRoundFormulas(
+      channelingConfig.perRoundFormulas,
+      channelingConfig.maxDuration,
+      channelTickKind,
+      nextBase,
+      rows
+    );
+    const newConfig = { ...channelingConfig, perRoundFormulas: nextPerRound };
+    setChannelingConfig(newConfig);
+    dispatch({ type: ACTION_TYPES.UPDATE_CHANNELING_CONFIG, payload: newConfig });
+    if (roundIndex === 0) {
+      dispatch({
+        type: channelTickKind === 'healing' ? ACTION_TYPES.UPDATE_HEALING_CONFIG : ACTION_TYPES.UPDATE_DAMAGE_CONFIG,
+        payload: {
+          ...(channelTickKind === 'healing' ? state.healingConfig : state.damageConfig),
+          formula
+        }
+      });
+    }
+    validateConfig(newConfig);
+  };
+
+  const resetChannelTickFormulas = () => {
+    preserveEmptyUntilEditRef.current = false;
+    channelTickDirtyRef.current = true;
+    const rows = tickRowsFor(null, channelingConfig.maxDuration, channelTickKind, channelBaseFormula);
+    const nextPerRound = buildTickPerRoundFormulas(
+      null,
+      channelingConfig.maxDuration,
+      channelTickKind,
+      channelBaseFormula,
+      rows
+    );
+    const newConfig = { ...channelingConfig, perRoundFormulas: nextPerRound };
+    setChannelingConfig(newConfig);
+    dispatch({ type: ACTION_TYPES.UPDATE_CHANNELING_CONFIG, payload: newConfig });
+    validateConfig(newConfig);
+  };
+
   // Validate the configuration
   const validateConfig = (config) => {
     const validationErrors = [];
@@ -1076,6 +1204,20 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
 
     if (config.costValue < 0) {
       validationErrors.push('Cost value cannot be negative');
+    }
+
+    if (isSettledChannelTickChannel) {
+      const tickRead = readTickFormulas(
+        config.perRoundFormulas,
+        config.maxDuration,
+        channelTickKind,
+        channelBaseFormula
+      );
+      if (!tickRead.absent && !tickRead.ok) {
+        validationErrors.push(`Channel tick formulas: ${tickRead.reason}.`);
+      } else if (!tickRead.absent && !tickRead.tickOneSynced) {
+        validationErrors.push('Channel tick formulas: Tick 1 must match the effect formula.');
+      }
     }
 
     // Removed obsolete validation for scaling effect breakpoints
@@ -1114,6 +1256,19 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
 
   // We no longer need separate channel types as we're automatically configuring based on previous choices
 
+  const channelTickRows = isSettledChannelTickChannel
+    ? tickRowsFor(channelingConfig.perRoundFormulas, channelingConfig.maxDuration, channelTickKind, channelBaseFormula)
+    : [];
+  const channelTickRead = isSettledChannelTickChannel
+    ? readTickFormulas(channelingConfig.perRoundFormulas, channelingConfig.maxDuration, channelTickKind, channelBaseFormula)
+    : { ok: true, absent: true, formulas: [], reason: null };
+  const channelTickInvalid = isSettledChannelTickChannel && !channelTickRead.absent && !channelTickRead.ok;
+  const channelTickFormulas = channelTickRows.map((row) => row.formula);
+  const channelTickSequence = hasVariedTickFormulas(channelTickFormulas)
+    ? channelTickFormulas.join(' → ')
+    : `${channelTickFormulas[0] || channelBaseFormula || '—'} (all ticks)`;
+  const channelTickBoundary = channelingConfig.tickFrequency === 'START_OF_TURN' ? 'start' : 'end';
+
   return (
     <WizardStep
       title="Channeling Settings"
@@ -1123,7 +1278,7 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
       isActive={isActive}
       onNext={onNext}
       onPrevious={onPrevious}
-      disableNext={errors.length > 0}
+      disableNext={errors.length > 0 || channelTickInvalid}
       hints={hintsList}
       showHints={true}
     >
@@ -1468,6 +1623,94 @@ const Step8Channeling = ({ stepNumber, totalSteps, onNext, onPrevious }) => {
                     <strong style={{ color: '#ff7700' }}> Movement:</strong> {!channelingConfig.movementAllowed ? "Must stand still" : "Can move"}
                   </div>
                 </div>
+
+                {isSettledChannelTickChannel && (
+                  <div
+                    data-testid="channel-tick-formula-editor"
+                    style={{
+                      marginTop: '14px',
+                      paddingTop: '12px',
+                      borderTop: '1px solid rgba(255, 215, 0, 0.25)'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontWeight: 'bold', color: 'var(--my-text-primary)' }}>Tick Formulas</div>
+                        <div style={{ fontSize: '12px', color: 'var(--my-text-secondary)' }}>
+                          One formula per scheduled tick. Tick 1 stays synced with the Effects formula.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="pf-button pf-button-small"
+                        onClick={resetChannelTickFormulas}
+                        aria-label="Use effect formula for all ticks"
+                      >
+                        Use effect formula
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'grid', gap: '8px', marginTop: '10px' }}>
+                      {channelTickRows.map((row, index) => (
+                        <div
+                          key={`channel-tick-${index + 1}`}
+                          style={{ display: 'grid', gridTemplateColumns: '110px minmax(0, 1fr)', gap: '10px', alignItems: 'center' }}
+                        >
+                          <label
+                            htmlFor={`step8ChannelTickFormula-${index + 1}`}
+                            style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--my-text-primary)' }}
+                          >
+                            Tick {index + 1}
+                            <span style={{ display: 'block', fontSize: '10px', fontWeight: 'normal', color: 'var(--my-text-secondary)' }}>
+                              {channelTickBoundary} of caster turn {index + 1}
+                            </span>
+                          </label>
+                          <input
+                            id={`step8ChannelTickFormula-${index + 1}`}
+                            aria-label={`Tick ${index + 1} formula`}
+                            type="text"
+                            value={row.formula}
+                            onChange={(e) => updateChannelTickFormula(index, e.target.value)}
+                            className="pf-input"
+                            style={{ width: '100%', fontFamily: 'monospace' }}
+                            placeholder={channelBaseFormula || '1d6'}
+                            spellCheck={false}
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div
+                      data-testid="channel-tick-sequence"
+                      style={{
+                        marginTop: '10px',
+                        padding: '8px 10px',
+                        borderRadius: '4px',
+                        background: 'rgba(0, 0, 0, 0.22)',
+                        border: '1px solid rgba(102, 204, 255, 0.25)',
+                        fontSize: '13px',
+                        color: 'var(--my-text-primary)'
+                      }}
+                    >
+                      <strong style={{ color: 'var(--my-gold)' }}>Sequence:</strong>{' '}
+                      <span style={{ fontFamily: 'monospace' }}>{channelTickSequence}</span>
+                      <span style={{ color: 'var(--my-text-secondary)' }}>
+                        {' '}· {channelingConfig.maxDuration || 1} tick{(channelingConfig.maxDuration || 1) === 1 ? '' : 's'}
+                      </span>
+                    </div>
+
+                    {!channelBaseFormula && (
+                      <div role="alert" style={{ marginTop: '8px', fontSize: '12px', color: 'var(--my-warning)' }}>
+                        Set the {channelTickKind === 'healing' ? 'Healing' : 'Damage'} formula in Effects first; Tick 1 uses it.
+                      </div>
+                    )}
+                    {channelTickInvalid && (
+                      <div role="alert" style={{ marginTop: '8px', fontSize: '12px', color: 'var(--my-error)' }}>
+                        {channelTickRead.reason}. Use plain dice such as 1d6, 2d6+1, or 3d8.
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>

@@ -7,10 +7,10 @@ import { INK, MUTED, PAPER, RULE, ETCH, BRICK } from '../../../../components/hud
  * Pure presentation: no stores, no side effects. The bar component owns state
  * and passes stage, hover and handlers in. Drawn in the shared calm TTRPG
  * language (parchment page, thin ink rules, no glows or filters); the class
- * keeps its identity through ember ink, the nine seal glyphs, the Whisper and
- * Heresy gates, the Heresy shackle and the Oblivion maw.
+ * keeps its identity through ember ink, the nine seal glyphs, Ring I-III gates,
+ * the Whisper and Heresy gates, the Heresy shackle and the Oblivion maw.
  *
- * viewBox 0 0 300 64, same footprint as the previous art.
+ * viewBox 0 0 300 64, same footprint as the previous art. Zero <text> elements.
  */
 
 // Nine demonic seals, each drawn in a 20x20 box centered on (0,0).
@@ -33,7 +33,6 @@ export const RUNE_NAMES = {
 };
 
 // Ember inks deepen as the Veil climbs: ember -> molten -> surge (amber) -> blood -> oblivion.
-// `ink` strokes the seal, `wash` tints the kindled socket.
 const INK_BANDS = {
     ember: { ink: '#a84a1c', wash: '#f2dac4' },
     molten: { ink: '#a3551a', wash: '#f1dcbf' },
@@ -50,7 +49,7 @@ export const inkBandFor = (id) => {
     return INK_BANDS.ember;
 };
 
-// Coal 5 is the Surge gate (Whisper eye), 6 the Heresy shackle, 9 the Maw.
+// Coal 4+ enters Ring II / surge tier, 5 is Whisper, 6 is Heresy, 7+ is Ring III, 9 is Oblivion.
 export const RUNE_POSITIONS = [
     { id: 1, cx: 25, cy: 34, r: 7.5 },
     { id: 2, cx: 55.5, cy: 34, r: 7.5 },
@@ -83,7 +82,7 @@ const PyrofiendVeilArt = ({
             preserveAspectRatio="xMidYMid meet"
             xmlns="http://www.w3.org/2000/svg"
         >
-            {/* 1. No page box: the seals sit directly on the card. Only a latched Debt Call draws a brick frame. */}
+            {/* 1. Latched Debt Call draws a brick frame */}
             {debtLatched && (
                 <rect
                     className="pyro-page"
@@ -106,7 +105,14 @@ const PyrofiendVeilArt = ({
                 />
             )}
 
-            {/* 3. Threshold gates: Whisper (5) and Heresy (6) */}
+            {/* 3. Threshold gates: Ring II (4+), Whisper (5), Heresy/Ring III (6->7) */}
+            <line
+                x1="101.25" y1="22" x2="101.25" y2="46"
+                stroke={infernoLevel >= 4 ? INK_BANDS.molten.ink : MUTED}
+                strokeWidth="0.9"
+                strokeDasharray="2 2"
+                opacity={infernoLevel >= 4 ? 0.8 : 0.35}
+            />
             <line
                 x1="167" y1="20" x2="167" y2="48"
                 stroke={infernoLevel >= 5 ? INK_BANDS.surge.ink : MUTED}

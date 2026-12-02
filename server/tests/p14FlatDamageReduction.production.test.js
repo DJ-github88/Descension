@@ -228,23 +228,33 @@ describe('Shared flat damage-reduction effects — registered production handler
     await accept(validCritCmd);
     assert.equal(hpBeforeCrit - token(foe).state.currentHp, 8);
 
-    // 4. Coexistence with a resistance tier (stabbing 50% resistant): tier occupies automated, flat DR moves to manual['condition'] (D-DR-3 open).
+    // 4. Coexistence with a resistance tier (stabbing 50% resistant): signed order applies flat DR first (8 - 3 = 5), then 50% resistance -> 2; reversed order refuses.
     token(foe).stats.resistances = { stabbing: 50 };
     try {
-      const tierStrike = strikeApproval({ faces: [6] }); // 6 + 2 = 8 -> 50% resistant = 4
+      const tierStrike = strikeApproval({ faces: [6] }); // 6 + 2 = 8 -> flat DR 3 -> 5 -> 50% resistant = 2
       const tierHash = (await ack(tgtOwner, 'actor_strike_approve', tierStrike)).contentHash;
-      const missingManualRuling = strikeCommand(tierStrike, tierHash, {
-        defenseOverride: { damageType: 'stabbing', automated: { kind: 'resistance', percent: 50 }, afterDefense: 4, manual: ['condition'], ruling: null }
+      const reversedOrder = strikeCommand(tierStrike, tierHash, {
+        defenseOverride: {
+          damageType: 'stabbing',
+          automated: { kind: 'signedOrder', steps: [{ kind: 'resistance', percent: 50 }, { kind: 'flatDr', amount: 3, recordId: a.approvalId }] },
+          afterDefense: 1,
+          manual: [],
+          ruling: null
+        }
       });
-      await refused('actor_consequence', missingManualRuling, 'defense_ruling_required');
+      await refused('actor_consequence', reversedOrder, 'approval_mismatch');
       const hpBeforeTier = token(foe).state.currentHp;
       const validTierCmd = strikeCommand(tierStrike, tierHash, {
-        defenseOverride: { damageType: 'stabbing', automated: { kind: 'resistance', percent: 50 }, afterDefense: 4, manual: ['condition'], ruling: { verdict: 'applied-in-final', note: 'GM subtracts +3 flat DR after 50% resistance' } },
-        finalAmountOverride: 1,
-        adjustmentReason: 'Flat DR +3 applied after 50% resistance by GM ruling'
+        defenseOverride: {
+          damageType: 'stabbing',
+          automated: { kind: 'signedOrder', steps: [{ kind: 'flatDr', amount: 3, recordId: a.approvalId }, { kind: 'resistance', percent: 50 }] },
+          afterDefense: 2,
+          manual: [],
+          ruling: null
+        }
       });
       await accept(validTierCmd);
-      assert.equal(hpBeforeTier - token(foe).state.currentHp, 1);
+      assert.equal(hpBeforeTier - token(foe).state.currentHp, 2);
     } finally {
       delete token(foe).stats.resistances;
     }

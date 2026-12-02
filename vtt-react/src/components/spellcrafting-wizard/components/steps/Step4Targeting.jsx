@@ -6,6 +6,10 @@ import {
   validateStepCompletion
 } from '../../context/spellWizardContext';
 import WizardStep from '../common/WizardStep';
+import StepCompatibilityNotice from '../common/StepCompatibilityNotice';
+import { STATES } from '../../utils/executionCompatibility';
+import { normalizePropagationConfig } from '../../utils/canonicalSpellContract';
+import { useWizardCompatibility } from '../../utils/useWizardCompatibility';
 // TargetingGrid component removed
 import TagBasedTargeting from '../targeting/TagBasedTargeting';
 import { getCustomIconUrl } from '../../../../utils/assetManager';
@@ -192,16 +196,21 @@ const GRID_SIZE = 20; // Size of each grid cell in pixels
 const GRID_CELLS = 21; // Number of cells in each direction (should be odd to have a center)
 const CENTER_CELL = Math.floor(GRID_CELLS / 2); // Center cell index
 
-const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
+const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps, compatibilityView, compatibilitySubject }) => {
   const state = useSpellWizardState();
   const dispatch = useSpellWizardDispatch();
   const canvasRef = useRef(null);
+  const { view: compat } = useWizardCompatibility(
+    state,
+    compatibilityView ? { subject: compatibilitySubject, view: compatibilityView } : null
+  );
 
   // Initialize Pathfinder tooltips
 
 
   // Get existing targeting configuration
   const { targetingConfig, spellType, effectTypes, propagation } = state;
+  const isTwoTargetCombo = Array.isArray(effectTypes) && effectTypes.includes('damage') && effectTypes.includes('healing');
 
   // Local state to track form values - Targeting
   const [targetingType, setTargetingType] = useState(targetingConfig.targetingType || '');
@@ -248,14 +257,15 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
   }, [state.typeConfig]);
 
   // Local state to track form values - Propagation
-  const [selectedPropagation, setSelectedPropagation] = useState(propagation?.method || 'none');
-  const [selectedBehavior, setSelectedBehavior] = useState(propagation?.behavior || '');
-  const [propagationCount, setPropagationCount] = useState(propagation?.parameters?.count || 3);
-  const [propagationRange, setPropagationRange] = useState(propagation?.parameters?.range || 20);
-  const [propagationDecay, setPropagationDecay] = useState(propagation?.parameters?.decay || 20);
-  const [secondaryRadius, setSecondaryRadius] = useState(propagation?.parameters?.secondaryRadius || 10);
-  const [spreadRate, setSpreadRate] = useState(propagation?.parameters?.spreadRate || 5);
-  const [forkCount, setForkCount] = useState(propagation?.parameters?.forkCount || 3);
+  const initialNormalizedPropagation = normalizePropagationConfig(propagation);
+  const [selectedPropagation, setSelectedPropagation] = useState(initialNormalizedPropagation?.method || 'none');
+  const [selectedBehavior, setSelectedBehavior] = useState(initialNormalizedPropagation?.behavior || '');
+  const [propagationCount, setPropagationCount] = useState(initialNormalizedPropagation?.parameters?.count ?? 3);
+  const [propagationRange, setPropagationRange] = useState(initialNormalizedPropagation?.parameters?.range ?? 20);
+  const [propagationDecay, setPropagationDecay] = useState(initialNormalizedPropagation?.parameters?.decay ?? 20);
+  const [secondaryRadius, setSecondaryRadius] = useState(initialNormalizedPropagation?.parameters?.secondaryRadius ?? 10);
+  const [spreadRate, setSpreadRate] = useState(initialNormalizedPropagation?.parameters?.spreadRate ?? 5);
+  const [forkCount, setForkCount] = useState(initialNormalizedPropagation?.parameters?.forkCount ?? 3);
 
   // Propagation visualization
   const [dummyTargets, setDummyTargets] = useState([]);
@@ -336,16 +346,20 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
       if (effectConfig.movementBehavior) setMovementBehavior(effectConfig.movementBehavior);
       // Sync propagation from effect-specific config
       if (effectConfig.propagation) {
-        setSelectedPropagation(effectConfig.propagation.method || 'none');
-        setSelectedBehavior(effectConfig.propagation.behavior || '');
-        if (effectConfig.propagation.parameters) {
-          setPropagationCount(effectConfig.propagation.parameters.count || 3);
-          setPropagationRange(effectConfig.propagation.parameters.range || 20);
-          setPropagationDecay(effectConfig.propagation.parameters.decay || 20);
-          setSecondaryRadius(effectConfig.propagation.parameters.secondaryRadius || 10);
-          setSpreadRate(effectConfig.propagation.parameters.spreadRate || 5);
-          setForkCount(effectConfig.propagation.parameters.forkCount || 3);
+        const normalizedEffectProp = normalizePropagationConfig(effectConfig.propagation);
+        setSelectedPropagation(normalizedEffectProp?.method || 'none');
+        setSelectedBehavior(normalizedEffectProp?.behavior || '');
+        if (normalizedEffectProp?.parameters) {
+          setPropagationCount(normalizedEffectProp.parameters.count ?? 3);
+          setPropagationRange(normalizedEffectProp.parameters.range ?? 20);
+          setPropagationDecay(normalizedEffectProp.parameters.decay ?? 20);
+          setSecondaryRadius(normalizedEffectProp.parameters.secondaryRadius ?? 10);
+          setSpreadRate(normalizedEffectProp.parameters.spreadRate ?? 5);
+          setForkCount(normalizedEffectProp.parameters.forkCount ?? 3);
         }
+      } else {
+        setSelectedPropagation('none');
+        setSelectedBehavior('');
       }
     } else if (state.targetingMode === 'unified') {
       // Sync with unified targeting config
@@ -361,16 +375,20 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
       if (targetingConfig.movementBehavior) setMovementBehavior(targetingConfig.movementBehavior);
       // Sync propagation from unified propagation config
       if (propagation) {
-        setSelectedPropagation(propagation.method || 'none');
-        setSelectedBehavior(propagation.behavior || '');
-        if (propagation.parameters) {
-          setPropagationCount(propagation.parameters.count || 3);
-          setPropagationRange(propagation.parameters.range || 20);
-          setPropagationDecay(propagation.parameters.decay || 20);
-          setSecondaryRadius(propagation.parameters.secondaryRadius || 10);
-          setSpreadRate(propagation.parameters.spreadRate || 5);
-          setForkCount(propagation.parameters.forkCount || 3);
+        const normalizedProp = normalizePropagationConfig(propagation);
+        setSelectedPropagation(normalizedProp?.method || 'none');
+        setSelectedBehavior(normalizedProp?.behavior || '');
+        if (normalizedProp?.parameters) {
+          setPropagationCount(normalizedProp.parameters.count ?? 3);
+          setPropagationRange(normalizedProp.parameters.range ?? 20);
+          setPropagationDecay(normalizedProp.parameters.decay ?? 20);
+          setSecondaryRadius(normalizedProp.parameters.secondaryRadius ?? 10);
+          setSpreadRate(normalizedProp.parameters.spreadRate ?? 5);
+          setForkCount(normalizedProp.parameters.forkCount ?? 3);
         }
+      } else {
+        setSelectedPropagation('none');
+        setSelectedBehavior('');
       }
     }
   }, [selectedEffect, state.targetingMode, state.effectTargeting, targetingConfig, propagation]);
@@ -417,9 +435,14 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
     }
   }, [rangeType, targetingType, centerCellX, centerCellY, state.typeConfig?.leaveTrail, targetPosition]);
 
+  // X04: a cone always uses the authored Range Distance and the signed 90° aperture.
+  const effectiveAoeParameters = aoeShape === 'cone'
+    ? { ...aoeParameters, range: rangeDistance > 0 ? rangeDistance : 15, angle: 90 }
+    : aoeParameters;
+
   // Calculate area stats when area parameters change
   const areaStats = targetingType === 'area' && aoeShape
-    ? calculateAoeArea(aoeShape, aoeParameters)
+    ? calculateAoeArea(aoeShape, effectiveAoeParameters)
     : null;
 
   // Calculate maximum targets based on configuration
@@ -427,13 +450,26 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
     ? getMaxTargets(
         targetingType,
         targetingType === 'area' ? aoeShape : null,
-        targetingType === 'area' ? aoeParameters : { maxTargets }
+        targetingType === 'area' ? effectiveAoeParameters : { maxTargets }
       )
     : 1;
 
-  // Validate the targeting configuration
-  useEffect(() => {
+  const isControlInheritedLocked =
+    state.targetingMode === 'effect' && isTwoTargetCombo && selectedEffect === 'control';
+  const hasControlOverride = Boolean(
+    state.effectTargeting?.control && Object.keys(state.effectTargeting.control).length > 0
+  );
+  const damageTargetingType = state.effectTargeting?.damage?.targetingType || '';
+
+  const collectTargetingErrors = (includeRangeTypeRequired = false) => {
     const newErrors = {};
+
+    if (isControlInheritedLocked && !hasControlOverride) {
+      if (!damageTargetingType) {
+        newErrors.targetingType = 'Configure Damage targeting first (Control inherits Damage)';
+      }
+      return newErrors;
+    }
 
     if (!targetingType) {
       newErrors.targetingType = 'Please select a targeting type';
@@ -444,44 +480,48 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
     }
 
     if ((targetingType === 'area' || targetingType === 'self_centered') && !aoeShape) {
-      newErrors.aoeShape = 'Please select an area shape';
+      newErrors.aoeShape = includeRangeTypeRequired
+        ? 'Please select an AoE shape'
+        : 'Please select an area shape';
     }
 
-    if (rangeType === 'ranged' && (!Number.isSafeInteger(rangeDistance) || rangeDistance < 0)) {
-      newErrors.rangeDistance = 'Please specify a valid range distance';
-    }
-
-    if (selectedPropagation !== 'none' && !selectedBehavior) {
-      newErrors.propagationBehavior = 'Please select a propagation behavior';
-    }
-
-    setErrors(newErrors);
-  }, [targetingType, maxTargets, aoeShape, rangeType, rangeDistance, selectedPropagation, selectedBehavior]);
-
-  // Handle form submission
-  const handleSubmit = () => {
-    // Validation
-    const newErrors = {};
-
-    if (!targetingType) {
-      newErrors.targetingType = 'Please select a targeting type';
-    }
-
-    if ((targetingType === 'area' || targetingType === 'self_centered') && !aoeShape) {
-      newErrors.aoeShape = 'Please select an AoE shape';
-    }
-
-    if (!rangeType && targetingType !== 'self' && targetingType !== 'self_centered') {
+    if (includeRangeTypeRequired && !rangeType && targetingType !== 'self' && targetingType !== 'self_centered') {
       newErrors.rangeType = 'Please select a range type';
     }
 
     if (rangeType === 'ranged' && (!Number.isSafeInteger(rangeDistance) || rangeDistance < 0)) {
-      newErrors.rangeDistance = 'Please enter a valid range distance';
+      newErrors.rangeDistance = includeRangeTypeRequired
+        ? 'Please enter a valid range distance'
+        : 'Please specify a valid range distance';
     }
 
     if (selectedPropagation !== 'none' && !selectedBehavior) {
       newErrors.propagationBehavior = 'Please select a propagation behavior';
     }
+
+    return newErrors;
+  };
+
+  // Validate the targeting configuration
+  useEffect(() => {
+    setErrors(collectTargetingErrors(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isControlInheritedLocked,
+    hasControlOverride,
+    damageTargetingType,
+    targetingType,
+    maxTargets,
+    aoeShape,
+    rangeType,
+    rangeDistance,
+    selectedPropagation,
+    selectedBehavior
+  ]);
+
+  // Handle form submission
+  const handleSubmit = () => {
+    const newErrors = collectTargetingErrors(true);
 
     if (Object.keys(newErrors).length === 0) {
       if (state.targetingMode === 'effect') {
@@ -504,7 +544,7 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
         targetSelectionMethod: (isAreaLike || targetingType === 'trail' || isSelf) ? 'manual' : targetSelectionMethod,
         aoeShape: isAreaLike ? aoeShape : '',
         ...(isSelf ? { aoeType: '' } : {}),
-        aoeParameters: isAreaLike ? aoeParameters : {},
+        aoeParameters: isAreaLike ? (aoeShape === 'cone' ? effectiveAoeParameters : aoeParameters) : {},
         movementBehavior: (targetingType === 'area' || targetingType === 'trail') ? movementBehavior : 'static',
         rangeType: isSelf ? 'self' : targetingType === 'self_centered' ? 'self_centered' : rangeType,
         rangeDistance: (isSelf || targetingType === 'self_centered') ? 0 :
@@ -991,7 +1031,13 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
 
       // Draw area of effect if targeting type is area
       if (targetingType === 'area' && aoeShape) {
-        drawAoeShape(ctx, targetX, targetY, aoeShape, aoeParameters);
+        if (aoeShape === 'cone') {
+          // X04: apex is the caster centre; target position only supplies the aim direction.
+          const coneDirection = Math.atan2(targetY - centerY, targetX - centerX) * 180 / Math.PI;
+          drawAoeShape(ctx, centerX, centerY, 'cone', { ...effectiveAoeParameters, direction: coneDirection });
+        } else {
+          drawAoeShape(ctx, targetX, targetY, aoeShape, aoeParameters);
+        }
       }
 
       // Draw line from caster to target
@@ -2378,7 +2424,7 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
         } else if (aoeShape === 'square') {
           description += ` with ${aoeParameters.size || 15}-foot sides`;
         } else if (aoeShape === 'cone') {
-          description += ` with a ${aoeParameters.range || 15}-foot range and ${aoeParameters.angle || 90}-degree angle`;
+          description += ` with a 90-degree cone and ${rangeDistance > 0 ? rangeDistance : 15}-foot authored range`;
         } else if (aoeShape === 'line') {
           description += ` that is ${aoeParameters.length || 30} feet long and ${aoeParameters.width || 5} feet wide`;
         } else if (aoeShape === 'cube') {
@@ -2455,6 +2501,23 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
     return hints;
   };
 
+  const isTargetingBlocker = (compat?.state === STATES.UNSUPPORTED || compat?.state === STATES.BLOCKED) && compat?.stepGuidance?.stepId === 4;
+  const compatControlId = isTargetingBlocker ? (compat.stepGuidance?.controlId || 'targeting-type') : null;
+  const isSelectionMethodMounted = Boolean(targetingType !== 'area' && targetingType !== 'trail' && targetingType !== 'self' && targetingType !== 'self_centered');
+  const isRangeMounted = Boolean(targetingType);
+  const isRestrictionsMounted = Boolean(targetingType && targetingType !== 'self');
+  const isAoeMounted = Boolean(targetingType && (targetingType === 'area' || targetingType === 'self_centered'));
+  const isPropagationMounted = Boolean(targetingType && targetingType !== 'self');
+  const effectiveCompatControlId = compatControlId && (
+    compatControlId === 'targeting-mode' ||
+    compatControlId === 'targeting-type' ||
+    (compatControlId === 'selection-method' && isSelectionMethodMounted) ||
+    (compatControlId === 'range-config' && isRangeMounted) ||
+    (compatControlId === 'target-restrictions' && isRestrictionsMounted) ||
+    (compatControlId === 'aoe-shape' && isAoeMounted) ||
+    (compatControlId === 'propagation' && isPropagationMounted)
+  ) ? compatControlId : (compatControlId ? 'targeting-type' : null);
+
   return (
     <WizardStep
       title="Targeting & Propagation"
@@ -2469,8 +2532,9 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
     >
       <div className="targeting-container">
         {/* Targeting Mode Selection - MOVED TO TOP */}
-        <div className="targeting-section">
+        <div className="targeting-section" data-compat-anchor="targeting-mode" tabIndex={-1}>
           <h3 className="targeting-section-title">Targeting Mode</h3>
+          {effectiveCompatControlId === 'targeting-mode' && <StepCompatibilityNotice view={compat} />}
           <div className="targeting-mode-selector">
             <div className="targeting-mode-options">
               <div
@@ -2593,12 +2657,13 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
         )}
 
         {/* Targeting Type Selection */}
-        <div className="targeting-section">
+        <div className="targeting-section" data-compat-anchor="targeting-type" tabIndex={-1}>
           <h3 className="targeting-section-title">
             {state.targetingMode === 'effect' && selectedEffect ?
               `${selectedEffect.charAt(0).toUpperCase() + selectedEffect.slice(1)} Targeting Type` :
               'Targeting Type'}
           </h3>
+          {effectiveCompatControlId === 'targeting-type' && <StepCompatibilityNotice view={compat} />}
           <div className="targeting-options">
             {availableTargetingTypes.map(type => {
               // Determine if this type is selected based on the current mode
@@ -2733,13 +2798,14 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
 
         {/* Target Selection Method */}
         {targetingType !== 'area' && targetingType !== 'trail' && targetingType !== 'self' && targetingType !== 'self_centered' && (
-          <div className="targeting-section">
+          <div className="targeting-section" data-compat-anchor="selection-method" tabIndex={-1}>
             <h3 className="targeting-section-title">
               {state.targetingMode === 'effect' && selectedEffect ?
                 `${selectedEffect.charAt(0).toUpperCase() + selectedEffect.slice(1)} Selection Method` :
                 'Target Selection Method'}
             </h3>
             <p className="targeting-section-description">How targets are selected when the spell is cast</p>
+            {effectiveCompatControlId === 'selection-method' && <StepCompatibilityNotice view={compat} />}
             <div className="targeting-options">
               {TARGET_SELECTION_METHODS.map(method => {
                 // Determine if this method is selected based on the current mode
@@ -2809,8 +2875,9 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
             <div className="targeting-row">
               {/* Range Configuration */}
               <div className="targeting-column">
-                <div className="targeting-section">
+                <div className="targeting-section" data-compat-anchor="range-config" tabIndex={-1}>
                   <h3 className="targeting-section-title">Range Configuration</h3>
+                  {effectiveCompatControlId === 'range-config' && <StepCompatibilityNotice view={compat} />}
                   <div className="targeting-options">
                     {/* Only show range types if not self or self-centered */}
                     {targetingType === 'self' ? (
@@ -2916,9 +2983,10 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
 
                 {/* Target Restrictions */}
                 {targetingType !== 'self' && (
-                  <div className="targeting-section">
+                  <div className="targeting-section" data-compat-anchor="target-restrictions" tabIndex={-1}>
                     <h3 className="targeting-section-title">Target Restrictions</h3>
                     <p className="targeting-section-description">Select one or more target types that this spell can affect</p>
+                    {effectiveCompatControlId === 'target-restrictions' && <StepCompatibilityNotice view={compat} />}
                     <div className="targeting-options">
                       {TARGET_RESTRICTIONS.filter(r =>
                         !(targetingType === 'self' && r.id !== 'self')
@@ -3044,8 +3112,9 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
               {/* Area of Effect Configuration */}
               <div className="targeting-column">
                 {(targetingType === 'area' || targetingType === 'self_centered') && (
-                  <div className="targeting-section">
+                  <div className="targeting-section" data-compat-anchor="aoe-shape" tabIndex={-1}>
                     <h3 className="targeting-section-title">Area of Effect Configuration</h3>
+                    {effectiveCompatControlId === 'aoe-shape' && <StepCompatibilityNotice view={compat} />}
                     <div className="targeting-options">
                       {AOE_SHAPES
                         .filter(shape => {
@@ -3145,38 +3214,15 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
                         )}
 
                         {aoeShape === 'cone' && (
-                          <>
-                            <div className="param-group">
-                              <label className="param-label">Range (feet)</label>
-                              <div className="range-slider">
-                                <input
-                                  type="range"
-                                  min={5}
-                                  max={60}
-                                  step={5}
-                                  value={aoeParameters.range || 15}
-                                  onChange={e => updateAoeParameter('range', Number(e.target.value))}
-                                  className="param-input"
-                                />
-                                <span className="range-value">{aoeParameters.range || 15} ft</span>
-                              </div>
+                          <div className="param-group">
+                            <div className="spell-wizard-info-box">
+                              <p>
+                                <strong>90° cone.</strong> {rangeDistance > 0 ? rangeDistance : 15} ft reach from the caster’s centre,
+                                measured by the authored <strong>Range Distance</strong> above. The player aims the direction during casting;
+                                target centres inside or exactly on the boundary are included. Walls remain GM-adjudicated.
+                              </p>
                             </div>
-                            <div className="param-group">
-                              <label className="param-label">Angle (degrees)</label>
-                              <div className="range-slider">
-                                <input
-                                  type="range"
-                                  min={15}
-                                  max={180}
-                                  step={15}
-                                  value={aoeParameters.angle || 90}
-                                  onChange={e => updateAoeParameter('angle', Number(e.target.value))}
-                                  className="param-input"
-                                />
-                                <span className="range-value">{aoeParameters.angle || 90}°</span>
-                              </div>
-                            </div>
-                          </>
+                          </div>
                         )}
 
                         {aoeShape === 'line' && (
@@ -3320,8 +3366,9 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
 
                 {/* Propagation Configuration */}
                 {targetingType !== 'self' && (
-                <div className="targeting-section propagation-section">
+                <div className="targeting-section propagation-section" data-compat-anchor="propagation" tabIndex={-1}>
                   <h3 className="targeting-section-title propagation-section-title">Propagation Method</h3>
+                  {effectiveCompatControlId === 'propagation' && <StepCompatibilityNotice view={compat} />}
                   <div className="propagation-methods">
                     {PROPAGATION_METHODS.map(method => (
                       <div
@@ -3389,7 +3436,7 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
                     <div className="propagation-behavior">
                       <h4 className="params-title">Propagation Behavior</h4>
                       <div className="targeting-options">
-                        {PROPAGATION_BEHAVIORS[selectedPropagation].map(behavior => (
+                        {(PROPAGATION_BEHAVIORS[selectedPropagation] || []).map(behavior => (
                           <div
                             key={behavior.id}
                             className={`targeting-option-card ${selectedBehavior === behavior.id ? 'selected' : ''}`}
@@ -3446,7 +3493,16 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps }) => {
                     </div>
                   )}
 
-                  {selectedPropagation !== 'none' && selectedBehavior && (
+                  {selectedPropagation !== 'none' && (
+                    selectedBehavior ||
+                    Object.keys(
+                      normalizePropagationConfig(
+                        state.targetingMode === 'effect'
+                          ? state.effectTargeting?.[selectedEffect]?.propagation
+                          : propagation
+                      )?.parameters || {}
+                    ).length > 0
+                  ) && (
                     <div className="propagation-params">
                       <h4 className="params-title">Propagation Parameters</h4>
 

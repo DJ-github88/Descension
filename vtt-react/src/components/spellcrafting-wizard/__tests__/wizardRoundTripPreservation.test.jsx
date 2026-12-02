@@ -676,14 +676,14 @@ describe('Wizard Round-Trip Audit: UI -> Save -> Library -> Reopen -> Edit -> Sa
     const loadedLevelFromZero = latestWizardState.level;
     expect(loadedLevelFromZero).toBe(0);
 
-    // Also test propagation.parameters.decay === 0 clobbered to 20 on Step 4 mount (Step4Targeting.jsx:239, 336)
+    // Also verify propagation.parameters.decay === 0 is preserved on Step 4 mount (not clobbered to 20)
     await loadIntoWizardForEdit(selfHealRecord);
     await clickStep('Targeting');
     const decayLabel = await screen.findByText(/Effect Decay/i);
     const decaySlider = decayLabel.closest('.param-group')?.querySelector('input[type="range"]');
     expect(decaySlider).toBeTruthy();
     const observedDecayOnReopen = Number(decaySlider.value);
-    expect(observedDecayOnReopen).toBe(20);
+    expect(observedDecayOnReopen).toBe(0);
 
     // Also test area maxTargets: 4 clobbered to 1 when re-clicking Area card in Step 4 (Step4Targeting.jsx:2594)
     const areaRecord = {

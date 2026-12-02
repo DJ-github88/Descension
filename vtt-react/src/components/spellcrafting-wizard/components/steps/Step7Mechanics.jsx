@@ -3,6 +3,11 @@ import { useSpellWizardState, useSpellWizardDispatch, actionCreators, validateSt
 import WizardStep from '../common/WizardStep';
 import SimplifiedMechanicsConfig from '../mechanics/SimplifiedMechanicsConfig';
 import {
+  getStep7Descriptors,
+  normalizeStep7ClassResourcePatch,
+  buildWizardClassResourceDisclosure
+} from '../../../../services/classResourceWizardInterface';
+import {
   FaFire,
   FaHeart,
   FaWandMagic,
@@ -215,6 +220,42 @@ const Step7Mechanics = ({ stepNumber, totalSteps, onNext, onPrevious, isActive }
     dispatch(actionCreators.updateMechanicsConfig({ hunterFlow: next }));
   };
 
+  // Generic A34 30-class mechanics interface state
+  const step7Descriptors = useMemo(() => getStep7Descriptors({
+    mechanicsConfig: state.mechanicsConfig,
+    resourceCost: state.resourceCost
+  }), [state.mechanicsConfig, state.resourceCost]);
+  const sharedClassMechanics = state.mechanicsConfig?.classResource || {
+    enabled: false,
+    classId: step7Descriptors[0]?.classId || 'arcanoneer',
+    domain: step7Descriptors[0]?.domain || 'elementalSpheres',
+    earningEventKind: step7Descriptors[0]?.earningEvents?.[0] || '',
+    recoveryBoundary: step7Descriptors[0]?.recoveryBoundaries?.[0] || '',
+    castEffectSummary: ''
+  };
+  const activeStep7Descriptor = step7Descriptors.find(d => d.classId === sharedClassMechanics.classId) || step7Descriptors[0] || null;
+  const updateSharedClassMechanics = (patch) => {
+    const merged = { ...sharedClassMechanics, ...patch };
+    if (!merged.enabled) {
+      dispatch(actionCreators.updateMechanicsConfig({ classResource: undefined }));
+      return;
+    }
+    const targetDescriptor = step7Descriptors.find(d => d.classId === merged.classId) || activeStep7Descriptor;
+    const normalized = normalizeStep7ClassResourcePatch(targetDescriptor?.classId || merged.classId, {
+      ...merged,
+      enabled: true,
+      earningEventKind: patch.classId ? (targetDescriptor?.earningEvents?.[0] || '') : merged.earningEventKind,
+      recoveryBoundary: patch.classId ? (targetDescriptor?.recoveryBoundaries?.[0] || '') : merged.recoveryBoundary
+    });
+    dispatch(actionCreators.updateMechanicsConfig({ classResource: normalized }));
+  };
+  const step7Disclosure = sharedClassMechanics.enabled && activeStep7Descriptor
+    ? buildWizardClassResourceDisclosure({
+        resourceCost: state.resourceCost,
+        mechanicsConfig: { ...state.mechanicsConfig, classResource: sharedClassMechanics }
+      }, { classId: activeStep7Descriptor.classId })
+    : null;
+
   return (
     <WizardStep
       title="Configure Mechanics"
@@ -319,6 +360,81 @@ const Step7Mechanics = ({ stepNumber, totalSteps, onNext, onPrevious, isActive }
               <div role="note" style={{ fontSize: '0.8rem', opacity: 0.85 }}>
                 Authoring &amp; card presentation only: eligibility, 2d6 roll ordering, and reset boundaries await creator decision. Unsupported records are preserved whole.
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* Generic A34 30-Class Mechanics Controls */}
+        <div className="mechanics-config-container" aria-label="Shared Class Resource Mechanics (30-Class Interface)" style={{ marginTop: 12, padding: 12, border: '1px solid #8a7456', borderRadius: 4 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={Boolean(sharedClassMechanics.enabled)}
+              onChange={(e) => updateSharedClassMechanics({ enabled: e.target.checked })}
+            />
+            Enable Class Resource Mechanics (30-Class Interface)
+          </label>
+          <p style={{ margin: '6px 0 8px', fontSize: '0.85rem' }}>
+            Configure earning events, recovery boundaries, and cast effects via the shared A34 runtime contract across all 30 classes.
+          </p>
+          {sharedClassMechanics.enabled && activeStep7Descriptor && (
+            <div style={{ display: 'grid', gap: 8 }}>
+              <label style={{ display: 'grid', gap: 4 }}>
+                <span>Class Resource Adapter</span>
+                <select
+                  aria-label="Step 7 Class Resource Adapter"
+                  value={activeStep7Descriptor.classId}
+                  onChange={(e) => updateSharedClassMechanics({ classId: e.target.value, enabled: true })}
+                >
+                  {step7Descriptors.map(desc => (
+                    <option key={desc.classId} value={desc.classId}>
+                      {desc.className} — {desc.label} ({desc.signed ? 'Signed' : 'Cataloged / Manual'})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: 'grid', gap: 4 }}>
+                <span>Earning Event</span>
+                <select
+                  aria-label="Class Resource Earning Event"
+                  value={sharedClassMechanics.earningEventKind || ''}
+                  onChange={(e) => updateSharedClassMechanics({ earningEventKind: e.target.value, enabled: true })}
+                >
+                  {(activeStep7Descriptor.earningEvents || []).map(ev => (
+                    <option key={ev} value={ev}>{ev}</option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: 'grid', gap: 4 }}>
+                <span>Recovery Boundary</span>
+                <select
+                  aria-label="Class Resource Recovery Boundary"
+                  value={sharedClassMechanics.recoveryBoundary || ''}
+                  onChange={(e) => updateSharedClassMechanics({ recoveryBoundary: e.target.value, enabled: true })}
+                >
+                  {(activeStep7Descriptor.recoveryBoundaries || []).map(bnd => (
+                    <option key={bnd} value={bnd}>{bnd}</option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: 'grid', gap: 4 }}>
+                <span>Cast Effect Summary</span>
+                <input
+                  aria-label="Class Resource Cast Effect Summary"
+                  type="text"
+                  value={sharedClassMechanics.castEffectSummary || ''}
+                  placeholder={activeStep7Descriptor.step7?.castEffectSummary || 'Describe cast resource effect'}
+                  onChange={(e) => updateSharedClassMechanics({ castEffectSummary: e.target.value, enabled: true })}
+                />
+              </label>
+              {step7Disclosure && (
+                <div role="note" aria-label="Step 7 class resource disclosure" style={{ fontSize: '0.82rem', padding: 8, background: 'rgba(0,0,0,0.04)', borderRadius: 4 }}>
+                  <div>{step7Disclosure.playerDisclosure}</div>
+                  <div>{step7Disclosure.gmDisclosure}</div>
+                  <div>{step7Disclosure.privacySummary}</div>
+                  <div>{step7Disclosure.reason}</div>
+                </div>
+              )}
             </div>
           )}
         </div>

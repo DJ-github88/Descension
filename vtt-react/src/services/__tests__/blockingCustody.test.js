@@ -206,3 +206,38 @@ test('review R4: clean entries of other attachments are pruned; dirty entries ar
   expect(hasCapacityFor(dirty, ref('inc-new'))).toBe(false);
   expect(hasCapacityFor(dirty, ref('inc-0'))).toBe(true);
 });
+
+test('resolving a broken-room conflict enqueues pendingUnequip so completeUnequip moves the broken item to pack', () => {
+  const start = declared();
+  const torn = {
+    ...start,
+    equipment: { ...start.equipment, legs: { ...greaves, durability: 'd6' } }
+  };
+  const reconciled = reconcileHome(torn, ref(), room(2, { legs: 'broken' }));
+  expect(reconciled.outcome).toBe('conflict');
+  expect(findEntry(reconciled.state.custody, ref()).conflicts[0]).toMatchObject({
+    slot: 'legs',
+    roomDie: 'broken',
+    privateDie: 'd6'
+  });
+
+  const resolved = resolveConflict(reconciled.state, ref(), 0, 'room');
+  expect(resolved.outcome).toBe('resolved-room');
+  expect(resolved.state.equipment.legs.durability).toBe('broken');
+  const entryAfterResolve = findEntry(resolved.state.custody, ref());
+  expect(entryAfterResolve.conflicts).toEqual([]);
+  expect(entryAfterResolve.pendingUnequip).toEqual([
+    expect.objectContaining({ slot: 'legs', itemKey: greaves.instanceId, commandId: 'home-read' })
+  ]);
+
+  const pack = [];
+  const unequipped = completeUnequip(resolved.state, item => {
+    pack.push(item);
+    return true;
+  });
+  expect(unequipped.state.equipment.legs).toBeNull();
+  expect(unequipped.outcomes).toEqual([{ itemKey: greaves.instanceId, outcome: 'unequipped' }]);
+  expect(pack).toHaveLength(1);
+  expect(pack[0]).toMatchObject({ id: greaves.id, instanceId: greaves.instanceId, durability: 'broken' });
+  expect(findEntry(unequipped.state.custody, ref()).pendingUnequip).toEqual([]);
+});

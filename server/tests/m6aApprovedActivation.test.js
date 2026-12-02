@@ -224,8 +224,46 @@ describe('M6A isolated activation delta verification', function() {
       }
     });
 
-    it('strictly refuses non-circle AoE shapes (cone, cube, sphere) and incomplete line parameters', () => {
-      for (const badShape of ['cone', 'cube', 'sphere']) {
+    it('admits the signed 90° caster cone (reach = rangeDistance) and strictly refuses cube/sphere shapes', () => {
+      const coneRecord = makeWizardAreaRecord({
+        targetingConfig: {
+          targetingType: 'area',
+          aoeShape: 'cone',
+          aoeType: 'cone',
+          aoeParameters: { range: 45, angle: 60 },
+          rangeType: 'ranged',
+          rangeDistance: 30,
+          targetRestrictions: ['enemy'],
+          maxTargets: 8
+        }
+      });
+      const cone = pure.definitionFromWizard(coneRecord, {
+        roomId: 'room-test',
+        classId: 'arcanoneer',
+        definitionVersion: 1
+      });
+      assert.equal(cone.ok, true, cone.reason);
+      assert.equal(cone.definition.capability, pure.AREA_CAPABILITY);
+      // X04: legacy range/angle parameters are display-only. The cone is always 90° from the caster
+      // and its reach is the authored rangeDistance.
+      assert.deepEqual(cone.definition.targeting, { kind: 'area', aoeShape: 'cone', rangeFeet: 30, maxTargets: 8, restriction: 'enemy' });
+      assert.equal(pure.definitionSummary(cone.definition),
+        'damage · 2d6 + intelligence / 2 arcane · 90° cone 30 ft from the caster (up to 8 creatures)');
+
+      // X04 geometry: target-centre membership in a 90° circular sector anchored at the caster,
+      // boundary-inclusive on both rays and the far arc.
+      const origin = { x: 0, y: 0 }, aim = { x: 10, y: 0 }, range = 30;
+      const ray = range * Math.SQRT1_2;
+      assert.equal(pure.conePointOverlap(origin, aim, range, 90, { x: range, y: 0 }), 'candidate');
+      assert.equal(pure.conePointOverlap(origin, aim, range, 90, { x: range + 0.01, y: 0 }), 'outside');
+      assert.equal(pure.conePointOverlap(origin, aim, range, 90, { x: ray, y: ray }), 'candidate');
+      assert.equal(pure.conePointOverlap(origin, aim, range, 90, { x: ray + 0.01, y: ray }), 'outside');
+      assert.equal(pure.conePointOverlap(origin, aim, range, 90, { x: 0, y: 0 }), 'candidate');
+      assert.equal(pure.conePointOverlap(origin, aim, range, 90, { x: -1, y: 0 }), 'outside');
+      assert.equal(pure.conePointOverlap(origin, origin, range, 90, { x: 1, y: 0 }), 'manual');
+      assert.equal(pure.conePointOverlap(origin, aim, range, 181, { x: 1, y: 0 }), 'manual');
+
+      for (const badShape of ['cube', 'sphere']) {
         const record = makeWizardAreaRecord({
           targetingConfig: {
             targetingType: 'area',
@@ -243,7 +281,7 @@ describe('M6A isolated activation delta verification', function() {
           definitionVersion: 1
         });
         assert.equal(mapped.ok, false, `Expected failure for shape ${badShape}`);
-        assert.match(mapped.reason, /circle required/);
+        assert.match(mapped.reason, /area shape \(circle, 90° cone, or bounded damage line supported\)/);
       }
       const incompleteLine = makeWizardAreaRecord({
         targetingConfig: {
@@ -435,8 +473,9 @@ describe('M6A isolated activation delta verification', function() {
       // Re-pinned 2026-11-19 (Hunter Flow r3 release acceptance candidate): SpellConsequencePanel reads public Flow projections, resets 2d6 Flow input on open, and requires confirmed committedHunterFlow. Previous D-LINE-1 pin 119c890659ac37e601747b6638afc57db184c8d236807dfcae9d33c52b482c29.
       // Re-pinned 2026-11-20 (Circle AoE server-authoritative geometry verification): Circle catalog footprint parity, relationship-aware capacity/auto-select, required placed origin, and updated Circle server-verification copy; Line unchanged. Previous live pin c03c8211193ee6ce8747c3386c492cb9148f3217ec5db14a9a1564430c53ef41.
       // Re-pinned 2026-11-21 (handoff/arcane-beam-release-composition-20261121, channeled approval receipt fix merged onto the Circle pin): a reopened spell excludes its prior accepted approval so a fresh cast can be approved without refresh; Circle and Line hunks unchanged. Previous live pin 90962c2d2cc67042abf9ac909b54f7062aeddd25a7a92ba3e154f3091a4e3c5c.
-      // Re-pinned 2026-11-23 (live-tree sync: <PlacedEffectPanel /> and integrated area/relationship/channeled updates). Previous live pin 910c49b09df5ad084e523b0ad295756c939d428ed8078557e5e3e52b03e2b213.
-      const EXPECTED_PANEL_SHA = 'da591097d5467d27213b356e87cf3b6ed99e39bfb57acea5b2bb16c5df118a64';
+      // Re-pinned 2026-11-26 (A05 shared damage-settlement & typed defense preview in SpellConsequencePanel.jsx). Previous live pin da591097d5467d27213b356e87cf3b6ed99e39bfb57acea5b2bb16c5df118a64.
+      // Re-pinned 2026-11-27 (B18 wizard save preview matches the damage in SpellConsequencePanel.jsx). Previous live pin 7a2b7d0fc6593e9ceeafcfa393315a69e52b3d4957e2d15fd70bd6a4cfae1593.
+      const EXPECTED_PANEL_SHA = '018d5bd2f83d571801e18ad761cd8fc69a8167ebbfa4216eef0d27ea22d8da0f';
       const EXPECTED_TEST_SHA = 'ae8869e7fa3c31f4fca62714edc88240146621be238949521749d82c75d6537e';
 
       assert.equal(sha256(panelContent), EXPECTED_PANEL_SHA, 'SpellConsequencePanel.jsx identity drifted');

@@ -6,6 +6,8 @@
 const actors = require('./actorConsequences');
 const spellPayments = require('./spellPayments');
 const riposte = require('./riposteExecution');
+const ordinaryEvasion = require('./ordinaryEvasionAdapter');
+const damageSettlement = require('../shared/services/damageSettlement');
 
 const { fail, keys, own, hash } = actors;
 const CAPABILITY = 'p12a-strike:v1';
@@ -21,7 +23,7 @@ const FIXED_TEXT = Object.freeze({
   ammunition: 'Ammunition use is not tracked by the VTT.'
 });
 const NOT_APPLIED_ORDER = Object.freeze(['proficiency-face', 'proficiency-deferred', 'weapon-critical', 'weapon-fumble', 'ammunition']);
-const MANUAL_SOURCES = Object.freeze(['library', 'ability', 'condition', 'custom']);
+const MANUAL_SOURCES = Object.freeze(['library', 'ability', 'condition', 'custom', 'equipment']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CLOSED_LIMIT = 4096;
 const approvals = new WeakMap();
@@ -38,6 +40,25 @@ function derive(weapon, roll) {
   if (faces[0] === 1) {return { rollOutcome: 'miss', proposed: 0 };}
   if (faces[0] === weapon.die) {return { rollOutcome: 'critical', proposed: faces.reduce((sum, face) => sum + face, 0) };}
   return { rollOutcome: 'hit', proposed: Math.max(0, faces[0] + weapon.modifier) };
+}
+function deriveForRoom(room, approval) {
+  const evaluated = ordinaryEvasion.evaluateStrikeApproval(room, approval);
+  if (evaluated.applied && !evaluated.evaluation.attackLanded) {
+    return {
+      rollOutcome: 'miss',
+      proposed: 0,
+      missReason: evaluated.evaluation.missReason,
+      evasionEvaluation: evaluated.evaluation,
+      blocker: null
+    };
+  }
+  const base = derive(approval.weapon, approval.roll);
+  return {
+    ...base,
+    missReason: base.rollOutcome === 'miss' ? 'natural-1' : null,
+    evasionEvaluation: evaluated.evaluation || null,
+    blocker: evaluated.blocker || null
+  };
 }
 function validChain(die, faces) {
   if (faces[0] === 1) {return faces.length === 1;}
@@ -151,6 +172,12 @@ function add(room, entry) {
   entry.attributeBasis = attributeBasis(room, entry.approval); // strikes and ripostes alike (both attest a weapon attribute score)
   if (riposte.isApproval(entry.approval)) {riposte.attach(room, entry.approval);}
   entries.set(entry.approval.approvalId, entry);
+  if (!riposte.isApproval(entry.approval)) {
+    const evaluated = ordinaryEvasion.evaluateStrikeApproval(room, entry.approval);
+    if (evaluated.applied && evaluated.evaluation.attackLanded === false) {
+      ordinaryEvasion.recordStrikeMiss(room, entry.approval, evaluated.evaluation);
+    }
+  }
   return entry;
 }
 function listAll(room) { return Array.from(approvals.get(room)?.values() || []); }
@@ -176,22 +203,21 @@ function foreignId(room, approvalId) {
 
 // ── GM adjudication (chosenResult) ─────────────────────────────────────────
 function afterTier(amount, kind, percent) {
-  return kind === 'resistance' ? Math.floor(amount * (100 - percent) / 100) : Math.ceil(amount * (100 + percent) / 100);
+  return damageSettlement.afterTier(amount, kind, percent);
 }
 function damageReductionConditions(token) {
-  const records = Array.isArray(token.state?.conditions) ? token.state.conditions : [];
-  return records.filter(record => typeof record?.effects?.damageReduction === 'number' && record.effects.damageReduction !== 0);
+  return damageSettlement.damageReductionConditions(token);
 }
-function validateChosen(chosenText, approval, target) {
+function validateChosen(chosenText, approval, target, room = null) {
   if (typeof chosenText !== 'string' || Buffer.byteLength(chosenText, 'utf8') > 8192) {bad();}
   let chosen;
   try {chosen = JSON.parse(chosenText);} catch (_) {bad();}
-  exact(chosen, ['capability', 'approvalId', 'gmConfirmed', 'names', 'weapon', 'roll', 'proficiencyRecord', 'rollOutcome', 'proposed', 'proficiency', 'defense', 'notApplied'], bad);
+  exact(chosen, ['capability', 'approvalId', 'gmConfirmed', 'names', 'weapon', 'roll', 'proficiencyRecord', 'rollOutcome', 'proposed', 'proficiency', 'defense', 'notApplied', ...(own(chosen, 'settlement') ? ['settlement'] : [])], bad);
   if (chosen.capability !== CAPABILITY || chosen.approvalId !== approval.approvalId || chosen.gmConfirmed !== true) {fail('approval_mismatch');}
   exact(chosen.names, ['source', 'target'], bad);
   if (!text(chosen.names.source, 60) || !text(chosen.names.target, 60)) {bad();}
   if (hash(chosen.weapon) !== hash(approval.weapon) || hash(chosen.roll) !== hash(approval.roll) || hash(chosen.proficiencyRecord) !== hash(approval.proficiency)) {fail('approval_mismatch');}
-  const derived = derive(approval.weapon, approval.roll);
+  const derived = room ? deriveForRoom(room, approval) : derive(approval.weapon, approval.roll);
   if (chosen.rollOutcome !== derived.rollOutcome || chosen.proposed !== derived.proposed) {fail('approval_mismatch');}
   // Proficiency: exactly one GM choice; nothing inferred or added here.
   const choice = chosen.proficiency;
@@ -207,40 +233,27 @@ function validateChosen(chosenText, approval, target) {
   } else {bad();}
   // Defense: at most one automated step, verified arithmetic; GM-ruled items as categories only.
   const defense = chosen.defense;
-  exact(defense, ['damageType', 'automated', 'afterDefense', 'manual', 'ruling'], bad);
-  if (defense.damageType !== approval.weapon.damageType || !Array.isArray(defense.manual) || defense.manual.length > 8 ||
-    defense.manual.some(source => !MANUAL_SOURCES.includes(source)) || !int(defense.afterDefense, 0, 10000000)) {bad();}
-  let expected = derived.proposed;
-  const step = defense.automated;
-  if (step !== null) {
-    if (!step || typeof step !== 'object' || derived.rollOutcome === 'miss') {fail('approval_mismatch');}
-    if (step.kind === 'resistance' || step.kind === 'vulnerability') {
-      exact(step, ['kind', 'percent'], bad);
-      if (![25, 50, 100].includes(step.percent) || !DAMAGE_TYPES.includes(approval.weapon.damageType)) {fail('approval_mismatch');}
-      expected = afterTier(expected, step.kind, step.percent);
-    } else if (step.kind === 'flatDr') {
-      exact(step, ['kind', 'amount', 'recordId'], bad);
-      if (!int(step.amount, 1, 1000) || !text(step.recordId, 200)) {bad();}
-      const reductions = damageReductionConditions(target.token);
-      if (derived.rollOutcome === 'critical' || reductions.length !== 1 || (reductions[0].recordId || reductions[0].id) !== step.recordId ||
-        reductions[0].effects.damageReduction !== step.amount) {fail('approval_mismatch');}
-      expected = Math.max(0, expected - step.amount);
-    } else {bad();}
+  if (!defense || typeof defense !== 'object' || Array.isArray(defense) || defense.damageType !== approval.weapon.damageType) {bad();}
+  const validDefense = damageSettlement.validateDefenseRecord(defense, {
+    damageTypes: [approval.weapon.damageType],
+    proposed: derived.proposed,
+    rollOutcome: derived.rollOutcome,
+    targetToken: target.token,
+    allowedManualSources: MANUAL_SOURCES
+  });
+  if (!validDefense.ok) {
+    fail(validDefense.code === 'invalid_adjudication' ? 'invalid_strike_adjudication' : validDefense.code);
   }
-  if (defense.afterDefense !== expected) {fail('approval_mismatch');}
-  if (defense.ruling !== null) {
-    exact(defense.ruling, ['verdict', 'note'], bad);
-    if (!['not-applicable', 'applied-in-final'].includes(defense.ruling.verdict) || !text(defense.ruling.note, 300, 0)) {bad();}
-  }
-  if ((defense.ruling !== null) !== (defense.manual.length > 0)) {fail('defense_ruling_required');}
-  if (derived.rollOutcome === 'miss' && (defense.manual.length || defense.ruling !== null)) {fail('approval_mismatch');}
+  const expected = validDefense.afterDefense;
   // Not applied by the VTT: exactly the entries the recorded data requires, canonical order.
   if (!Array.isArray(chosen.notApplied) || chosen.notApplied.length > 5) {bad();}
   const required = [];
   if (choice.kind === 'face') {required.push({ source: 'proficiency-face', text: `Face ${choice.face} (${approval.proficiency.table})` });}
   if (choice.kind === 'deferred') {required.push({ source: 'proficiency-deferred', text: FIXED_TEXT['proficiency-deferred'] });}
   if (derived.rollOutcome === 'critical') {required.push({ source: 'weapon-critical', text: FIXED_TEXT['weapon-critical'] });}
-  if (derived.rollOutcome === 'miss') {required.push({ source: 'weapon-fumble', text: FIXED_TEXT['weapon-fumble'] });}
+  if (derived.rollOutcome === 'miss' && (derived.missReason || (approval.roll.faces[0] === 1 ? 'natural-1' : null)) === 'natural-1') {
+    required.push({ source: 'weapon-fumble', text: FIXED_TEXT['weapon-fumble'] });
+  }
   if (approval.weapon.slot === 'ranged') {required.push({ source: 'ammunition', text: FIXED_TEXT.ammunition });}
   for (const entry of chosen.notApplied) {exact(entry, ['source', 'text'], bad); if (!text(entry.text, 160)) {bad();}}
   if (hash(chosen.notApplied) !== hash(required)) {fail('not_applied_mismatch');}
@@ -274,7 +287,7 @@ function bindCommand(room, player, command, authorization) {
   const adjudication = command.adjudication || {};
   if (adjudication.definitionId !== DEFINITION_ID || adjudication.definitionVersionOrHash !== DEFINITION_HASH) {fail('approval_mismatch');}
   const source = actors.locate(room, approval.source), target = actors.locate(room, approval.target);
-  const { derived, afterDefense } = validateChosen(adjudication.chosenResult, approval, target);
+  const { chosen, derived, afterDefense } = validateChosen(adjudication.chosenResult, approval, target, room);
   const amount = adjudication.finalAmount;
   if (!int(amount, 0, 100000)) {fail('invalid_final_amount');}
   if (derived.rollOutcome === 'miss' && amount !== 0) {fail('miss_requires_zero');}
@@ -286,8 +299,20 @@ function bindCommand(room, player, command, authorization) {
   const pools = actors.resources(source.token, 'character');
   const ap = spellPayments.tempFirst(pools.ap.current, pools.ap.temp, STRIKE_AP);
   const hpPool = actors.resources(target.token, 'creature').hp;
-  const fromTemp = Math.min(hpPool.temp, amount);
-  const hp = { current: Math.max(0, hpPool.current - (amount - fromTemp)), temp: hpPool.temp - fromTemp };
+  const hpSettlement = damageSettlement.settleHpPools(hpPool, amount);
+  const hp = hpSettlement.final;
+  if (own(chosen, 'settlement')) {
+    const validSettlement = damageSettlement.validateSettlementRecord(chosen.settlement, {
+      proposed: derived.proposed,
+      afterDefense,
+      appliedAmount: amount,
+      tempHpAbsorbed: hpSettlement.tempHpAbsorbed,
+      baseHpLost: hpSettlement.baseHpLost,
+      beforeHp: hpSettlement.before,
+      finalHp: hpSettlement.final
+    });
+    if (!validSettlement.ok) {fail(validSettlement.code);}
+  }
   const expected = [{ ref: approval.source, finalResources: { ap } }, { ref: approval.target, finalResources: { hp } }];
   if (command.actors.length !== 2) {fail('approval_mismatch');}
   expected.forEach((value, index) => {
@@ -300,5 +325,5 @@ function bindCommand(room, player, command, authorization) {
 const isStrikeCommand = command => riposte.isCommand(command) || (typeof command?.adjudication?.definitionVersionOrHash === 'string' &&
   command.adjudication.definitionVersionOrHash.startsWith(`${CAPABILITY}/`));
 module.exports = { CAPABILITY, DEFINITION_ID, DEFINITION_HASH, STRIKE_AP, RANK_DIE, DAMAGE_TYPES, FIXED_TEXT, NOT_APPLIED_ORDER, MANUAL_SOURCES,
-  derive, validChain, validateApproval, validateChosen, checkAgainstRoom, checkWindow, get, add, listAll, close, closedCode, pendingFor, consumedReceipt,
+  derive, deriveForRoom, validChain, validateApproval, validateChosen, checkAgainstRoom, checkWindow, get, add, listAll, close, closedCode, pendingFor, consumedReceipt,
   foreignId, bindCommand, isStrikeCommand, afterTier, damageReductionConditions, attributeBasis, attributeChangedSince };

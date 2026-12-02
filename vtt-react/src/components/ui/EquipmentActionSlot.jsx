@@ -4,6 +4,8 @@ import { getIconUrl, getItemFallbackIcon } from '../../utils/assetManager';
 import { RARITY_COLORS } from '../../constants/itemConstants';
 import ActionFanOutMenu from './ActionFanOutMenu';
 import { resolveWeaponSkillInfo } from '../../utils/weaponSkillLookup';
+import { isItemBroken } from '../../services/itemAbilityEligibility';
+import { kindOf } from '../../services/equipmentBlocking';
 import './EquipmentActionSlot.css';
 
 const DEFAULT_SLOT_ICONS = {
@@ -43,15 +45,30 @@ export default function EquipmentActionSlot({
     const quality = item?.quality || item?.rarity || 'common';
     const rarityBorderColor = item ? (RARITY_COLORS[quality.toLowerCase()]?.border || '#8B4513') : null;
 
-    // Check if shield and get durability
-    const isShield = item && (
+    // Check if broken, shield, and canonical/numeric durability
+    const broken = isItemBroken(item);
+    const isShield = Boolean(item && (
+        kindOf(item) === 'shield' ||
         item.subtype?.toLowerCase().includes('shield') ||
         item.subtype?.toLowerCase().includes('buckler') ||
         item.name?.toLowerCase().includes('shield')
-    );
+    ));
 
-    const durability = isShield ? (item.durability?.current ?? item.currentDurability ?? item.stats?.durability ?? 5) : null;
-    const maxDurability = isShield ? (item.durability?.max ?? item.maxDurability ?? 5) : null;
+    const rawDur = item ? (
+        typeof item.durability === 'string'
+            ? item.durability
+            : (item.durability?.current ?? item.currentDurability ?? item.stats?.durability ?? null)
+    ) : null;
+    const maxDurability = item ? ((item.durability && typeof item.durability === 'object' ? item.durability.max : null) ?? item.maxDurability ?? null) : null;
+    const durabilityText = !item
+        ? null
+        : broken
+            ? 'Broken'
+            : typeof rawDur === 'string'
+                ? rawDur
+                : (rawDur !== null && rawDur !== undefined)
+                    ? (maxDurability !== null && maxDurability !== undefined ? `${rawDur}/${maxDurability}` : String(rawDur))
+                    : (item.blockingDice ? String(item.blockingDice) : null);
 
     const getItemImageSrc = () => {
         if (!item) {
@@ -67,10 +84,11 @@ export default function EquipmentActionSlot({
         <div className={`equipment-action-slot-wrapper slot-${slotName}`}>
             {/* Elevated Equipment Slot */}
             <div
-                className={`equipment-action-slot ${isEmpty ? 'empty' : 'equipped'} ${isDisabled ? 'disabled' : ''} ${isOpen ? 'active-open' : ''}`}
+                className={`equipment-action-slot ${isEmpty ? 'empty' : 'equipped'} ${isDisabled ? 'disabled' : ''} ${broken ? 'broken' : ''} ${isOpen ? 'active-open' : ''}`}
                 style={rarityBorderColor && !isEmpty ? { borderColor: rarityBorderColor } : undefined}
                 title={item?.name || slotLabel}
                 aria-label={item?.name || slotLabel}
+                data-broken={broken ? 'true' : undefined}
                 onClick={(e) => {
                     e.stopPropagation();
                     if (!isDisabled && onToggleOpen) {
@@ -114,9 +132,19 @@ export default function EquipmentActionSlot({
                 )}
 
                 {/* Shield Durability Badge */}
-                {isShield && durability !== null && !isDisabled && (
-                    <div className="shield-durability-pill">
-                        🛡️ {durability}/{maxDurability}
+                {isShield && durabilityText !== null && !isDisabled && (
+                    <div
+                        className={`shield-durability-pill ${broken ? 'broken' : ''}`}
+                        data-durability={typeof rawDur === 'string' ? rawDur : (broken ? 'broken' : String(durabilityText))}
+                    >
+                        🛡️ {durabilityText}
+                    </div>
+                )}
+
+                {/* Broken Item Badge */}
+                {broken && !isDisabled && (
+                    <div className="broken-item-badge" aria-label="Broken item">
+                        Broken
                     </div>
                 )}
 

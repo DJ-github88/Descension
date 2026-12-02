@@ -2,7 +2,7 @@
 import { MARTYR_DATA } from '../data/classes/martyrData';
 import { getFootprintTiles } from '../utils/GridPathfinder';
 import { refOfToken, pickKey, sameRef } from './targetPick';
-import { circleCellOverlap as sharedCircleCellOverlap, lineCellOverlap as sharedLineCellOverlap } from './authoredAbility';
+import { circleCellOverlap as sharedCircleCellOverlap, lineCellOverlap as sharedLineCellOverlap, conePointOverlap as sharedConePointOverlap } from './authoredAbility';
 
 export const RADIANT_BURST_ID = 'martyr_radiant_burst';
 const original = MARTYR_DATA.spells.find(spell => spell.id === RADIANT_BURST_ID);
@@ -23,6 +23,22 @@ export function radiantPreviewProfile(action, effect) {
   if (action?.capability === 'authored-area:v1') {
     if (!['damage', 'healing'].includes(effect)) return { error: 'Manual geometry — select one effect channel.' };
     const terms = action.areaTerms;
+    if (terms?.aoeShape === 'cone') {
+      if (!Number.isFinite(terms?.rangeFeet) || terms.rangeFeet <= 0)
+        return { error: 'Manual geometry — missing or malformed cone range.' };
+      return {
+        actionId: action.id,
+        name: action.name || action.id,
+        effect,
+        isAreaCast: true,
+        aoeShape: 'cone',
+        angleDegrees: 90,
+        rangeFeet: terms.rangeFeet,
+        maxTargets: terms.maxTargets || 8,
+        restriction: terms.restriction || 'enemy',
+        fingerprint: previewFingerprint(action)
+      };
+    }
     if (terms?.aoeShape === 'line') {
       if (effect !== 'damage') return { error: 'Manual geometry — Line area spells currently support immediate damage only.' };
       if (!Number.isFinite(terms?.lengthFeet) || terms.lengthFeet <= 0 ||
@@ -74,6 +90,11 @@ export function lineCellOverlap(origin, target, length, width, cell, gridSize, o
   return sharedLineCellOverlap(origin, target, length, width, cell, gridSize, offsetX, offsetY);
 }
 
+/** X04 signed AREA_CONE: target-centre membership, boundary-inclusive. range is in world pixels. */
+export function conePointOverlap(origin, aim, range, angleDegrees, point, epsilon) {
+  return sharedConePointOverlap(origin, aim, range, angleDegrees, point, epsilon);
+}
+
 /** Reuse the movement engine's square footprint and anchor convention, only at a verified cell centre.
  * Callers supply actual movement dimensions, not portrait bounds. Off-grid/unknown sizes stay manual. */
 export function occupiedPreviewCells(position, footprint, gridSize, offsetX = 0, offsetY = 0) {
@@ -85,8 +106,13 @@ export function occupiedPreviewCells(position, footprint, gridSize, offsetX = 0,
   return getFootprintTiles(x, y, footprint);
 }
 
-function areaCellStates(entry, { aoeShape = 'circle', origin, target, radius, length, width, gridSize, offsetX = 0, offsetY = 0 }) {
+function areaCellStates(entry, { aoeShape = 'circle', origin, target, radius, length, width, range, gridSize, offsetX = 0, offsetY = 0 }) {
   if (!origin) return null;
+  if (aoeShape === 'cone') {
+    if (!target || !Number.isFinite(range) || range <= 0) return null;
+    if (![entry.token.position?.x, entry.token.position?.y].every(Number.isFinite)) return null;
+    return [conePointOverlap(origin, target, range, 90, entry.token.position, gridSize * 1e-8)];
+  }
   if (aoeShape === 'line') {
     if (!target || !Number.isFinite(length) || length <= 0 || !Number.isFinite(width) || width <= 0) return null;
     const cells = occupiedPreviewCells(entry.token.position, entry.footprint(), gridSize, offsetX, offsetY);
@@ -108,7 +134,7 @@ function summarizeOverlapStates(states) {
 }
 
 /** Visibility is checked BEFORE reading names/footprints/geometry. Never cache member/name lists. */
-export function visibleAreaCandidates(entries, { visible, aoeShape = 'circle', origin, target, radius, length, width, gridSize, offsetX = 0, offsetY = 0, mapId }) {
+export function visibleAreaCandidates(entries, { visible, aoeShape = 'circle', origin, target, radius, length, width, range, gridSize, offsetX = 0, offsetY = 0, mapId }) {
   const seen = new Set(), result = [];
   for (const entry of entries) {
     const ref = refOfToken(entry.token);
@@ -116,7 +142,7 @@ export function visibleAreaCandidates(entries, { visible, aoeShape = 'circle', o
     const key = pickKey(ref);
     if (seen.has(key)) continue;
     seen.add(key);
-    const states = areaCellStates(entry, { aoeShape, origin, target, radius, length, width, gridSize, offsetX, offsetY });
+    const states = areaCellStates(entry, { aoeShape, origin, target, radius, length, width, range, gridSize, offsetX, offsetY });
     const status = summarizeOverlapStates(states);
     if (status !== 'outside') result.push({ ref, key, position: entry.token.position, name: entry.name(), status });
   }
@@ -126,7 +152,7 @@ export function visibleAreaCandidates(entries, { visible, aoeShape = 'circle', o
 /** M6A: Classify visible tokens on mapId (excluding sourceRef) for area cast inspection.
  * Visibility is checked strictly BEFORE reading names, footprints, or geometry so hidden/concealed
  * tokens never leak into counts, lists, or selection state. */
-export function classifyAreaTokens(entries, { visible, aoeShape = 'circle', origin, target, radius, length, width, gridSize, offsetX = 0, offsetY = 0, mapId, sourceRef }) {
+export function classifyAreaTokens(entries, { visible, aoeShape = 'circle', origin, target, radius, length, width, range, gridSize, offsetX = 0, offsetY = 0, mapId, sourceRef }) {
   const seen = new Set(), result = [];
   for (const entry of entries) {
     const token = entry?.token;
@@ -136,7 +162,7 @@ export function classifyAreaTokens(entries, { visible, aoeShape = 'circle', orig
     const key = pickKey(ref);
     if (seen.has(key)) continue;
     seen.add(key);
-    const states = areaCellStates(entry, { aoeShape, origin, target, radius, length, width, gridSize, offsetX, offsetY });
+    const states = areaCellStates(entry, { aoeShape, origin, target, radius, length, width, range, gridSize, offsetX, offsetY });
     const status = summarizeOverlapStates(states);
     result.push({
       ref,

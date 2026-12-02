@@ -6,6 +6,8 @@ import useInventoryStore from '../../store/inventoryStore';
 import usePartyStore from '../../store/partyStore';
 import useGameStore from '../../store/gameStore';
 import useChatStore from '../../store/chatStore';
+import useLevelEditorStore from '../../store/levelEditorStore';
+import useConditionStore from '../../store/conditionStore';
 import { useInspectionCharacter } from '../../contexts/InspectionContext';
 import TooltipPortal from '../tooltips/TooltipPortal';
 import { useTooltipPosition } from '../common/useTooltipPosition';
@@ -16,6 +18,7 @@ import UnequipContextMenu from '../equipment/UnequipContextMenu';
 import DurabilityAdjustModal from '../item-generation/DurabilityAdjustModal';
 import { isOffHandDisabled, normalizeEquipment } from '../../utils/equipmentUtils';
 import { calculateDerivedStats, getExhaustionEffectsList } from '../../utils/characterUtils';
+import { resolveAmbientTraitContext } from '../../utils/racialDerivedStats';
 import { getClassResourceConfig } from '../../data/classResources';
 import { isFlowResourceRecord } from '../../services/hunterFlow';
 import RoomHunterResource from '../hud/RoomHunterResource';
@@ -32,6 +35,8 @@ import '../../styles/character-equipment-scene.css';
 import { getIconUrl, getCustomIconUrl, getWowIconUrl, getItemFallbackIcon } from '../../utils/assetManager';
 import { getClassIconUrl } from '../../utils/classIconUtils';
 import useItemStore from '../../store/itemStore';
+import useNotificationStore from '../../store/notificationStore';
+import { isItemBroken } from '../../services/itemAbilityEligibility';
 import Languages from './Languages';
 import StatTooltip from '../tooltips/StatTooltip';
 import GeneralStatTooltip from '../tooltips/GeneralStatTooltip';
@@ -41,6 +46,39 @@ import { getSelectableClassNames } from '../../data/classes/classDisplayData';
 
 const ClassResourceBar = React.lazy(() => import('../hud/ClassResourceBar'));
 const SELECTABLE_CLASS_NAMES = getSelectableClassNames();
+
+function renderDurabilityBadge(item) {
+    if (!item) return null;
+    const broken = isItemBroken(item);
+    const rawDur = typeof item.durability === 'string'
+        ? item.durability
+        : (item.durability?.current ?? null);
+    const isLadder = typeof rawDur === 'string' && /^d(4|6|8|10|12|20)$/i.test(rawDur);
+    if (!broken && !isLadder) return null;
+    const label = broken ? 'Broken' : rawDur.toLowerCase();
+    return (
+        <span
+            className={`slot-durability-pill ${broken ? 'broken' : ''}`}
+            data-durability={label}
+            style={{
+                position: 'absolute',
+                bottom: '2px',
+                right: '2px',
+                fontSize: '9px',
+                fontWeight: 700,
+                padding: '0 3px',
+                borderRadius: '3px',
+                background: broken ? '#7f1d1d' : '#1c140d',
+                color: broken ? '#fecaca' : '#93c5fd',
+                border: `1px solid ${broken ? '#ef4444' : '#3b82f6'}`,
+                pointerEvents: 'none',
+                lineHeight: 1.2
+            }}
+        >
+            {label}
+        </span>
+    );
+}
 
 const SECTIONS = {
     equipment: {
@@ -642,7 +680,14 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
     const characterStore = useCharacterStore((state) => ({
         equipment: state.equipment,
         stats: state.stats,
+        baseStats: state.baseStats,
         statsModel: state.statsModel,
+        levelUpHistory: state.levelUpHistory,
+        talents: state.talents,
+        conditions: state.conditions,
+        activeEffects: state.activeEffects,
+        traitConditions: state.traitConditions,
+        roomActorProjection: state.roomActorProjection,
         equipmentBonuses: state.equipmentBonuses,
         derivedStats: state.derivedStats,
         skillRanks: state.skillRanks,
@@ -734,10 +779,12 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
     const setActiveSection = propSetSubSection || setInternalSection;
     const [showLabels, setShowLabels] = useState(false);
 
-    // Inventory store for adding unequipped items back to inventory
+    // Inventory store for adding unequipped items back to inventory & subscribing to live encumbrance
     const { addItem } = useInventoryStore(state => ({
         addItem: state.addItem
     }));
+    const inventoryEncumbranceState = useInventoryStore(state => state.encumbranceState);
+    const weatherEffects = useLevelEditorStore(state => state.weatherEffects);
 
     // Get chat store for combat notifications
     const addCombatNotification = useChatStore(state => state.addCombatNotification);
@@ -786,8 +833,13 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
         });
     };
 
+    const activeBuffs = useConditionStore(state => state.activeBuffs);
+    const activeDebuffs = useConditionStore(state => state.activeDebuffs);
+    const getActiveEffects = useConditionStore(state => state.getActiveEffects);
+
     const characterContext = useMemo(() => ({
         stats,
+        baseStats: dataSource.baseStats,
         equipment,
         race,
         subrace,
@@ -796,13 +848,22 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
         background: dataSource.background,
         statsModel: dataSource.statsModel,
         activeEffects: dataSource.activeEffects || {},
-        encumbranceState: dataSource.encumbranceState || 'normal',
+        conditions: dataSource.conditions || [],
+        ...(!inspectionData ? {
+            buffEffects: getActiveEffects('buff'),
+            debuffEffects: getActiveEffects('debuff')
+        } : {}),
+        encumbranceState: inspectionData
+            ? (dataSource.encumbranceState || 'normal')
+            : (inventoryEncumbranceState || dataSource.encumbranceState || 'normal'),
         exhaustionLevel: exhaustionLevel || 0,
         health,
         mana,
         ancestry,
+        traitConditions: dataSource.traitConditions || {},
+        traitContext: { weatherEffects },
         talents: dataSource.talents || []
-    }), [stats, equipment, race, subrace, level, dataSource.levelUpHistory, dataSource.background, dataSource.statsModel, dataSource.activeEffects, dataSource.encumbranceState, exhaustionLevel, health, mana, ancestry, dataSource.talents]);
+    }), [stats, dataSource.baseStats, equipment, race, subrace, level, dataSource.levelUpHistory, dataSource.background, dataSource.statsModel, dataSource.activeEffects, dataSource.conditions, dataSource.roomActorProjection, activeBuffs, activeDebuffs, getActiveEffects, dataSource.encumbranceState, inventoryEncumbranceState, inspectionData, exhaustionLevel, health, mana, ancestry, dataSource.traitConditions, weatherEffects, dataSource.talents]);
 
     // Class resource config (shared across render functions)
     const classResourceConfig = characterClass ? getClassResourceConfig(characterClass) : null;
@@ -1351,7 +1412,12 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
         const movementBreakdown = getDerivedStatBreakdown('movement', characterContext);
 
         const initVal = initiativeBreakdown.finalValue;
-        const displayInitiative = initVal >= 0 ? `+${initVal}` : `${initVal}`;
+        const initModeLabel = initiativeBreakdown.rollMode === 'disadvantage'
+            ? ' (Disadv.)'
+            : initiativeBreakdown.rollMode === 'advantage'
+                ? ' (Adv.)'
+                : '';
+        const displayInitiative = `${initVal >= 0 ? `+${initVal}` : `${initVal}`}${initModeLabel}`;
 
         return (
             <div className="vitals-stats-column">
@@ -1951,6 +2017,7 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
                                                     </div>
                                                 </div>
                                             )}
+                                            {!isDisabled && renderDurabilityBadge(item)}
                                         {hoveredSlot === slotName && item && !isDisabled && renderTooltip(item, slotName)}
                                         {hoveredSlot === slotName && (isEmpty || isDisabled) && (
                                             <TooltipPortal>
@@ -2542,10 +2609,21 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
     // Handle unequipping an item
     const handleUnequipItem = (slotName) => {
         try {
+            const prevEquipped = useCharacterStore.getState().equipment?.[slotName] || null;
             const unequippedItem = unequipItem(slotName);
 
             if (unequippedItem) {
-                addItem(unequippedItem);
+                const added = addItem(unequippedItem);
+                if (added === false || (added && typeof added === 'object' && added.success === false)) {
+                    const charState = useCharacterStore.getState();
+                    if (prevEquipped && typeof charState.updateEquipment === 'function') {
+                        charState.updateEquipment(slotName, prevEquipped);
+                    }
+                    useNotificationStore.getState()?.showWarning?.('Your inventory is full; item could not be unequipped.', {
+                        title: 'Inventory Full',
+                        duration: 4000
+                    });
+                }
             }
         } catch (error) {
             console.error('Error unequipping item:', error);
@@ -2563,14 +2641,23 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
             charisma: getAttributeBreakdown('charisma', characterContext).finalValue
         };
 
+        const preEncumbranceContext = { ...characterContext, includeEncumbrance: false };
+        const preEncumbranceAttributes = {
+            strength: getAttributeBreakdown('strength', preEncumbranceContext).finalValue,
+            agility: getAttributeBreakdown('agility', preEncumbranceContext).finalValue,
+            constitution: getAttributeBreakdown('constitution', preEncumbranceContext).finalValue,
+            intelligence: getAttributeBreakdown('intelligence', preEncumbranceContext).finalValue,
+            spirit: getAttributeBreakdown('spirit', preEncumbranceContext).finalValue,
+            charisma: getAttributeBreakdown('charisma', preEncumbranceContext).finalValue
+        };
+
         const totalStats = { ...stats, ...calculatedAttributes };
 
         // Inspect mode must use the inspected character's encumbrance state;
         // the inventory store only describes the viewer.
-        const encumbranceState = inspectionData
-            ? (characterContext.encumbranceState || 'normal')
-            : (useInventoryStore.getState().encumbranceState || 'normal');
-        const freshDerivedStats = calculateDerivedStats(totalStats, equipmentBonuses || {}, {}, encumbranceState, exhaustionLevel || 0, health, race, subrace, undefined, ancestry);
+        const encumbranceState = characterContext.encumbranceState || 'normal';
+        const resolvedTraitCtx = resolveAmbientTraitContext(characterContext);
+        const freshDerivedStats = calculateDerivedStats({ ...stats, ...preEncumbranceAttributes }, equipmentBonuses || {}, {}, encumbranceState, exhaustionLevel || 0, health, race, subrace, undefined, ancestry, resolvedTraitCtx);
 
         const resourceSnapshot = buildCharacterResourceSnapshot({
             ...dataSource,
@@ -2579,10 +2666,11 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
             race,
             subrace,
             ancestry,
+            traitConditions: characterContext.traitConditions,
             health,
             mana,
             inventory: { ...(dataSource.inventory || {}), encumbranceState }
-        });
+        }, resolvedTraitCtx);
 
         totalStats.maxHealth = resourceSnapshot.health.max;
         totalStats.maxMana = resourceSnapshot.mana.max;
@@ -2595,7 +2683,10 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
         totalStats.visionRange = Math.round(freshDerivedStats.visionRange || 0);
         totalStats.darkvision = Math.round(freshDerivedStats.darkvision || 0);
         totalStats.flySpeed = Math.round(freshDerivedStats.flySpeed || 0);
+        totalStats.durability = Math.round(freshDerivedStats.durability || 0);
+        totalStats.damageReduction = Math.round(freshDerivedStats.damageReduction || 0);
         totalStats.initiative = Math.round(freshDerivedStats.initiative !== undefined ? freshDerivedStats.initiative : (Math.floor(((calculatedAttributes.agility || 10) - 10) / 2)));
+        totalStats.initiativeRollMode = freshDerivedStats.initiativeRollMode || 'normal';
         totalStats.carryingCapacity = Math.round(freshDerivedStats.carryingCapacity || 0);
         totalStats.damage = Math.round(freshDerivedStats.damage || 0);
         totalStats.spellDamage = Math.round(freshDerivedStats.spellDamage || 0);
@@ -2605,15 +2696,20 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
         totalStats.bludgeoningDamage = Math.round(freshDerivedStats.bludgeoningDamage || 0);
         totalStats.piercingDamage = Math.round(freshDerivedStats.piercingDamage || 0);
 
-        // Merge resistances: base (from store) wins for explicit user setting, equipment bonuses layer on top.
-        // Final resistance for each type is whichever has a non-100 level, or the equipment bonus if both are 100.
+        // Merge resistances: store/racial non-100 overrides + equipment bonuses layer on top.
         const mergedResistances = {};
+        const racialRes = freshDerivedStats.racialResistances || {};
         const allTypes = new Set([
+            ...Object.keys(racialRes),
             ...Object.keys(resistances || {}),
             ...Object.keys(equipmentBonuses?.resistances || {})
         ]);
         allTypes.forEach(type => {
-            const base = (resistances || {})[type];
+            const storeBase = (resistances || {})[type];
+            const racialBase = racialRes[type];
+            const base = (storeBase && typeof storeBase === 'object' && storeBase.level !== undefined && storeBase.level !== 100)
+                ? storeBase
+                : (racialBase || storeBase);
             const eq = (equipmentBonuses?.resistances || {})[type];
             if (base && typeof base === 'object' && base.level !== undefined) {
                 mergedResistances[type] = { ...base };
@@ -2659,7 +2755,7 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
         }
 
         return totalStats;
-    }, [stats, equipmentBonuses, exhaustionLevel, health, mana, race, subrace, resistances, characterContext, inspectionData, ancestry, dataSource.baseStats, dataSource.background, dataSource.statsModel]);
+    }, [stats, equipmentBonuses, exhaustionLevel, health, mana, race, subrace, resistances, characterContext, inspectionData, inventoryEncumbranceState, weatherEffects, ancestry, dataSource.baseStats, dataSource.background, dataSource.statsModel]);
 
 
 
@@ -2728,7 +2824,8 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
                         e.target.src = getItemFallbackIcon(item, slotName) || slotConfig.icon || getIconUrl('Armor/Neck/magical-sword-pendant', 'items');
                     }}
                 />
-                {hoveredSlot === slotName && item && renderTooltip(item)}
+                {renderDurabilityBadge(item)}
+                {hoveredSlot === slotName && item && renderTooltip(item, slotName)}
                 {hoveredSlot === slotName && isEmpty && (
                     <TooltipPortal>
                         <div
@@ -3034,9 +3131,8 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
                     onClose={() => setDurabilityModalItem(null)}
                     onDurabilityChange={(itemId, newDurability) => {
                         useItemStore.getState().updateItemDurability(itemId, newDurability);
-                        const charStore = useCharacterStore.getState();
-                        if (charStore?.updateEquippedItemDurability) {
-                            charStore.updateEquippedItemDurability(itemId, newDurability, newDurability === 'broken');
+                        if (newDurability === 'broken') {
+                            setDurabilityModalItem(null);
                         }
                     }}
                 />

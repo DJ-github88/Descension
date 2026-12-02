@@ -552,7 +552,7 @@ const GeneralStatTooltip = ({
         parts.push(`${breakdown.baseLabel || Math.round(breakdown.baseValue)} (base)`);
       }
       if (breakdown.racial) {
-        parts.push(`+${Math.round(breakdown.racial)} (${breakdown.racialLabel || 'racial'})`);
+        parts.push(`${breakdown.racial > 0 ? '+' : ''}${Math.round(breakdown.racial)} (${breakdown.racialLabel || 'racial'})`);
       }
       if (breakdown.levelUp) {
         parts.push(`+${Math.round(breakdown.levelUp)} (level up)`);

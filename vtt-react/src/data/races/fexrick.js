@@ -234,9 +234,14 @@ In the campaign present, failing turbines, incomplete songs and renewed vat oper
             id: 'kethrin_fexric',
             name: 'Brasskin',
         crest: '/assets/images/crests/fexric_clockwork_crest.png',
-            illustration: '/assets/images/races/fexric_clockwork_figure_gearfather.jpg',
+            portrait: '/assets/images/races/fexric_clockwork_portrait_bust.jpg',
+            illustration: '/assets/images/races/fexric_clockwork_portrait_bust.jpg',
             illustrationCaption: '“The escapement heart does not hesitate, and the brass limb does not tire. Progress is measured one cog at a time.” — The Gear-Father',
             illustrations: [
+              {
+                src: '/assets/images/races/fexric_clockwork_portrait_bust.jpg',
+                caption: 'Brasskin Fex — Master Gearhaven tinkerer with copper-bound braids, brass goggles, calipers, and lantern.'
+              },
                 {
                     src: '/assets/images/races/fexric_clockwork_figure_gearfather.jpg',
                     caption: '“The escapement heart does not hesitate, and the brass limb does not tire. Progress is measured one cog at a time.” — The Gear-Father'
@@ -413,9 +418,14 @@ In the campaign present, failing turbines, incomplete songs and renewed vat oper
             id: 'drall_fexric',
             name: 'Alchemite',
         crest: '/assets/images/crests/fexric_caustic_crest.png',
-            illustration: '/assets/images/races/fexric_caustic_figure_sumpscbg.jpg',
+            portrait: '/assets/images/races/fexric_caustic_portrait_bust.jpg',
+            illustration: '/assets/images/races/fexric_caustic_portrait_bust.jpg',
             illustrationCaption: '“What the surface clans discard down the drain-pipe becomes our tomorrow’s catalyst.” — Sump-Scavenger Maxim',
             illustrations: [
+              {
+                src: '/assets/images/races/fexric_caustic_portrait_bust.jpg',
+                caption: 'Alchemite Fex — Sumpdeep hooded apothecary with tarnished brass loupe, filter-mask, tincture vials, and lantern-alembic.'
+              },
                 {
                     src: '/assets/images/races/fexric_caustic_figure_sumpscbg.jpg',
                     caption: '“What the surface clans discard down the drain-pipe becomes our tomorrow’s catalyst.” — Sump-Scavenger Maxim'

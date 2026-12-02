@@ -174,17 +174,17 @@
       ],
       "source": "wizard",
       "isCustom": true,
-      "id": "arcane-beam-mwtem1d5-lwsz",
-      "authoredDefinitionId": "1aa1e835-3b2e-4992-8b3e-17e1aa169be3",
+      "id": "arcane-beam-mx3s47ui-3jfs",
+      "authoredDefinitionId": "248126b5-c33d-43ac-819a-3429210508d1",
       "categoryIds": [
         "offensive"
       ],
       "categories": [
         "all"
       ],
-      "dateCreated": "2026-11-23T15:11:46.793Z",
-      "lastModified": "2026-11-23T15:11:46.795Z",
-      "lastSaved": "2026-11-23T15:11:46.793Z",
+      "dateCreated": "2026-11-30T21:27:31.770Z",
+      "lastModified": "2026-11-30T21:27:31.772Z",
+      "lastSaved": "2026-11-30T21:27:31.770Z",
       "authoredDraft": {
         "name": "Arcane Beam",
         "description": "Projects a sustained beam of arcane force onto one enemy.",
@@ -528,17 +528,17 @@
       ],
       "source": "wizard",
       "isCustom": true,
-      "id": "arcane-beam-mwtem1d5-lwsz",
-      "authoredDefinitionId": "1aa1e835-3b2e-4992-8b3e-17e1aa169be3",
+      "id": "arcane-beam-mx3s47ui-3jfs",
+      "authoredDefinitionId": "248126b5-c33d-43ac-819a-3429210508d1",
       "categoryIds": [
         "offensive"
       ],
       "categories": [
         "all"
       ],
-      "dateCreated": "2026-11-23T15:11:46.793Z",
-      "lastModified": "2026-11-23T15:11:47.471Z",
-      "lastSaved": "2026-11-23T15:11:47.470Z",
+      "dateCreated": "2026-11-30T21:27:31.770Z",
+      "lastModified": "2026-11-30T21:27:32.327Z",
+      "lastSaved": "2026-11-30T21:27:32.326Z",
       "authoredDraft": {
         "name": "Arcane Beam",
         "description": "Projects a sustained beam of arcane force onto one enemy.",
@@ -885,17 +885,17 @@
       ],
       "source": "wizard",
       "isCustom": true,
-      "id": "arcane-beam-mwtem42f-6027",
-      "authoredDefinitionId": "df6de625-dd54-470b-8c09-81a23b87baa4",
+      "id": "arcane-beam-mx3s49zf-i9n3",
+      "authoredDefinitionId": "b8818c41-8c13-44f7-b211-1bb3c9b8d2e7",
       "categoryIds": [
         "offensive"
       ],
       "categories": [
         "all"
       ],
-      "dateCreated": "2026-11-23T15:11:50.294Z",
-      "lastModified": "2026-11-23T15:11:50.299Z",
-      "lastSaved": "2026-11-23T15:11:50.294Z",
+      "dateCreated": "2026-11-30T21:27:34.539Z",
+      "lastModified": "2026-11-30T21:27:34.541Z",
+      "lastSaved": "2026-11-30T21:27:34.539Z",
       "authoredDraft": {
         "name": "Arcane Beam",
         "description": "Projects a sustained beam of arcane force onto one enemy.",
@@ -1242,17 +1242,17 @@
       ],
       "source": "wizard",
       "isCustom": true,
-      "id": "arcane-beam-mwtem64g-6ewf",
-      "authoredDefinitionId": "c0c980e0-2c1f-49c9-808c-f74a38d566c2",
+      "id": "arcane-beam-mx3s4bhy-2iwu",
+      "authoredDefinitionId": "61189318-a1a8-4495-b021-936e7576ce89",
       "categoryIds": [
         "offensive"
       ],
       "categories": [
         "all"
       ],
-      "dateCreated": "2026-11-23T15:11:52.959Z",
-      "lastModified": "2026-11-23T15:11:52.962Z",
-      "lastSaved": "2026-11-23T15:11:52.959Z",
+      "dateCreated": "2026-11-30T21:27:36.502Z",
+      "lastModified": "2026-11-30T21:27:36.503Z",
+      "lastSaved": "2026-11-30T21:27:36.502Z",
       "authoredDraft": {
         "name": "Arcane Beam",
         "description": "Projects a sustained beam of arcane force onto one enemy.",
@@ -1554,8 +1554,8 @@
       ],
       "source": "wizard",
       "isCustom": true,
-      "id": "soothing-beam-mwtem85r-ln8p",
-      "authoredDefinitionId": "940fd4ef-ea8a-44b5-952e-03d4b3d22f0d",
+      "id": "soothing-beam-mx3s4d1k-3g87",
+      "authoredDefinitionId": "0e8af126-c5b7-4a17-938c-ab022ae04ce3",
       "categoryIds": [
         "offensive",
         "healing"
@@ -1563,9 +1563,9 @@
       "categories": [
         "all"
       ],
-      "dateCreated": "2026-11-23T15:11:55.599Z",
-      "lastModified": "2026-11-23T15:11:55.600Z",
-      "lastSaved": "2026-11-23T15:11:55.599Z",
+      "dateCreated": "2026-11-30T21:27:38.504Z",
+      "lastModified": "2026-11-30T21:27:38.505Z",
+      "lastSaved": "2026-11-30T21:27:38.504Z",
       "authoredDraft": {
         "name": "Soothing Beam",
         "description": "Channels restorative light onto an ally.",

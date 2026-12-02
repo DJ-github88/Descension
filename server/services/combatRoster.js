@@ -85,9 +85,15 @@ function placementIndex(order, placement) {
 function entryFor(token, target, supplied, room = null) {
   const values = actors.resources(token, target.kind);
   const character = target.kind === 'character' ? token.character || {} : null;
-  const stats = character?.stats || token.creature?.stats || token.stats || {};
-  const agility = Number.isFinite(stats.agility) ? stats.agility : 10;
-  const baseInitiativeMod = Number.isFinite(stats.initiativeMod) ? stats.initiativeMod : Math.floor((agility - 10) / 2);
+  const rawAgility = target.kind === 'character'
+    ? character?.stats?.agility
+    : (token.stats?.agility ?? token.creature?.stats?.agility);
+  const agility = Number.isFinite(rawAgility) ? rawAgility : 10;
+  const agilityMod = Math.floor((agility - 10) / 2);
+  const rawInitiativeMod = target.kind === 'character'
+    ? character?.stats?.initiativeMod
+    : (token.stats?.initiativeMod ?? token.creature?.stats?.initiativeMod);
+  const baseInitiativeMod = Number.isFinite(rawInitiativeMod) ? rawInitiativeMod : agilityMod;
   const passiveBonus = room && target.kind === 'character' ? require('./passiveActivation').activeInitiativeBonus(room, target) : 0;
   const hasD20 = Number.isSafeInteger(supplied?.d20Roll) && supplied.d20Roll >= 1 && supplied.d20Roll <= 20 && supplied?.customInitiative !== true;
   const hasCustomTotal = supplied?.customInitiative === true || (Number.isFinite(supplied?.initiative) && !hasD20);
@@ -105,7 +111,8 @@ function entryFor(token, target, supplied, room = null) {
     actorRef: actors.clone(target), tokenId: target.tokenId, creatureId, name,
     initiative,
     d20Roll: Number.isSafeInteger(supplied?.d20Roll) ? supplied.d20Roll : 0,
-    agilityMod: initiativeMod, initiativeMod,
+    agility,
+    agilityMod, initiativeMod,
     ...passiveMeta,
     ...(icon ? { tokenIcon: icon } : {}), ...(border ? { tokenBorder: border } : {}),
     currentHp: values.hp.current, currentMana: values.mana.current,

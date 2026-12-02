@@ -246,12 +246,21 @@ function registerCharacterHandlers(ctx) {
         if (projected?.[key]) {nextCharacter[key] = { ...player.character?.[key], ...projected[key] };}
       }
       // All refusals precede player/attachment installation; no asynchronous gap.
+      let invalidatedItemApprovals = [];
       if (attachments.length) {
         const attachment = attachments[0];
         attachment.prepared = actors.prepareBuildUpdate(attachment.token, { character: projected }, 'character');
         actors.installBuildUpdate(room, attachment.map, 'characterTokens', attachment.id, attachment.prepared);
         for (const key of ['health', 'mana', 'actionPoints', 'tempHealth', 'tempMana', 'tempActionPoints']) {
           nextCharacter[key] = attachment.prepared.token.character[key];
+        }
+        if (projected?.equipment !== undefined) {
+          const payments = require('../services/spellPayments');
+          const actorRef = actors.refFor(attachment.prepared.token.state.actorContract);
+          invalidatedItemApprovals = payments.invalidateIneligibleItemApprovals(room, actorRef);
+          for (const item of invalidatedItemApprovals) {
+            payments.close(room, item.approvalId, item.code, item.reason);
+          }
         }
       }
       if (data.character) {
@@ -290,6 +299,59 @@ function registerCharacterHandlers(ctx) {
         isGM: player.isGM || room.gm?.socketId === socket.id,
         timestamp: Date.now()
       });
+
+      if (invalidatedItemApprovals.length) {
+        const { collector } = require('../services/reactionWindows');
+        const interrupted = collector.interruptByCauses(room, invalidatedItemApprovals.map(item => item.approvalId));
+        const isEntitled = (sid, member) => {
+          const peer = io.sockets.sockets.get(sid);
+          if (rooms.get(room.id) !== room || member.roomId !== room.id || !peer?.data?.authenticated) return false;
+          const expectedUid = member.isGM ? room.gmId : member.userId;
+          if (!expectedUid || peer.data.userId !== expectedUid) return false;
+          if (member.isGM) return room.gm?.id === member.id && room.gm?.socketId === sid;
+          return room.players?.get(member.id) === member;
+        };
+        const notifyUid = (targetUid, event, payload) => {
+          for (const [sid, member] of players) {
+            if ((member.userId === targetUid || (member.isGM && room.gmId === targetUid)) && isEntitled(sid, member)) {
+              io.to(sid).emit(event, payload);
+            }
+          }
+        };
+        const notifyGm = (event, payload) => {
+          for (const [sid, member] of players) {
+            if (member.isGM && isEntitled(sid, member)) {
+              io.to(sid).emit(event, payload);
+            }
+          }
+        };
+        const payments = require('../services/spellPayments');
+        for (const item of invalidatedItemApprovals) {
+          const approval = item.entry?.approval;
+          const payload = {
+            roomId: room.id,
+            approvalId: item.approvalId,
+            contentHash: item.entry.contentHash,
+            code: item.code,
+            ...(item.reason ? { reason: item.reason } : {}),
+            ...(approval?.spell?.name ? { spellName: approval.spell.name } : {}),
+            ...(approval?.itemGrant ? { itemGrant: actors.clone(approval.itemGrant) } : {}),
+            ...(approval?.source ? { source: actors.clone(approval.source) } : {})
+          };
+          notifyUid(approval.source.ownerUid, 'actor_spell_closed', payload);
+          notifyGm('actor_spell_closed', payload);
+          const consentTarget = payments.consentTargetRef(approval);
+          if (item.entry.targetPolicy && consentTarget?.ownerUid) notifyUid(consentTarget.ownerUid, 'actor_spell_closed', payload);
+        }
+        for (const w of interrupted) {
+          notifyGm('reaction_window_changed', { roomId: room.id });
+          for (const ref of w.invited) {
+            if (ref.ownerUid && ref.ownerUid !== room.gmId) {
+              notifyUid(ref.ownerUid, 'reaction_window_changed', { roomId: room.id });
+            }
+          }
+        }
+      }
 
       logger.debug('[character_updated] Character updated', { playerId: player.id });
 

@@ -12,7 +12,7 @@
 .b2-token-edge, .b2-token-manual { border-style: dotted; }
 .b2-token-label { position: absolute; left: 50%; top: calc(100% + 20px); transform: translateX(-50%); white-space: nowrap;
   padding: 1px 4px; background: #f6efe1; color: #2b2116; font: 13px/1.4 Georgia, serif; }
-.b2-panel { position: fixed; left: 16px; bottom: 102px; z-index: 520; pointer-events: auto;
+.b2-panel { position: fixed; left: 16px; bottom: 112px; z-index: 10030; pointer-events: auto;
   width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 140px); overflow: auto;
   padding: 12px 16px; border: 1px solid #8a6d45; border-radius: 6px; background: #f6efe1;
   color: #2b2116; font: 15px/1.4 'Crimson Text', Georgia, serif; }

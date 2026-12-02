@@ -283,6 +283,7 @@ Forge-trials settle disputes between clans. No Solari may strike another Solari 
       name: 'Korr',
       languages: ["Wayfarer's Cant", 'Sundari', 'Cinderspeech'],
         crest: '/assets/images/crests/solari_hollow_crest.png',
+      portrait: '/assets/images/races/solari_korr_canonical.jpg',
       illustration: '/assets/images/races/solari_hollow_portrait_bust.jpg',
       illustrationCaption: '“In absolute stillness, the ember whispers what words cannot hold. We breathe with the fire; we do not command it.” — Cinder-Monk Meditation Maxim',
       illustrations: [
@@ -514,9 +515,14 @@ The current crisis is a Korr crisis. The tending-clan has concealed the Sol\'s B
       id: 'thrask_solari',
       name: 'Ashen',
         crest: '/assets/images/crests/solari_waste_crest.png',
+      portrait: '/assets/images/races/solari_waste_portrait_bust.jpg',
       illustration: '/assets/images/races/solari_waste_figure_vaelith.jpg',
       illustrationCaption: '“The wind does not give warnings on the scree; only those who move like falling glass survive the ash.” — Sovereign Huntress Vaelith',
       illustrations: [
+        {
+          src: '/assets/images/races/solari_waste_portrait_bust.jpg',
+          caption: 'Ashen Solari — Surface scout crouched across volcanic ash-flats with geometric ash markings, signal horn, and obsidian-tipped spear.'
+        },
         {
           src: '/assets/images/races/solari_waste_figure_vaelith.jpg',
           caption: '“The wind does not give warnings on the scree; only those who move like falling glass survive the ash.” — Sovereign Huntress Vaelith'

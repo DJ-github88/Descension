@@ -182,6 +182,36 @@
     pointer-events: none;
 }
 
+.shield-durability-pill.broken {
+    border-color: #c94a38;
+    color: #ffb8ad;
+    background: #2b100c;
+}
+
+.equipment-action-slot.broken {
+    opacity: 0.72;
+    filter: grayscale(0.45);
+    border-color: #a93b2d !important;
+}
+
+.broken-item-badge {
+    position: absolute;
+    bottom: -6px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #3a120d;
+    border: 1px solid #d15342;
+    border-radius: 4px;
+    font-size: 8px;
+    font-weight: 700;
+    font-family: 'Cinzel', serif;
+    color: #ffd0c7;
+    padding: 0 4px;
+    white-space: nowrap;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.75);
+    pointer-events: none;
+}
+
 /* Floating Equipment Slot Tooltip (No Screen Dimming) */
 .equipment-slot-floating-tooltip {
     pointer-events: none;

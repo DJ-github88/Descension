@@ -10,6 +10,7 @@ import {
   getDefaultLibrary
 } from '../core/utils/libraryManager';
 import { sanitizeImportedSpellRecord } from '../utils/canonicalSpellContract';
+import { canonical } from '../../../services/featherSlash';
 
 // Action types
 export const LIBRARY_ACTION_TYPES = {
@@ -357,6 +358,7 @@ function spellLibraryReducer(state, action) {
 
       // Ensure all spells have unique IDs (against both existing library entries and earlier
       // entries in the same import batch) and own deep-cloned nested data.
+      const existingById = new Map(state.spells.map(spell => [spell.id, spell]));
       const seenSpellIds = new Set(state.spells.map(spell => spell.id));
       const allocateUniqueId = () => {
         let nextId = generateUniqueId();
@@ -376,9 +378,23 @@ function spellLibraryReducer(state, action) {
         }
         if (source.id && seenSpellIds.has(source.id)) {
           // A catalogue-bound record's name is part of its pinned whole-record projection, so keep
-          // it unchanged. Wizard-authored drafts are local definitions; rename both the record and
-          // its draft/serializedData so the record/draft admission invariant stays satisfied.
-          const importedName = source.catalogueSource ? source.name : `${source.name} (Imported)`;
+          // it unchanged. A shared revision update (same authoredDefinitionId, changed draft bytes)
+          // also preserves exact name and authoredDraft so the imported revision matches GM admission.
+          const existingMatch = existingById.get(source.id);
+          const isSharedRevisionUpdate = Boolean(
+            !source.catalogueSource &&
+            source.authoredDefinitionId &&
+            existingMatch?.authoredDefinitionId === source.authoredDefinitionId &&
+            source.authoredDraft &&
+            typeof source.authoredDraft === 'object' &&
+            !Array.isArray(source.authoredDraft) &&
+            existingMatch?.authoredDraft &&
+            typeof existingMatch.authoredDraft === 'object' &&
+            !Array.isArray(existingMatch.authoredDraft) &&
+            canonical(source.authoredDraft) !== canonical(existingMatch.authoredDraft)
+          );
+          const preserveExactIdentity = Boolean(source.catalogueSource || isSharedRevisionUpdate);
+          const importedName = preserveExactIdentity ? source.name : `${source.name} (Imported)`;
           const now = new Date().toISOString();
           const importedSpell = {
             ...source,
@@ -388,7 +404,7 @@ function spellLibraryReducer(state, action) {
             lastModified: now
           };
 
-          if (!source.catalogueSource && source.authoredDraft && typeof source.authoredDraft === 'object' && !Array.isArray(source.authoredDraft)) {
+          if (!preserveExactIdentity && source.authoredDraft && typeof source.authoredDraft === 'object' && !Array.isArray(source.authoredDraft)) {
             const importedDraft = { ...source.authoredDraft, name: importedName };
             importedSpell.authoredDraft = importedDraft;
             if (typeof source.serializedData === 'string') {
@@ -403,6 +419,7 @@ function spellLibraryReducer(state, action) {
           source.id = allocateUniqueId();
         } else {
           seenSpellIds.add(source.id);
+          existingById.set(source.id, source);
         }
         return source;
       }).filter(Boolean);

@@ -320,9 +320,10 @@ function GridComponent({
   // Camera orbit hotkeys: [ / ] rotate (hold Shift to snap to 45deg steps)
   useEffect(() => {
    const handleOrbitKeyDown = (e) => {
+    if (e.defaultPrevented) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const target = e.target;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
     if (e.key !== '[' && e.key !== ']') return;
     e.preventDefault();
     const store = useGameStore.getState();
@@ -1024,16 +1025,22 @@ function GridComponent({
    }
   };
 
+  const handleDocumentBlur = () => {
+   setShouldEnableCameraDrag(false);
+  };
+
   document.addEventListener('mousedown', handleDocumentMouseDown);
   document.addEventListener('mouseup', handleDocumentMouseUp);
   document.addEventListener('keydown', handleDocumentKeyDown);
   document.addEventListener('keyup', handleDocumentKeyUp);
+  window.addEventListener('blur', handleDocumentBlur);
 
   return () => {
    document.removeEventListener('mousedown', handleDocumentMouseDown);
    document.removeEventListener('mouseup', handleDocumentMouseUp);
    document.removeEventListener('keydown', handleDocumentKeyDown);
    document.removeEventListener('keyup', handleDocumentKeyUp);
+   window.removeEventListener('blur', handleDocumentBlur);
   };
  }, [isDraggingCamera]);
 
@@ -1699,8 +1706,11 @@ function GridComponent({
   }
 
   // Regular wheel scrolling (without Ctrl) - do nothing when not in background manipulation mode
-  // Only intercept if not over a scrollable element
+  // Only intercept if not over a scrollable element or interactive token/menu/overlay
   if (!e.ctrlKey && !isEditorMode && !hasScrollableAncestor) {
+   if (e.target?.closest?.('.character-token, .creature-token, .unified-context-menu, .context-menu-container, .wow-window, .p9-overlay, .rw-overlay, .actor-consequence-layer, .combat-timeline-window-compact')) {
+    return;
+   }
    // Prevent default page scrolling behavior but don't do anything
    e.preventDefault();
    e.stopPropagation();
@@ -1933,7 +1943,7 @@ function GridComponent({
    // Don't hijack middle-click on interactive UI (buttons, inputs, windows)
    const target = e.target;
    if (target && typeof target.closest === 'function' &&
-    target.closest('button, input, textarea, select, a, .window, .modal-overlay, .unified-resourcebar-tooltip, .context-menu')) {
+    target.closest('button, input, textarea, select, a, .window, .modal-overlay, .unified-resourcebar-tooltip, .context-menu, .mythrill-window, .wow-window, .draggable-window, .party-hud-frames, .party-hud-frame, .party-member-frame, .target-hud-frame, .action-bar-assembly, .unified-context-menu, .context-menu-container, .context-menu-overlay, .combat-timeline-window-compact, .combat-selection-overlay, .actor-consequence-layer, .pcd-root, .rw-overlay, .p9-overlay, .p9-panel, .p12-panel, .tpo-bar, .b2-panel, .peo-bar, .dialogue-controls, .camera-compass-dock, .nav-wrapper')) {
     return;
    }
 
@@ -1957,9 +1967,10 @@ function GridComponent({
  // Keyboard shortcuts - Arrow key panning
  useEffect(() => {
   const handleKeyDown = (e) => {
+   if (e.defaultPrevented) return;
    // Don't interfere if user is typing in an input field
    const target = e.target;
-   if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+   if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
     return;
    }
 
@@ -2024,11 +2035,21 @@ function GridComponent({
    }
   };
 
+  const handleWindowBlur = () => {
+   pressedKeysRef.current.clear();
+   if (arrowKeyRafRef.current !== null) {
+    cancelAnimationFrame(arrowKeyRafRef.current);
+    arrowKeyRafRef.current = null;
+   }
+  };
+
   document.addEventListener('keydown', handleKeyDown);
   document.addEventListener('keyup', handleKeyUp);
+  window.addEventListener('blur', handleWindowBlur);
   return () => {
    document.removeEventListener('keydown', handleKeyDown);
    document.removeEventListener('keyup', handleKeyUp);
+   window.removeEventListener('blur', handleWindowBlur);
    // Clean up animation on unmount
    if (arrowKeyRafRef.current !== null) {
     cancelAnimationFrame(arrowKeyRafRef.current);
@@ -2629,6 +2650,13 @@ function GridComponent({
 
  // Handle click for character token placement
  const handleGridClick = (e, tile) => {
+  if (isDraggingCharacterToken && (e.type === 'contextmenu' || e.button === 2)) {
+   e.preventDefault();
+   e.stopPropagation();
+   setIsDraggingCharacterToken(false);
+   return;
+  }
+
   // CRITICAL FIX: Allow context menu events to pass through to tokens
   if (e.type === 'contextmenu') {
    // Don't prevent context menu events - let them bubble to tokens
@@ -2692,11 +2720,24 @@ function GridComponent({
      ? useCharacterStore.getState()
      : (draggedCharacterData?.character || draggedCharacterData);
     const characterSnapshot = sourceChar ? {
+     ...(sourceChar?.id || sourceChar?.currentCharacterId ? { id: sourceChar.id || sourceChar.currentCharacterId } : {}),
      name: draggedCharacterData?.name || sourceChar?.name,
      race: sourceChar?.race,
+     subrace: sourceChar?.subrace,
+     ancestry: sourceChar?.ancestry ?? null,
      raceDisplayName: sourceChar?.raceDisplayName,
      class: sourceChar?.class,
      level: sourceChar?.level,
+     durability: sourceChar?.durability || 0,
+     damageReduction: sourceChar?.damageReduction || 0,
+     movementSpeed: Math.round(sourceChar?.derivedStats?.moveSpeed ?? sourceChar?.movementSpeed ?? sourceChar?.racialSpeed ?? 30),
+     resistances: sourceChar?.resistances || {},
+     immunities: sourceChar?.immunities || [],
+     traitConditions: sourceChar?.traitConditions || {},
+     stats: sourceChar?.stats ? {
+      ...sourceChar.stats,
+      initiativeMod: Math.round(sourceChar?.derivedStats?.initiative ?? sourceChar.stats?.initiativeMod ?? Math.floor(((sourceChar.stats?.agility ?? 10) - 10) / 2))
+     } : undefined,
      health: sourceChar?.health,
      mana: sourceChar?.mana,
      actionPoints: sourceChar?.actionPoints,

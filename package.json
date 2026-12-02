@@ -17,6 +17,7 @@
     "audit:spell-variety": "node scripts/audit-spell-variety.mjs",
     "validate:classes": "node scripts/check-class-structure.mjs && node scripts/audit-classes.mjs",
     "validate:talent-trees": "cd vtt-react && node src/utils/talentTreeValidator.mjs",
+    "x04:prove": "node tools/x04-playtest/x04-playtest.cjs",
     "install": "cd vtt-react && npm install",
     "install:all": "npm install && cd vtt-react && npm install && cd ../server && npm install",
     "dev": "npm start"

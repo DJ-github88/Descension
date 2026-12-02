@@ -2,6 +2,7 @@ const actors = require('../services/actorConsequences');
 const access = require('../services/roomAccessService');
 const payments = require('../services/spellPayments');
 const blocks = require('../services/blockApprovals');
+const privateHoldings = require('../services/privateHoldings');
 const proposals = new WeakMap();
 // P12B-r1 (§3.9): stale creature or piece state no longer closes an approval (recorded rolls are kept for
 // carry-forward, GM revalidation or void). Only bindings that can never apply are closed, with the offer.
@@ -39,6 +40,10 @@ function registerActorConsequenceHandlers(ctx) {
     const offerBound = approval?.triggerOfferId !== undefined;
     const refs = [];
     if (require('../shared/services/authoredEffect').isEffect(approval) && approval.source?.kind === 'character' && approval.target?.kind === 'character') {refs.push(...(self ? [approval.source] : [approval.source, approval.target]));}
+    else if (require('../shared/services/authoredAbility').isTwoTarget(approval) && approval.source?.kind === 'character') {
+      refs.push(approval.source);
+      if (approval.targets?.[1]?.kind === 'character') refs.push(approval.targets[1]);
+    }
     else if (offerBound && approval.source?.kind === 'character') {refs.push(approval.source, ...(approval.target?.kind === 'character' ? [approval.target] : []));}
     else if (self) {refs.push(approval.source);}
     if (!refs.length) {return;}
@@ -60,10 +65,33 @@ function registerActorConsequenceHandlers(ctx) {
   };
   const confirmed = room => Math.max(room.checkpointRevision || 0, writer?.getStatus?.(room.id)?.confirmedRevision || 0);
   const liveOnly = room => room.isPermanent !== true && !room.persistentRoomId;
-  const resultFor = (room, receipt) => ({ success: true, receipt: actors.publicReceipt(receipt), actorSnapshot: require('../services/actorProjection').snapshot(room),
-    combat: actors.clone(room.gameState.combat || null), combatHash: actors.hash(room.gameState.combat || null),
-    status: Number.isSafeInteger(receipt.checkpointRevision) && receipt.checkpointRevision > 0 && receipt.checkpointRevision <= confirmed(room) ? 'checkpoint-confirmed' : 'accepted-live',
-    durability: receipt.checkpointRevision === null ? 'live-only' : 'checkpoint-eligible' });
+  const viewerFor = (room) => {
+    const uid = socket.data?.userId || null;
+    const member = players.get(socket.id);
+    return { uid, isGM: member?.isGM === true && access.isOwningGm(room, uid), room };
+  };
+  const redactedReceiptStub = (room, receipt) => ({
+    version: receipt?.version ?? 1,
+    roomId: room.id,
+    ...(typeof receipt?.commandId === 'string' ? { commandId: receipt.commandId } : {}),
+    ...(typeof receipt?.admissionEpoch === 'string' ? { admissionEpoch: receipt.admissionEpoch } : {}),
+    ...(Number.isSafeInteger(receipt?.commitSequence) ? { commitSequence: receipt.commitSequence } : {}),
+    checkpointRevision: receipt?.checkpointRevision ?? null,
+    readOnly: true
+  });
+  const resultFor = (room, receipt, viewer = null) => {
+    const effectiveViewer = viewer || viewerFor(room);
+    const projectedReceipt = access.projectReceiptForClient(receipt, effectiveViewer, room.gameState) || redactedReceiptStub(room, receipt);
+    return {
+      success: true,
+      receipt: projectedReceipt,
+      actorSnapshot: require('../services/actorProjection').snapshot(room, effectiveViewer),
+      combat: actors.clone(room.gameState.combat || null),
+      combatHash: actors.hash(room.gameState.combat || null),
+      status: Number.isSafeInteger(receipt.checkpointRevision) && receipt.checkpointRevision > 0 && receipt.checkpointRevision <= confirmed(room) ? 'checkpoint-confirmed' : 'accepted-live',
+      durability: receipt.checkpointRevision === null ? 'live-only' : 'checkpoint-eligible'
+    };
+  };
   const entitledSession = (room, sid, player) => {
     const peer = io.sockets.sockets.get(sid);
     if (rooms.get(room.id) !== room || player.roomId !== room.id || !peer?.data?.authenticated || sessionUid(room, player, sid) !== peer.data.userId) {return false;}
@@ -73,9 +101,20 @@ function registerActorConsequenceHandlers(ctx) {
   };
   const deliver = (room, event, payload) => {
     let delivered = true;
+    const rawCommandId = payload?.receipt?.commandId;
+    const rawReceipt = rawCommandId
+      ? (actors.ledger(room).receipts.find((entry) => entry.commandId === rawCommandId) || payload.receipt)
+      : payload?.receipt;
     for (const [sid, player] of players) {
       if (!entitledSession(room, sid, player)) {continue;}
-      try {io.to(sid).emit(event, payload);} catch (_) {delivered = false;}
+      const uid = sessionUid(room, player, sid);
+      const viewer = { uid, isGM: player.isGM === true && access.isOwningGm(room, uid), room };
+      const projectedPayload = payload && typeof payload === 'object' ? {
+        ...payload,
+        ...(rawReceipt ? { receipt: access.projectReceiptForClient(rawReceipt, viewer, room.gameState) || redactedReceiptStub(room, rawReceipt) } : {}),
+        ...(payload.actorSnapshot ? { actorSnapshot: require('../services/actorProjection').snapshot(room, viewer) } : {})
+      } : payload;
+      try {io.to(sid).emit(event, projectedPayload);} catch (_) {delivered = false;}
     }
     return delivered;
   };
@@ -131,9 +170,9 @@ function registerActorConsequenceHandlers(ctx) {
 
   run('actor_snapshot', async(data, ack) => {
     actors.keys(data, ['roomId']);
-    const { room } = context(data.roomId);
+    const { room, uid, isGM } = context(data.roomId);
     const state = actors.ledger(room);
-    respond(ack, { success: true, ...require('../services/actorProjection').snapshot(room), actionEpoch: actors.epoch(room), commitSequence: state.commitSequence, replayFloor: state.replayFloor,
+    respond(ack, { success: true, ...require('../services/actorProjection').snapshot(room, { uid, isGM, room }), actionEpoch: actors.epoch(room), commitSequence: state.commitSequence, replayFloor: state.replayFloor,
       combat: actors.clone(room.gameState.combat || null), combatHash: actors.hash(room.gameState.combat || null),
       bindings: Object.entries(room.gameState.maps || {}).flatMap(([mapId, map]) => ['tokens', 'creatures', 'characterTokens'].flatMap(field =>
         Object.entries(map[field] || {}).map(([tokenId, token]) => ({ mapId, tokenId, kind: field === 'characterTokens' ? 'character' : 'creature', snapshotHash: actors.hash(token) })))) });
@@ -444,6 +483,30 @@ function registerActorConsequenceHandlers(ctx) {
     publishInstalled(captured.room, 'actor_consequence_accepted', result, ack);
     deliver(captured.room, 'combat_state_sync', { combat: result.combat });
   });
+  const manualRuling = require('../services/manualRuling');
+  run('actor_manual_ruling', async(request, ack) => {
+    manualRuling.validate(request);
+    const captured = context(request.roomId);
+    if (!captured.isGM) {actors.fail('forbidden');}
+    const old = actors.knownReceipt(captured.room, captured.uid, request);
+    if (old) {
+      if (old.contentHash !== actors.hash(request)) {actors.fail('command_id_conflict');}
+      respondInstalled(ack, { ...resultFor(captured.room, old), replay: true });
+      return;
+    }
+    await confirm(captured);
+    const afterConfirm = actors.knownReceipt(captured.room, captured.uid, request);
+    if (afterConfirm) {
+      if (afterConfirm.contentHash !== actors.hash(request)) {actors.fail('command_id_conflict');}
+      respondInstalled(ack, { ...resultFor(captured.room, afterConfirm), replay: true });
+      return;
+    }
+    const staged = manualRuling.stage(captured.room, captured.player, captured.uid, request, confirmed(captured.room));
+    current(captured);
+    admit(captured.room, staged);
+    const result = resultFor(captured.room, staged.receipt);
+    publishInstalled(captured.room, 'actor_consequence_accepted', result, ack);
+  });
   // M5: GM resolution of one due periodic tick (apply with retained roll, or dismiss). Same custody as the boundary.
   run('actor_periodic_resolve', async(data, ack) => {
     const lifecycle = require('../services/sharedEffectLifecycle');
@@ -469,15 +532,46 @@ function registerActorConsequenceHandlers(ctx) {
       ...(captured.isGM ? { creatureSources: require('../services/installedAuthoredAbilities').creatureSources(captured.room) } : {}),
       durability: liveOnly(captured.room) ? 'live-only' : 'checkpoint-eligible' });
   });
+  // Shared GM registry change for actor_authored_admit/revoke and GM review approval (same
+  // compiler, same planner, same authority checks, same admission/install).
+  const changeRegistry = async(captured, data, operation) => {
+    const installed = require('../services/installedAuthoredAbilities'), definitions = require('../services/installedDefinitionRegistry');
+    const before = installed.registry(captured.room);
+    if ((actors.ledger(captured.room).authoredSourceAdmissions || []).some(e => e.requestId === data.requestId)) actors.fail('REQUEST_ID_CONFLICT');
+    const request = { roomId: data.roomId, requestId: data.requestId, expectedRegistryRevision: data.expectedRegistryRevision };
+    if (operation === 'admit') {
+      const mapped = require('../shared/services/authoredAbility').definitionFromWizard(data.record, { roomId: data.roomId, definitionVersion: data.definitionVersion, classId: data.classId });
+      if (!mapped.ok) {actors.fail(mapped.code, mapped.reason);}
+      const compiled = definitions.compileDefinition(mapped.definition);
+      if (!compiled.ok) {actors.fail(compiled.code, compiled.path);}
+      request.definition = compiled.canonicalDefinition; request.expectedDefinitionHash = compiled.definitionHash;
+    } else {request.definitionRef = data.definitionRef;}
+    const planner = definitions.createDefinitionRegistry({ authorize: async() => {
+      await confirm(captured);
+      if (!current(captured).isGM) {actors.fail('forbidden');}
+      return { ok: true, roomId: captured.room.id, uid: captured.uid, gmUid: captured.room.gmId, principalBound: true, authorityCurrent: true, rulesetId: 'prism', rulesetVersion: 'cr-a1a-pilot-1' };
+    } });
+    const plan = await (operation === 'admit' ? planner.planAdmit(before, request) : planner.planRevoke(before, request));
+    if (!plan.ok) {actors.fail(plan.code, plan.path);}
+    current(captured);
+    if ((actors.ledger(captured.room).authoredSourceAdmissions || []).some(e => e.requestId === data.requestId)) actors.fail('REQUEST_ID_CONFLICT');
+    if (actors.hash(installed.registry(captured.room)) !== actors.hash(before)) {actors.fail('REVISION_CONFLICT');}
+    if (plan.kind === 'transition') {
+      const next = actors.clone(captured.room.gameState); next.authoredSpellRegistry = actors.clone(plan.nextRegistry);
+      admit(captured.room, { next });
+    }
+    return plan;
+  };
   for (const operation of ['admit', 'revoke']) {
     run(`actor_authored_${operation}`, async(input, ack) => {
-      actors.keys(input, operation === 'admit' ? ['roomId', 'requestId', 'expectedRegistryRevision', 'record', 'definitionVersion', 'classId', 'source', 'expectedSourceRevision'] : ['roomId', 'requestId', 'expectedRegistryRevision', 'definitionRef']);
+      actors.keys(input, operation === 'admit' ? ['roomId', 'requestId', 'expectedRegistryRevision', 'record', 'definitionVersion', 'classId', 'source', 'expectedSourceRevision', 'itemGranted'] : ['roomId', 'requestId', 'expectedRegistryRevision', 'definitionRef']);
       if (actors.bytes(input) > 128 * 1024) {actors.fail('authored_record_capacity');}
       const data = actors.clone(input), captured = context(data.roomId);
       if (!captured.isGM) {actors.fail('forbidden');}
+      if (data.itemGranted !== undefined && typeof data.itemGranted !== 'boolean') {actors.fail('invalid_consequence');}
       const installed = require('../services/installedAuthoredAbilities'), definitions = require('../services/installedDefinitionRegistry');
       if (operation === 'admit' && data.source) {
-        if (data.record !== undefined || data.classId !== undefined) actors.fail('invalid_consequence');
+        if (data.record !== undefined || data.classId !== undefined || data.itemGranted !== undefined) actors.fail('invalid_consequence');
         const staged = await installed.planCreatureAdmission(captured.room, captured.uid, data, async() => {
           await confirm(captured);
           if (!current(captured).isGM) actors.fail('forbidden');
@@ -496,6 +590,8 @@ function registerActorConsequenceHandlers(ctx) {
       }
       const before = installed.registry(captured.room);
       if ((actors.ledger(captured.room).authoredSourceAdmissions || []).some(e => e.requestId === data.requestId)) actors.fail('REQUEST_ID_CONFLICT');
+      const priorItem = (actors.ledger(captured.room).authoredItemAdmissions || []).find(e => e.requestId === data.requestId);
+      if (priorItem && (priorItem.gmUid !== captured.uid || operation !== 'admit' || data.itemGranted !== true)) actors.fail('REQUEST_ID_CONFLICT');
       const request = { roomId: data.roomId, requestId: data.requestId, expectedRegistryRevision: data.expectedRegistryRevision };
       if (operation === 'admit') {
         const mapped = require('../shared/services/authoredAbility').definitionFromWizard(data.record, { roomId: data.roomId, definitionVersion: data.definitionVersion, classId: data.classId });
@@ -513,15 +609,103 @@ function registerActorConsequenceHandlers(ctx) {
       if (!plan.ok) {actors.fail(plan.code, plan.path);}
       current(captured);
       if ((actors.ledger(captured.room).authoredSourceAdmissions || []).some(e => e.requestId === data.requestId)) actors.fail('REQUEST_ID_CONFLICT');
+      const latestLedger = actors.ledger(captured.room);
+      const latestPriorItem = (latestLedger.authoredItemAdmissions || []).find(e => e.requestId === data.requestId);
+      if (latestPriorItem && (latestPriorItem.gmUid !== captured.uid || operation !== 'admit' || data.itemGranted !== true)) actors.fail('REQUEST_ID_CONFLICT');
+      if (operation === 'admit' && data.itemGranted === true && plan.kind !== 'transition' && !latestPriorItem) actors.fail('REQUEST_ID_CONFLICT');
       if (actors.hash(installed.registry(captured.room)) !== actors.hash(before)) {actors.fail('REVISION_CONFLICT');}
       if (plan.kind === 'transition') {
         const next = actors.clone(captured.room.gameState); next.authoredSpellRegistry = actors.clone(plan.nextRegistry);
+        if (operation === 'admit' && data.itemGranted === true) {
+          const priorLedger = actors.clone(latestLedger);
+          const itemHistory = priorLedger.authoredItemAdmissions || [];
+          if (itemHistory.length >= 256) actors.fail('admission_capacity');
+          next.actorConsequences = { ...priorLedger, authoredItemAdmissions: [...itemHistory, { requestId: data.requestId, gmUid: captured.uid, definitionRef: actors.clone(plan.definitionRef) }] };
+        }
         admit(captured.room, { next });
       }
       respondInstalled(ack, { success: true, roomId: captured.room.id, definitionRef: plan.definitionRef,
         ...installed.list(captured.room), status: `${operation === 'revoke' ? 'revoked' : 'admitted'}${liveOnly(captured.room) ? ' live-only' : '-live / checkpoint pending'}` });
+      if (plan.kind === 'transition') {
+        deliver(captured.room, 'actor_authored_updated', { roomId: captured.room.id, revision: installed.registry(captured.room).revision });
+      }
+      if (operation === 'revoke' && plan.kind === 'transition') {
+        const passives = require('../services/passiveActivation');
+        const affected = (passives.stored(captured.room)?.activations || [])
+          .filter(item => item?.definitionRef && actors.hash(item.definitionRef) === actors.hash(plan.definitionRef));
+        if (affected.length) {
+          toGm(captured.room, 'actor_passive_changed', { roomId: captured.room.id });
+          for (const uid of new Set(affected.map(item => item.target?.ownerUid).filter(u => typeof u === 'string' && u !== captured.room.gmId))) {
+            toUid(captured.room, uid, 'actor_passive_changed', { roomId: captured.room.id });
+          }
+        }
+      }
     });
   }
+  // GM review requests: a signed-in player privately sends one exact saved Wizard revision to the
+  // current room GM. Approval runs changeRegistry('admit') with the server's frozen copy only.
+  const reviews = require('../services/authoredReviewRequests');
+  const deliverReview = (room, requesterUid, event, entry) => {
+    for (const [sid, member] of players) {
+      if (!entitledSession(room, sid, member)) {continue;}
+      const forGM = member.isGM === true;
+      if (!forGM && sessionUid(room, member, sid) !== requesterUid) {continue;}
+      try {io.to(sid).emit(event, { roomId: room.id, request: reviews.view(entry, { forGM }) });} catch (_) { /* list recovers */ }
+    }
+  };
+  run('authored_review_submit', async(input, ack) => {
+    if (actors.bytes(input) > 128 * 1024) {actors.fail('authored_record_capacity');}
+    const data = actors.clone(input), captured = context(data?.roomId);
+    if (captured.isGM) {actors.fail('authored_review_gm_admits_directly');}
+    await confirm(captured);
+    const installed = require('../services/installedAuthoredAbilities');
+    const { entry, replay } = reviews.submit(captured.room, { uid: captured.uid, player: captured.player, registryEntries: installed.registry(captured.room).definitions }, data);
+    if (!replay) {deliverReview(captured.room, captured.uid, 'authored_review_pending', entry);}
+    respond(ack, { success: true, roomId: captured.room.id, replay, request: reviews.view(entry, { forGM: false }) });
+  });
+  run('authored_review_list', async(data, ack) => {
+    actors.keys(data, ['roomId']);
+    const captured = context(data.roomId);
+    respond(ack, { success: true, roomId: captured.room.id, requests: reviews.list(captured.room, { uid: captured.uid, isGM: captured.isGM }) });
+  });
+  run('authored_review_decide', async(input, ack) => {
+    reviews.validateDecision(input);
+    const data = actors.clone(input), captured = context(data.roomId);
+    if (!captured.isGM) {actors.fail('forbidden');}
+    const installed = require('../services/installedAuthoredAbilities');
+    const entry = reviews.get(captured.room, data.requestId);
+    const settled = () => {
+      deliverReview(captured.room, entry.requesterUid, 'authored_review_updated', entry);
+      respondInstalled(ack, { success: true, roomId: captured.room.id, request: reviews.view(entry, { forGM: true }), definitionRef: entry.definitionRef,
+        ...installed.list(captured.room), status: entry.status === 'approved' ? `admitted${liveOnly(captured.room) ? ' live-only' : '-live / checkpoint pending'}` : 'declined' });
+    };
+    if (entry.status !== 'pending') {
+      if ((entry.status === 'approved') !== (data.decision === 'approve')) {actors.fail('authored_review_already_decided');}
+      settled();
+      return;
+    }
+    if (data.decision === 'decline') {
+      // An approve attempt may already be in the registry; never decline over it.
+      if (entry.admissionRequestId) {actors.fail('authored_review_approval_in_progress');}
+      await confirm(captured);
+      if (entry.status !== 'pending' || entry.admissionRequestId) {actors.fail('authored_review_already_decided');}
+      reviews.markDeclined(entry, data.reason);
+      settled();
+      return;
+    }
+    const landed = reviews.settledAdmission(captured.room, entry);
+    if (landed) {
+      reviews.markApproved(entry, landed);
+    } else {
+      const admission = reviews.admissionInput(captured.room, entry, data.expectedRegistryRevision, installed.registry(captured.room).definitions, () => require('crypto').randomUUID());
+      const plan = await changeRegistry(captured, admission, 'admit');
+      reviews.markApproved(entry, plan.definitionRef);
+      if (plan.kind === 'transition') {
+        deliver(captured.room, 'actor_authored_updated', { roomId: captured.room.id, revision: installed.registry(captured.room).revision });
+      }
+    }
+    settled();
+  });
   run('actor_bind', async(data, ack) => {
     actors.keys(data, ['roomId', 'ref', 'snapshotHash', 'selection', 'replacePrimaryRef']);
     if (!/^[0-9a-f]{64}$/.test(data.snapshotHash || '') || (data.selection !== undefined && !['root', 'nested'].includes(data.selection))) {actors.fail('invalid_consequence');}
@@ -649,8 +833,27 @@ function registerActorConsequenceHandlers(ctx) {
         { kind: captured.player.isGM ? 'gm' : 'controller', authorizerUid: captured.uid }, confirmed(captured.room));
     } catch (error) {
       if (captured.player.isGM && require('../services/riposteExecution').isCommand(command)) {require('../services/riposteExecution').refused(captured.room, command);}
+      // B42: an unfulfilled material or V/S requirement closes the exact
+      // approval with the same reason the owner and GM are shown; nothing was paid.
+      if (command.approval && ['material_requirement_unmet', 'verbal_component_blocked', 'somatic_component_blocked', 'component_requirement_unmet'].includes(error.code)) {
+        // The GM confirming a cast is not entitled to the caster's private
+        // holdings count. Keep the requirement spec and exact reason; strip the
+        // owner-private availability before the error ACK leaves this handler.
+        if (error.details && error.details.missing) {
+          const missing = error.details.missing;
+          error.details = { ...error.details, missing: {
+            definitionId: missing.definitionId,
+            name: missing.name,
+            required: missing.required,
+            consumeOnCast: missing.consumeOnCast
+          } };
+        }
+        closeApproval(captured.room, command.approval.approvalId, error.code, error.message);
+      }
       // P9: a changed class home invalidates the owner's approved price/typed result.
       if (error.code === 'owner_reapproval_required' && command.approval) {closeApproval(captured.room, command.approval.approvalId, 'owner_reapproval_required');}
+      // A38: an item-granted approval whose item became ineligible cannot resolve later even if re-equipped.
+      if (command.approval && require('../shared/services/itemAbilityEligibility').ITEM_GRANT_INELIGIBLE_CODES.includes(error.code)) {closeApproval(captured.room, command.approval.approvalId, error.code, error.message);}
       // Attribute revalidation: a strike whose striker attribute records changed is closed for explicit owner reapproval.
       if (error.code === 'owner_reapproval_required' && command.approval && strikes.get(captured.room, command.approval.approvalId)) {closeStrike(captured.room, command.approval.approvalId, 'owner_reapproval_required');}
       // P12B: a changed declaration invalidates the owner's approved piece/roll.
@@ -669,23 +872,76 @@ function registerActorConsequenceHandlers(ctx) {
     }
     // Approval consumption is synchronous with installation (no await between).
     if (staged.approved) {(staged.binder || payments).close(captured.room, staged.approved.approval.approvalId, 'consumed');}
+    if (staged.materialUpdate?.changed) {pushPrivateInventoryUpdate(captured.room, staged.materialUpdate);}
     if (staged.binder === blocks) {blocks.closeOffer(captured.room, command.commandId, 'consumed', staged.approved.approval);}
     pushBlocking(captured.room, staged.receipt);
+    for (const actor of staged.receipt.actors) {
+      if (actor.equipmentWear?.broken === true) {
+        const brokenItemApprovals = payments.invalidateIneligibleItemApprovals(captured.room, actor.ref);
+        for (const item of brokenItemApprovals) {
+          closeApproval(captured.room, item.approvalId, item.code, item.reason);
+        }
+      }
+    }
     // Repair N2: the legacy room mirror takes the class home only when this command changed it.
+    const classRuntime = require('../shared/services/classResourceRuntime');
     for (const actor of staged.receipt.actors) {
       if (!actor.classPayment) {continue;}
       const home = actors.locate(captured.room, actor.ref).token.state.classPayment;
+      const adapter = classRuntime.getSignedAdapter(home?.domain);
       for (const member of new Set([...captured.room.players.values(), captured.room.gm].filter(Boolean))) {
         if (member.userId === actor.ref.ownerUid && member.character?.id === actor.ref.characterId) {
-          // Hunter Flow: the sheet mirror is a copy of the committed token record, never a merge with client data.
-          if (home.domain === 'hunterFlow') {continue;}
-          member.character = { ...member.character, classResource: { ...(member.character.classResource || {}), ...actors.clone(home.value) } };
+          // Room-authoritative adapters (e.g. Hunter Flow) use dedicated sheet mirrors, never generic client merges.
+          if (home.domain === 'hunterFlow' || (adapter && adapter.allowClientSync === false)) {continue;}
+          const mirrored = typeof adapter?.mirrorToMemberCharacter === 'function'
+            ? adapter.mirrorToMemberCharacter(member, home.value)
+            : { ...(member.character.classResource || {}), ...actors.clone(home.value) };
+          if (mirrored) {
+            member.character = { ...member.character, classResource: mirrored };
+          }
         }
       }
     }
     require('../services/hunterFlowSheets').mirrorCommittedFlow(captured.room);
+    // Approved cast trigger (T1-T6 follow_up_after_damage) -> P13B-W eight-second declaration window.
+    // Opens strictly after the originating cast's atomic payment+damage P7 receipt installs (after_damage).
+    let castReactionWindow = null;
+    if (captured.isGM && captured.uid === captured.room.gmId && staged.approved && staged.binder === payments) {
+      try {
+        const castTrigger = require('../services/committedTriggers').afterDamageReactionTrigger(captured.room, staged.receipt);
+        if (castTrigger) {
+          const { collector } = require('../services/reactionWindows');
+          const rawId = actors.hash(['cast-reaction-window:v1', captured.room.id, staged.receipt.commandId, staged.receipt.commitSequence]);
+          const requestId = `${rawId.slice(0, 8)}-${rawId.slice(8, 12)}-${rawId.slice(12, 16)}-${rawId.slice(16, 20)}-${rawId.slice(20, 32)}`;
+          castReactionWindow = collector.open(captured.room, { uid: captured.uid, gm: true }, {
+            roomId: captured.room.id,
+            requestId,
+            epoch: collector.epochOf(captured.room),
+            trigger: { causeId: castTrigger.causeId, moment: castTrigger.moment, occurrence: castTrigger.occurrence, basis: castTrigger.basis },
+            source: castTrigger.source,
+            invited: castTrigger.invited,
+            gmCommit: { refs: [], note: '' }
+          });
+        }
+      } catch (err) {
+        // The P7 receipt is already admitted and its approval consumed: no collector error may turn this into a failed ACK.
+        // Expected live-only refusals stay silent; anything else is logged and the cast result is still published.
+        if (!['window_capacity_manual', 'window_unavailable', 'window_binding_unavailable', 'trigger_occurrence_exists'].includes(err?.code)) {
+          console.warn('[cast-reaction-window] collection not opened after admitted receipt', err?.code || err?.message);
+        }
+        castReactionWindow = null;
+      }
+    }
     const result = resultFor(captured.room, staged.receipt);
     publishInstalled(captured.room, 'actor_consequence_accepted', result, ack);
+    if (castReactionWindow?.fresh) {
+      toGm(captured.room, 'reaction_window_changed', { roomId: captured.room.id });
+      for (const ref of castReactionWindow.window.invited) {
+        if (ref.ownerUid && ref.ownerUid !== captured.room.gmId) {
+          toUid(captured.room, ref.ownerUid, 'reaction_window_changed', { roomId: captured.room.id });
+        }
+      }
+    }
   });
   const toUid = (room, uid, event, payload) => {
     for (const [sid, member] of players) {
@@ -695,13 +951,81 @@ function registerActorConsequenceHandlers(ctx) {
   const toGm = (room, event, payload) => {
     for (const [sid, member] of players) {if (member.isGM && entitledSession(room, sid, member)) {io.to(sid).emit(event, payload);}}
   };
-  const closeApproval = (room, approvalId, code) => {
+  const resolveCharacterOwnerUid = async (room, characterId) => {
+    const cid = privateHoldings.normalizeCharacterId(characterId);
+    if (!cid) return null;
+    if (firebaseService && typeof firebaseService.getCharacterOwner === 'function') {
+      const owner = await firebaseService.getCharacterOwner(cid);
+      return owner?.ok && typeof owner.userId === 'string' && owner.userId ? owner.userId : null;
+    }
+    for (const map of Object.values(room?.gameState?.maps || {})) {
+      for (const tok of Object.values(map?.characterTokens || {})) {
+        const tokCid = tok?.characterId || tok?.character?.id || tok?.state?.actorContract?.characterId;
+        if (tokCid === cid) {
+          const tokOwner = tok?.ownerUserId || tok?.state?.actorContract?.ownerUid || null;
+          if (tokOwner) return tokOwner;
+        }
+      }
+    }
+    for (const member of room?.players?.values?.() || []) {
+      if (member?.character?.id === cid && member.userId) return member.userId;
+    }
+    return room?.gameState?.privateHoldings?.[cid]?.ownerUserId || null;
+  };
+  const pushPrivateInventoryUpdate = (room, update) => {
+    if (!room || !update || !update.holdings) return;
+    toUid(room, update.ownerUserId, 'actor_inventory_updated', {
+      roomId: room.id,
+      holdings: {
+        ...actors.clone(update.holdings),
+        contractVersion: privateHoldings.CONTRACT_VERSION,
+        accessMode: 'owner',
+        readOnly: false
+      }
+    });
+    if (room.gmId && room.gmId !== update.ownerUserId && privateHoldings.hasActiveGmShare(room, update.characterId, room.gmId, update.ownerUserId)) {
+      toGm(room, 'actor_inventory_updated', {
+        roomId: room.id,
+        holdings: {
+          ...actors.clone(update.holdings),
+          contractVersion: privateHoldings.CONTRACT_VERSION,
+          accessMode: 'shared-gm',
+          readOnly: true
+        }
+      });
+    }
+  };
+  const interruptActionWindows = (room, causeIds) => {
+    const interrupted = require('../services/reactionWindows').collector.interruptByCauses(room, causeIds);
+    for (const w of interrupted) {
+      toGm(room, 'reaction_window_changed', { roomId: room.id });
+      for (const ref of w.invited) {
+        if (ref.ownerUid && ref.ownerUid !== room.gmId) {toUid(room, ref.ownerUid, 'reaction_window_changed', { roomId: room.id });}
+      }
+    }
+  };
+  const closeApproval = (room, approvalId, code, reason = null) => {
     const entry = payments.get(room, approvalId);
     if (!entry) {return false;}
-    payments.close(room, approvalId, code);
-    const payload = { roomId: room.id, approvalId, contentHash: entry.contentHash, code };
-    toUid(room, entry.approval.source.ownerUid, 'actor_spell_closed', payload); toGm(room, 'actor_spell_closed', payload);
-    if (entry.targetPolicy) toUid(room, entry.approval.target.ownerUid, 'actor_spell_closed', payload);
+    const exactReason = typeof reason === 'string' && reason.trim() ? reason : null;
+    payments.close(room, approvalId, code, exactReason);
+    if (code !== 'consumed') {interruptActionWindows(room, [approvalId]);}
+    const approval = entry.approval;
+    const includeContext = !!(exactReason || approval?.itemGrant || require('../shared/services/itemAbilityEligibility').ITEM_GRANT_INELIGIBLE_CODES.includes(code));
+    const payload = {
+      roomId: room.id,
+      approvalId,
+      contentHash: entry.contentHash,
+      code,
+      ...(exactReason ? { reason: exactReason } : {}),
+      ...(includeContext && approval?.spell?.name ? { spellName: approval.spell.name } : {}),
+      ...(includeContext && approval?.itemGrant ? { itemGrant: actors.clone(approval.itemGrant) } : {}),
+      ...(includeContext && approval?.source ? { source: actors.clone(approval.source) } : {})
+    };
+    if (approval?.source?.ownerUid) {toUid(room, approval.source.ownerUid, 'actor_spell_closed', payload);}
+    toGm(room, 'actor_spell_closed', payload);
+    const consentTarget = payments.consentTargetRef(approval);
+    if (entry.targetPolicy && consentTarget?.ownerUid) toUid(room, consentTarget.ownerUid, 'actor_spell_closed', payload);
     return true;
   };
   // Shared trigger foundation v1 (diagnostic): same session fence, writer admission and receipt publication as above.
@@ -766,7 +1090,8 @@ function registerActorConsequenceHandlers(ctx) {
     // M3A: beneficial content aimed at a player character always asks that character's owner. The record is server-derived, never an owner/client flag.
     if (payments.targetConsent(entry.approval) === 'required') {
       payments.ensureTargetPolicy(entry, room.gmId);
-      toUid(room, entry.approval.target.ownerUid, 'actor_spell_target_pending', { roomId: room.id, proposal: payments.targetProposal(entry) });
+      const consentTarget = payments.consentTargetRef(entry.approval);
+      toUid(room, consentTarget.ownerUid, 'actor_spell_target_pending', { roomId: room.id, proposal: payments.targetProposal(entry) });
     }
     toGm(room, 'actor_spell_pending', { roomId: room.id, approval: payments.gmProjection(entry), contentHash, submitterUid: uid, ...(entry.targetPolicy ? { targetProposal: payments.targetProposal(entry) } : {}) });
     respond(ack, { success: false, code: 'awaiting_gm', approvalId: approval.approvalId, contentHash });
@@ -814,7 +1139,14 @@ function registerActorConsequenceHandlers(ctx) {
     if (!captured.player.isGM) {actors.fail('forbidden');}
     const consumed = payments.consumedReceipt(captured.room, data.approvalId);
     if (consumed) {respondInstalled(ack, resultFor(captured.room, consumed)); return;}
-    if (!payments.get(captured.room, data.approvalId)) {actors.fail('outcome_unknown');}
+    if (!payments.get(captured.room, data.approvalId)) {
+      const closed = payments.closedEntry(captured.room, data.approvalId);
+      const detail = closed ? payments.closedDetail(captured.room, data.approvalId) : null;
+      if (closed && require('../shared/services/itemAbilityEligibility').ITEM_GRANT_INELIGIBLE_CODES.includes(closed.code)) {
+        actors.fail(`approval_${closed.code}`, closed.reason || detail?.reason || undefined);
+      }
+      actors.fail('outcome_unknown');
+    }
     closeApproval(captured.room, data.approvalId, 'declined');
     respond(ack, { success: true, code: 'declined', approvalId: data.approvalId });
   });
@@ -827,7 +1159,10 @@ function registerActorConsequenceHandlers(ctx) {
     if (player.isGM) {
       for (const entry of payments.listAll(room)) {pending.push({ approval: payments.gmProjection(entry), contentHash: entry.contentHash, submitterUid: entry.ownerUid, targetProposal: payments.targetProposal(entry) });}
     }
-    const targetProposals = payments.listAll(room).filter(e => e.approval.target?.ownerUid === uid && e.approval.target?.characterId === player.character?.id && e.targetPolicy?.mode === 'voluntary').map(payments.targetProposal);
+    const targetProposals = payments.listAll(room).filter(e => {
+      const targetRef = payments.consentTargetRef(e.approval);
+      return targetRef?.ownerUid === uid && targetRef?.characterId === player.character?.id && e.targetPolicy?.mode === 'voluntary';
+    }).map(payments.targetProposal);
     let closedApproval = null, consumedReceipt = null;
     if (data.approvalId && !payments.get(room, data.approvalId)) {
       const consumed = payments.consumedReceipt(room, data.approvalId);
@@ -835,12 +1170,24 @@ function registerActorConsequenceHandlers(ctx) {
         consumedReceipt = resultFor(room, consumed);
       } else {
         const closed = payments.closedEntry(room, data.approvalId);
+        const detail = closed ? payments.closedDetail(room, data.approvalId) : null;
         if (closed && (closed.ownerUid === uid || player.isGM)) {
-          closedApproval = { roomId: room.id, approvalId: data.approvalId, contentHash: closed.contentHash ?? null, code: closed.code };
+          const reason = closed.reason || detail?.reason || null;
+          const hasStaleContext = !!(reason || detail?.itemGrant);
+          closedApproval = {
+            roomId: room.id,
+            approvalId: data.approvalId,
+            contentHash: closed.contentHash ?? null,
+            code: closed.code,
+            ...(reason ? { reason } : {}),
+            ...(hasStaleContext && detail?.spellName ? { spellName: detail.spellName } : {}),
+            ...(detail?.itemGrant ? { itemGrant: detail.itemGrant } : {})
+          };
         }
       }
     }
-    respond(ack, { success: true, roomId: room.id, pending, targetProposals, ...(closedApproval ? { closedApproval } : {}), ...(consumedReceipt ? { consumedReceipt } : {}) });
+    const recentClosed = player.isGM ? payments.recentClosedForGm(room) : undefined;
+    respond(ack, { success: true, roomId: room.id, pending, targetProposals, ...(closedApproval ? { closedApproval } : {}), ...(consumedReceipt ? { consumedReceipt } : {}), ...(recentClosed ? { recentClosed } : {}) });
   });
   run('actor_spell_target_designate', async(data, ack) => {
     actors.keys(data, ['roomId', 'approvalId', 'contentHash']);
@@ -854,17 +1201,19 @@ function registerActorConsequenceHandlers(ctx) {
     if (entry.targetPolicy && entry.targetPolicy.gmUid !== room.gmId) actors.fail('target_proposal_changed');
     payments.ensureTargetPolicy(entry, captured.uid);
     const proposal = payments.targetProposal(entry);
-    toUid(room, entry.approval.target.ownerUid, 'actor_spell_target_pending', { roomId: room.id, proposal });
+    const consentTarget = payments.consentTargetRef(entry.approval);
+    toUid(room, consentTarget.ownerUid, 'actor_spell_target_pending', { roomId: room.id, proposal });
     respond(ack, { success: true, proposal });
   });
   run('actor_spell_target_respond', async(data, ack) => {
     actors.keys(data, ['roomId', 'approvalId', 'proposalId', 'termsHash', 'target', 'accept']);
     if (typeof data.accept !== 'boolean') actors.fail('invalid_target_response');
     const captured = context(data.roomId), { room, uid, player } = captured;
+    const receiptConsentTarget = receipt => receipt?.target || (Array.isArray(receipt?.targets) ? receipt.targets[1] : null);
     const consumed = payments.consumedReceipt(room, data.approvalId);
     if (consumed) {
-      const p = consumed.targetAcceptance;
-      if (consumed.target?.ownerUid !== uid || consumed.target?.characterId !== player.character?.id || actors.hash(consumed.target) !== actors.hash(data.target)) actors.fail('forbidden');
+      const p = consumed.targetAcceptance, target = receiptConsentTarget(consumed);
+      if (target?.ownerUid !== uid || target?.characterId !== player.character?.id || actors.hash(target) !== actors.hash(data.target)) actors.fail('forbidden');
       if (!p || p.proposalId !== data.proposalId || p.termsHash !== data.termsHash) actors.fail('target_proposal_changed');
       respondInstalled(ack, resultFor(room, consumed)); return;
     }
@@ -872,20 +1221,26 @@ function registerActorConsequenceHandlers(ctx) {
     if (!entry && payments.closedCode(room, data.approvalId) === 'consumed') actors.fail('retry_window_expired');
     if (!p || p.mode !== 'voluntary' || p.gmUid !== room.gmId || p.proposalId !== data.proposalId || p.termsHash !== data.termsHash) actors.fail('target_proposal_changed');
     const exactOwner = () => {
-      const t = entry.approval.target;
-      if (t.ownerUid !== uid || player.character?.id !== t.characterId || actors.hash(t) !== actors.hash(data.target) || actors.locate(room, t).token.ownerUserId !== uid) actors.fail('forbidden');
+      const t = payments.consentTargetRef(entry.approval);
+      if (!t || t.ownerUid !== uid || player.character?.id !== t.characterId || actors.hash(t) !== actors.hash(data.target) || actors.locate(room, t).token.ownerUserId !== uid) actors.fail('forbidden');
     };
     exactOwner(); await confirm(captured); await confirmPcBundleOwners(captured, entry.approval);
     const afterReceipt = payments.consumedReceipt(room, data.approvalId);
     if (afterReceipt) {
-      const accepted = afterReceipt.targetAcceptance;
-      if (afterReceipt.target?.ownerUid !== uid || afterReceipt.target?.characterId !== player.character?.id || actors.hash(afterReceipt.target) !== actors.hash(data.target)) actors.fail('forbidden');
+      const accepted = afterReceipt.targetAcceptance, target = receiptConsentTarget(afterReceipt);
+      if (target?.ownerUid !== uid || target?.characterId !== player.character?.id || actors.hash(target) !== actors.hash(data.target)) actors.fail('forbidden');
       if (!accepted || accepted.proposalId !== data.proposalId || accepted.termsHash !== data.termsHash) actors.fail('target_proposal_changed');
       respondInstalled(ack, resultFor(room, afterReceipt)); return;
     }
     exactOwner();
     if (payments.get(room, data.approvalId) !== entry || entry.targetPolicy !== p || p.gmUid !== room.gmId || p.bindingHash !== actors.hash(payments.targetTerms(entry))) actors.fail('target_proposal_changed');
     if (entry.approval.actionEpoch !== actors.epoch(room)) actors.fail('outcome_unknown');
+    if (!data.accept && require('../shared/services/authoredAbility').isTwoTarget(entry.approval)) {
+      // B33: declining the allied-PC consent closes the whole cast before either effect, with zero spend.
+      closeApproval(room, data.approvalId, 'declined');
+      respond(ack, { success: true, code: 'declined', approvalId: data.approvalId });
+      return;
+    }
     if (data.accept && p.withdrawn) actors.fail('target_acceptance_withdrawn');
     if (data.accept) p.acceptedUid = uid;
     else { delete p.acceptedUid; p.withdrawn = true; }
@@ -985,6 +1340,7 @@ function registerActorConsequenceHandlers(ctx) {
     const entry = strikes.get(room, approvalId);
     if (!entry) {return false;}
     strikes.close(room, approvalId, code);
+    if (code !== 'consumed') {interruptActionWindows(room, [approvalId]);}
     const payload = { roomId: room.id, approvalId, contentHash: entry.contentHash, code };
     const event = riposte.isApproval(entry.approval) ? 'actor_riposte_closed' : 'actor_strike_closed';
     toUid(room, entry.approval.source.ownerUid, event, payload); toGm(room, event, payload);
@@ -1132,6 +1488,7 @@ function registerActorConsequenceHandlers(ctx) {
   function closeOfferFor(room, commandId, code, approval = null) {
     const tombstone = blocks.closeOffer(room, commandId, code, approval);
     if (!tombstone) {return null;}
+    if (code !== 'consumed') {interruptActionWindows(room, [commandId, ...(approval?.approvalId ? [approval.approvalId] : [])]);}
     const payload = { roomId: room.id, commandId, code, closed: actors.clone(tombstone) };
     toUid(room, tombstone.target.ownerUid, 'actor_block_offer_closed', payload);
     if (room.gmId !== tombstone.target.ownerUid) {toGm(room, 'actor_block_offer_closed', payload);}
@@ -1141,6 +1498,7 @@ function registerActorConsequenceHandlers(ctx) {
     const entry = blocks.get(room, approvalId);
     if (!entry) {return false;}
     blocks.close(room, approvalId, code);
+    if (code !== 'consumed') {interruptActionWindows(room, [approvalId]);}
     const payload = { roomId: room.id, approvalId, contentHash: entry.contentHash, code };
     toUid(room, entry.approval.target.ownerUid, 'actor_block_closed', payload); toGm(room, 'actor_block_closed', payload);
     return true;
@@ -1169,17 +1527,17 @@ function registerActorConsequenceHandlers(ctx) {
     blocks.validateAttack(data.attack);
     const { room } = captured;
     if (data.attack.source.roomId !== room.id) {actors.fail('invalid_block_offer');}
-    const check = () => {
+    const check = (recordMiss = false) => {
       actors.assertCanAct(room, data.attack.source);
       const source = actors.locate(room, data.attack.source);
       if (source.contract.revision !== data.attack.sourceRevision) {actors.fail('stale_actor_revision');}
       if (data.attack.authored && actors.locate(room, data.attack.target).contract.revision !== data.attack.authored.targetRevision) actors.fail('stale_actor_revision');
-      blocks.checkOfferTarget(room, data.attack);
+      blocks.checkOfferTarget(room, data.attack, recordMiss ? data.commandId : null);
     };
-    check();
+    check(false);
     await confirm(captured);
     if (!captured.player.isGM) {actors.fail('forbidden');}
-    check();
+    check(true);
     const offer = blocks.addOffer(room, data.commandId, data.attack, blocks.sourceBaseline(room, data.attack.source));
     const payload = { roomId: room.id, commandId: offer.commandId, attack: actors.clone(offer.attack), attackHash: offer.attackHash };
     toUid(room, data.attack.target.ownerUid, 'actor_block_offered', { ...payload, attack: blocks.ownerAttack(offer.attack) });
@@ -1298,6 +1656,57 @@ function registerActorConsequenceHandlers(ctx) {
     // §3.9 R4: recorded outcomes of closed offers, for the GM and the target's owner only.
     const closedOffers = blocks.listClosedOffers(room, value => player.isGM || value.target.ownerUid === uid);
     respond(ack, { success: true, roomId: room.id, pending, offered, closedOffers });
+  });
+  run('actor_inventory_view', async(data, ack) => {
+    actors.keys(data, ['roomId', 'characterId']);
+    if (!privateHoldings.normalizeCharacterId(data.characterId)) {
+      actors.fail('invalid_character_id', 'Invalid characterId.');
+    }
+    const captured = context(data.roomId);
+    const ownerUid = await resolveCharacterOwnerUid(captured.room, data.characterId);
+    current(captured);
+    if (!ownerUid) {
+      actors.fail('PRIVATE_DATA_FORBIDDEN', 'Character ownership could not be verified.');
+    }
+    const preAccess = privateHoldings.canViewHoldings(captured.room, data.characterId, ownerUid, captured.uid);
+    if (!preAccess.allowed) {
+      actors.fail('PRIVATE_DATA_FORBIDDEN', 'Access to private inventory holdings is forbidden.');
+    }
+    await confirm(captured);
+    const holdings = privateHoldings.projectHoldingsForViewer(captured.room, data.characterId, ownerUid, captured.uid);
+    respond(ack, { success: true, roomId: captured.room.id, holdings });
+  });
+  run('actor_inventory_sync', async(data, ack) => {
+    actors.keys(data, ['roomId', 'characterId', 'items', ...(data && Object.prototype.hasOwnProperty.call(data, 'expectedRevision') ? ['expectedRevision'] : [])]);
+    if (!privateHoldings.normalizeCharacterId(data.characterId)) {
+      actors.fail('invalid_character_id', 'Invalid characterId.');
+    }
+    const captured = context(data.roomId);
+    const ownerUid = await resolveCharacterOwnerUid(captured.room, data.characterId);
+    current(captured);
+    if (!ownerUid || ownerUid !== captured.uid) {
+      actors.fail('forbidden', 'Only the character owner may mutate private inventory holdings.');
+    }
+    await confirm(captured);
+    const next = actors.clone(captured.room.gameState);
+    const stagedMut = privateHoldings.stageOwnerMutation(captured.room, next, {
+      characterId: data.characterId,
+      ownerUid,
+      actorUid: captured.uid,
+      items: data.items,
+      expectedRevision: data.expectedRevision
+    });
+    admit(captured.room, { next });
+    if (stagedMut.changed) {
+      pushPrivateInventoryUpdate(captured.room, {
+        characterId: data.characterId,
+        ownerUserId: ownerUid,
+        changed: true,
+        holdings: stagedMut.holdings
+      });
+    }
+    const holdings = privateHoldings.projectHoldingsForViewer(captured.room, data.characterId, ownerUid, captured.uid);
+    respond(ack, { success: true, roomId: captured.room.id, holdings });
   });
 }
 module.exports = { registerActorConsequenceHandlers };

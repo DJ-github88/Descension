@@ -153,6 +153,8 @@ const DiceRollingSystem = ({ hideSelectionBar = false }) => {
         const discardedNote = discarded.length > 0
           ? ` Kept ${chosen.value} over ${discarded.map((d) => d.rolls.length > 1 ? `(${d.rolls.join('+')}=${d.value})` : d.value).join(', ')}.`
           : '';
+        const breakdownSummary = rollContext.modifierBreakdown?.breakdownSummary || '';
+        const sourceNote = breakdownSummary ? ` [${breakdownSummary}]` : '';
 
         // Precise mathematical breakdown
         const dieMath = chosen.exploded
@@ -162,7 +164,7 @@ const DiceRollingSystem = ({ hideSelectionBar = false }) => {
           ? ` + Mod (${skillMod >= 0 ? `+${skillMod}` : skillMod}) = ${finalTotal}`
           : '';
         const fullFormulaText = `${dieMath}${modMath}`;
-        const message = `Rolled ${finalTotal} • ${fullFormulaText}${modeLabel}.${discardedNote}`;
+        const message = `Rolled ${finalTotal} • ${fullFormulaText}${sourceNote}${modeLabel}.${discardedNote}`;
 
         // Save skill outcome to the Zustand store so PhysicsDiceScene renders it!
         useDiceStore.setState({
@@ -175,6 +177,8 @@ const DiceRollingSystem = ({ hideSelectionBar = false }) => {
             chosenValue: finalTotal,
             rawDieValue: chosen.value,
             dieMath: fullFormulaText,
+            modifierSummary: breakdownSummary,
+            modifierBreakdown: rollContext.modifierBreakdown || null,
             discardedValue: discarded[0]?.value ?? null,
             discardedValues: discarded.map((d) => d.value),
             dieSize
@@ -187,7 +191,7 @@ const DiceRollingSystem = ({ hideSelectionBar = false }) => {
           id: `skill_roll_${Date.now()}`,
           type: 'combat_resource',
           attacker: characterName || 'Player',
-          message: `${characterName || 'Player'} rolled ${finalTotal} for ${skillName}: ${fullFormulaText}${modeLabel}${discardedNote}`,
+          message: `${characterName || 'Player'} rolled ${finalTotal} for ${skillName}: ${fullFormulaText}${sourceNote}${modeLabel}${discardedNote}`,
           timestamp: new Date().toISOString()
         });
       } else if (rollType === 'table') {

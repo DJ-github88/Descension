@@ -62,6 +62,14 @@ export function formatDamageDice(item) {
  */
 export function formatBlockingDice(item) {
     if (!item) return null;
+    if (item.broken === true) return 'broken';
+    const rawDur = typeof item.durability === 'string' ? item.durability : item.durability?.current;
+    if (typeof rawDur === 'string') {
+        const norm = rawDur.trim().toLowerCase();
+        if (['broken', 'd4', 'd6', 'd8', 'd10', 'd12', 'd20'].includes(norm)) {
+            return norm;
+        }
+    }
     if (item.blockingDice) return String(item.blockingDice);
     if (item.stats?.blockingDice) return String(item.stats.blockingDice);
     if (item.combatStats?.blockingDice) return String(item.combatStats.blockingDice);

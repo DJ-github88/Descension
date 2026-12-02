@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import MythrillWindow from './MythrillWindow';
 import { useSpellLibrary } from '../spellcrafting-wizard/context/SpellLibraryContext';
 import { getSpellRollableTable } from '../spellcrafting-wizard/core/utils/spellCardTransformer';
+import { normalizePropagationConfig } from '../spellcrafting-wizard/utils/canonicalSpellContract';
 import UnifiedSpellCard from '../spellcrafting-wizard/components/common/UnifiedSpellCard';
 import { triggerDisclosureForRecord } from '../spellcrafting-wizard/components/common/spellTriggerPresentation';
 
@@ -174,11 +175,10 @@ const SpellSelectionWindow = ({
       manaCost: spell.resourceConfig?.resourceAmount || spell.manaCost || 25,
 
       // Propagation configuration
-      propagation: spell.propagation || {
-        method: 'none',
-        behavior: '',
-        parameters: {}
-      },
+      propagation: normalizePropagationConfig(
+        spell.propagation ?? spell.authoredDraft?.propagation ?? spell.targetingConfig?.propagation ?? null,
+        { defaultEmpty: true }
+      ),
 
       // Stored trigger sections and their automation disclosure
       triggerConfig: spell.triggerConfig || spell.authoredDraft?.triggerConfig || null,

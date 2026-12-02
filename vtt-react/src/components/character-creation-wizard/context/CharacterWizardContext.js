@@ -221,7 +221,8 @@ export const getWizardAttributePreview = (state) => {
     return getEffectiveAttributes({
         ...original,
         ...planAttributeSave(original, data.baseStats, state.loadedAttributes),
-        race: data.race, subrace: data.subrace, background: data.background
+        race: data.race, subrace: data.subrace, background: data.background,
+        ...(data.ancestry !== undefined ? { ancestry: data.ancestry } : {})
     });
 };
 

@@ -4,10 +4,10 @@ Reusable room-authoritative map placement custody shared across Wizard **Traps**
 
 ## 1. Current Scope & Invariants
 
-- **Shipped Production Mode (`placedEffectPolicy.js`) — Fail-Closed for Arming**:
-  - `POLICY.creatorApproval` is `null` (`armedApproved() === false`), synced byte-identically between [`placedEffectPolicy.js`](file:///d:/VTT/vtt-react/src/services/placedEffectPolicy.js) and [`placedEffectPolicy.js`](file:///d:/VTT/server/shared/services/placedEffectPolicy.js).
-  - Ordinary GM placement (`actor_placed_effect_place`, `armed: false`), inspection (`actor_placed_effect_list`), reconnect/checkpoint recovery (`room.gameState.placedEffectLedger`), and GM removal (`actor_placed_effect_remove`) operate in production.
-  - Requests with `armed: true` fail closed (`placed_effect_arming_unapproved`), and `placedMovementTrigger.evaluateMovement` immediately exits when `armedApproved()` is `false`.
+- **Shipped Production Mode (`placedEffectPolicy.js`) — Creator-Approved PE1–PE4 for the First Armed Trap**:
+  - `POLICY.creatorApproval` is granted (`reference: 'PE1-PE4:first-armed-trap:2026-11-29'`, `armedApproved() === true`), synced byte-identically between [`placedEffectPolicy.js`](file:///d:/VTT/vtt-react/src/services/placedEffectPolicy.js) and [`placedEffectPolicy.js`](file:///d:/VTT/server/shared/services/placedEffectPolicy.js).
+  - Ordinary GM placement (`actor_placed_effect_place`), inspection (`actor_placed_effect_list`), per-player reveal (`actor_placed_effect_reveal`), manual disarm (`actor_placed_effect_disarm`), removal (`actor_placed_effect_remove`), and reconnect/checkpoint recovery (`room.gameState.placedEffectLedger`) all operate in production.
+  - Under PE1–PE4, an armed trap charges its AP/Mana once at placement (no refund on disarm or removal), sits visible to the GM and placer (and any player later shown it via GM **Reveal** in the trap's map context menu), fires once on voluntary outside-to-inside entry by any matching creature or PC regardless of discovery, emits combat-event narration, and disarms after firing.
 - **Existing Manual Wizard Traps Preserved**:
   - Saved manual Wizard `TRAP` drafts remain strictly manual (`spellType: 'TRAP'` in [`authoredAbility.js`](file:///d:/VTT/vtt-react/src/services/authoredAbility.js) and [`trapAuthoringAndManualGuard.test.jsx`](file:///d:/VTT/vtt-react/src/components/spellcrafting-wizard/__tests__/trapAuthoringAndManualGuard.test.jsx)), without modifying `authoredAbility.js`, `installedDefinitionRegistry.js`, or `executionCompatibility.js`.
 
@@ -50,19 +50,17 @@ Shared custody (`location`, `owner`, `definitionRef`, staleness, map/HUD overlay
 - **Totemist Totems (`family: 'totem'`)**: Class design ([`totemistData.js`](file:///d:/VTT/vtt-react/src/data/classes/totemistData.js), [`totemistResourceGuide.js`](file:///d:/VTT/vtt-react/src/data/resourceSystems/totemistResourceGuide.js)) uses **Conduit Attunement (0–10)**, up to **3 physical pylons** with discrete HP durability (`3x Level + Attunement`), persistent directional/pulse zones, and `manual-only` expiry instead of trap consumption.
 - `placedEffectArmed.isolated.test.js` swaps `setTestRulesForTest` to `{ visibility: 'public', expiry: 'manual-only', triggerEligibility: { actorKind: 'any', relationship: 'ally', voluntaryMoveOnly: true } }` to prove `inscription` and `totem` reuse map custody without inheriting single-use trap consumption or hidden trap visibility.
 
-## 5. Creator Rulings Needed for the First Actual Wizard Trap
+## 5. Creator Rulings (Approved 2026-11-29 for First Armed Trap)
 
-Turning armed prototype support into the first real Wizard Trap requires explicit sign-off on four open rulings (`placedEffectPolicy.DECISIONS`):
-
-1. **`PE1_TRIGGER_ELIGIBILITY` — Who triggers a Wizard Trap, and by what movement?**
-   - *Decision needed*: Confirm whether only voluntary moves by `'enemy'` `'creature'` tokens trigger traps (`actorKind: 'creature'`, `relationship: 'enemy'`, `voluntaryMoveOnly: true`), or whether forced movement / teleport / hostile PCs / neutral NPCs can trigger.
-   - *Recommended default*: `actorKind: 'creature'`, `relationship: 'enemy'`, `voluntaryMoveOnly: true` (matching `passiveMovementEntry` conservative defaults).
-2. **`PE2_PAYMENT` — When and how is a Wizard Trap paid for?**
-   - *Decision needed*: Confirm whether placing/arming a Wizard Trap deducts AP/Mana at placement time (requiring owner pre-approval like P9/A10 spells), at trigger detonation, or starts `'none'` until manual class cost settlement is wired.
-   - *Recommended default*: Defer automatic deduction until owner approval UI for placement costs is built (`payment: 'none'` for initial GM-placed trap).
-3. **`PE3_VISIBILITY` — Who sees placed Wizard Traps on map and HUD?**
-   - *Decision needed*: Confirm whether Wizard Traps default to `'owner-and-gm'` (hidden from other players/enemies) or `'gm-only'` until detected/triggered.
-   - *Recommended default*: `'owner-and-gm'` (caster knows where their own trap sits; observers cannot read concealed trap markers).
-4. **`PE4_EXPIRY` — How do placed traps consume or expire?**
-   - *Decision needed*: Confirm `'consume-on-first-trigger'` (marking placement `consumed` atomically with condition application), whether any save/miss still consumes the trap, and whether rest/room-reset clears active traps.
-   - *Recommended default*: `'consume-on-first-trigger'` on first eligible entry.
+1. **`PE1_TRIGGER_ELIGIBILITY` — Approved**:
+   - Fires on voluntary movement from outside to inside the placed radius when the mover matches the trap's authored targeting (`enemy`, `ally`, or `any`).
+   - Player characters qualify under the exact same targeting rules as creatures (`actorKind: 'any'`).
+   - Matching actors trigger the trap whether or not it has been revealed to them (`triggersRegardlessOfDiscovery: true`).
+2. **`PE2_PAYMENT` — Approved**:
+   - Paid once atomically at placement (`payment: 'pay-once-at-placement'`, temp-first AP/Mana deduction on the placer PC).
+   - Disarm (automatic after firing or manual GM disarm) and removal give **no refund** (`refundOnDisarmOrRemove: false`).
+3. **`PE3_VISIBILITY` — Approved**:
+   - Visible to GM and placer before reveal (`visibility: 'owner-and-gm'`).
+   - When a player searches for the trap, the GM adjudicates the check and uses **Reveal → [Player]** in the trap's map context menu (`actor_placed_effect_reveal`) to show it to the player who found it. Unrevealed players receive neither map/HUD placement markers nor trap metadata on placement payment receipts.
+4. **`PE4_EXPIRY` — Approved**:
+   - Fires once and disarms automatically after firing (`expiry: 'disarm-on-first-trigger'`, transitioning `armed: false, state: 'disarmed'`).

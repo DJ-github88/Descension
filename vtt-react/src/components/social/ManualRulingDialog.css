@@ -1,0 +1,340 @@
+/* Reusable GM manual ruling modal & CombatTab / HUD queue action controls.
+ * Matches the calm parchment palette of SpellConsequencePanel.css. */
+.manual-ruling-notice-actions {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.manual-ruling-open-btn {
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #2b2116;
+  background: #efe3c8;
+  border: 1px solid #8a6d45;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.manual-ruling-open-btn:hover {
+  background: #e6d5b2;
+}
+
+.manual-ruling-open-btn:focus-visible {
+  outline: 2px solid #34588f;
+  outline-offset: 2px;
+}
+
+.manual-ruling-recorded-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #214e2a;
+  background: #e4efe3;
+  border: 1px solid #5f8d63;
+  border-radius: 4px;
+}
+
+.chat-message.combat-message.manual-ruling-receipt {
+  border-left: 3px solid #8a6d45;
+  background: rgba(246, 239, 225, 0.85);
+}
+
+.manual-ruling-draft-inline {
+  margin-top: 4px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  color: #4b3923;
+  background: rgba(246, 239, 225, 0.72);
+  border: 1px solid #cbb793;
+  border-radius: 4px;
+}
+
+.mr-hud-queue {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: #f6efe1;
+  color: #2b2116;
+  border: 1px solid #8a6d45;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  font-size: 12px;
+}
+
+.mr-hud-heading {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: #5b3b1e;
+}
+
+.mr-hud-card {
+  padding: 6px 8px;
+  background: #fbf6ea;
+  border: 1px solid #c9b48f;
+  border-radius: 4px;
+}
+
+.mr-hud-card + .mr-hud-card {
+  margin-top: 6px;
+}
+
+.mr-hud-card-title {
+  font-weight: 700;
+  color: #2b2116;
+  margin-bottom: 3px;
+}
+
+.mr-hud-card-draft {
+  color: #4b3923;
+  line-height: 1.35;
+  margin-bottom: 6px;
+}
+
+.manual-ruling-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 16, 12, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 15000;
+  pointer-events: auto;
+}
+
+.manual-ruling-panel {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  background: #f6efe1;
+  color: #2b2116;
+  border: 1px solid #8a6d45;
+  border-radius: 8px;
+  padding: 16px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+  font-size: 13px;
+}
+
+.manual-ruling-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  border-bottom: 1px solid #c9b48c;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+}
+
+.manual-ruling-header h3 {
+  margin: 0;
+  font-size: 17px;
+  color: #2b2116;
+}
+
+.manual-ruling-close-x {
+  background: none;
+  border: none;
+  color: #2b2116;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.manual-ruling-summary {
+  background: #fbf6ea;
+  border: 1px solid #c9b48f;
+  border-radius: 4px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.manual-ruling-summary p {
+  margin: 3px 0;
+}
+
+.manual-ruling-draft-box {
+  margin: 8px 0 6px;
+  padding: 7px 9px;
+  background: #f3e8d2;
+  border: 1px solid #bfa478;
+  border-radius: 4px;
+}
+
+.manual-ruling-draft-heading {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.35px;
+  color: #5b3b1e;
+  margin-bottom: 4px;
+}
+
+.manual-ruling-draft-dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.manual-ruling-draft-dl dt {
+  font-weight: 700;
+  color: #5d4b33;
+}
+
+.manual-ruling-draft-dl dd {
+  margin: 0;
+  color: #2b2116;
+}
+
+.manual-ruling-scope-note {
+  font-size: 12px;
+  color: #5d4b33;
+}
+
+.manual-ruling-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
+
+.manual-ruling-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.manual-ruling-field-full {
+  grid-column: 1 / -1;
+}
+
+.manual-ruling-field label {
+  font-weight: 600;
+  color: #2b2116;
+}
+
+.manual-ruling-field select,
+.manual-ruling-field input {
+  padding: 6px 8px;
+  border: 1px solid #8a6d45;
+  border-radius: 4px;
+  background: #fffcf5;
+  color: #2b2116;
+  font-size: 13px;
+}
+
+.manual-ruling-field select:disabled,
+.manual-ruling-field input:disabled {
+  background: #ece3d1;
+  color: #5d4b33;
+}
+
+.manual-ruling-preview {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid #c9b48f;
+  border-radius: 4px;
+  background: #fbf6ea;
+}
+
+.manual-ruling-preview h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.manual-ruling-preview dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 0;
+}
+
+.manual-ruling-preview dt {
+  font-weight: 600;
+}
+
+.manual-ruling-preview dd {
+  margin: 0;
+}
+
+.manual-ruling-warning {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border: 1px solid #c07a24;
+  border-radius: 4px;
+  background: #fdf2df;
+  color: #7a4208;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manual-ruling-alert {
+  margin: 8px 0;
+  padding: 6px 8px;
+  border: 1px solid #8a2a1b;
+  border-radius: 4px;
+  background: #fbeae7;
+  color: #7d1f11;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manual-ruling-status {
+  margin: 8px 0;
+  padding: 6px 8px;
+  border: 1px solid #34588f;
+  border-radius: 4px;
+  background: #eaf1fb;
+  color: #1d3a66;
+  font-size: 12px;
+}
+
+.manual-ruling-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  border-top: 1px solid #c9b48c;
+  padding-top: 10px;
+}
+
+.manual-ruling-actions button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid #8a6d45;
+  border-radius: 4px;
+  background: #efe3c8;
+  color: #2b2116;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.manual-ruling-actions button.manual-ruling-primary {
+  font-weight: 700;
+  background: #dfca9f;
+}
+
+.manual-ruling-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.manual-ruling-actions button:focus-visible {
+  outline: 2px solid #34588f;
+  outline-offset: 2px;
+}
+
+.manual-ruling-meta {
+  font-size: 12px;
+  color: #5d4b33;
+}
