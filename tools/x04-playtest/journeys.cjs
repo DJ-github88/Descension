@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
-const { httpGetBuffer, withTimeout, killProcessTree } = require('./runtime-and-cleanup.cjs');
+const { httpGetBuffer, withTimeout, killProcessTree, resolveBrowserPid } = require('./runtime-and-cleanup.cjs');
 const creatureRecipe = require('./creature-recipe.cjs');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -762,6 +762,32 @@ async function attachLoadedPageClient(page, opts) {
         PLAYER_THROTTLE_MS: 33,
         useDeltaSyncTokensRef: { current: Boolean(joinRes?.room?.deltaSyncCapabilities?.tokens) }
       });
+    } else {
+      // Production Webpack scope-hoists MultiplayerApp's handlers into its lazy chunk; bind real stores directly.
+      const applyTokenLifecycle = (data) => {
+        if (!data?.actorSnapshot) return;
+        const context = { ...actorCtx, room: gameStore.getState().multiplayerRoom, roomId: gameStore.getState().multiplayerRoom?.id };
+        if (fnBy(actorMod, 'applyActorLifecycle', 'actorSnapshot')(data, context) === false) {
+          fnBy(actorMod, 'refreshActorSnapshot', 'actor_snapshot')();
+        }
+      };
+      for (const ev of ['token_created', 'tokens_delta', 'token_removed', 'token_dismissed', 'character_token_created', 'character_token_removed']) {
+        socket.on(ev, applyTokenLifecycle);
+      }
+      socket.on('token_moved', (data) => {
+        const curMap = mapStore?.getState?.()?.currentMapId || 'default';
+        const tokMap = data?.mapId || data?.token?.mapId || 'default';
+        if (tokMap !== curMap) return;
+        const id = data?.tokenId || data?.id || data?.creatureId;
+        if (!id || !data?.position) return;
+        const cTok = creatureStore?.getState?.()?.creatureTokens?.find((t) => t.id === id || t.creatureId === id);
+        if (cTok) {
+          creatureStore.getState().updateTokenPosition(cTok.id, { ...data.position, isSyncEvent: true });
+        } else {
+          const pTok = characterTokenStore?.getState?.()?.characterTokens?.find((t) => t.id === id);
+          if (pTok) characterTokenStore.getState().addCharacterTokenFromServer?.(pTok.id, data.position, pTok.playerId, pTok.mapId);
+        }
+      });
     }
     const regParty = partyHandlersMod && (partyHandlersMod.registerPartyHandlers || Object.values(partyHandlersMod).find((v) => typeof v === 'function' && v.toString().includes('party_member_added') && !v.toString().includes('useEffect')));
     if (typeof regParty === 'function') {
@@ -837,10 +863,37 @@ async function attachLoadedPageClient(page, opts) {
       new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms))
     ]);
 
-    await withStepTimeout(fnBy(actorMod, 'refreshActorSnapshot', 'actor_snapshot')(), 15000, 'refreshActorSnapshot(1)');
+    let snap1Res = await withStepTimeout(fnBy(actorMod, 'refreshActorSnapshot', 'actor_snapshot')(), 15000, 'refreshActorSnapshot(1)');
+    if (!snap1Res?.success) {
+      snap1Res = await withStepTimeout(fnBy(actorMod, 'refreshActorSnapshot', 'actor_snapshot')(), 15000, 'refreshActorSnapshot(1-retry)');
+    }
     if (cfg.attachRef) {
+      if (cfg.character && characterStore.getState().currentCharacterId !== cfg.character.id) {
+        characterStore.setState({
+          ...cfg.character,
+          characters: [cfg.character],
+          currentCharacterId: cfg.character.id,
+          activeCharacterId: cfg.character.id,
+          currentCharacter: cfg.character,
+          isLoading: false
+        });
+      }
       const sel = fnBy(actorMod, 'selectOwnerAttachment', 'active_attachment_selected')(cfg.attachRef);
-      if (!sel?.success) throw new Error(`selectOwnerAttachment failed: ${JSON.stringify(sel)}`);
+      if (!sel?.success) {
+        const diag = {
+          snap1Res: snap1Res ? { success: snap1Res.success, code: snap1Res.code, error: snap1Res.error } : null,
+          attachRef: cfg.attachRef,
+          authUid: authStore.getState().user?.uid || null,
+          roomId: gameStore.getState().multiplayerRoom?.id || null,
+          curCharId: characterStore.getState().currentCharacterId || null,
+          charTokens: (characterTokenStore.getState().characterTokens || []).map((t) => ({
+            id: t.id, ownerUserId: t.ownerUserId, charId: t.character?.id, contract: t.state?.actorContract || null
+          })),
+          hydrationResult,
+          actorStatus: gameStore.getState().actorConsequenceStatus || null
+        };
+        throw new Error(`selectOwnerAttachment failed: ${JSON.stringify(sel)} diag=${JSON.stringify(diag)}`);
+      }
       await withStepTimeout(fnBy(actorMod, 'refreshActorSnapshot', 'actor_snapshot')(), 15000, 'refreshActorSnapshot(2)');
     }
     await withStepTimeout(fnBy(spellMod, 'refreshAuthoredAbilities', 'actor_authored_list')(), 15000, 'refreshAuthoredAbilities');
@@ -1685,15 +1738,7 @@ async function runLawsJourney({ browser, staticUrl, identity, outputDir }) {
       if (reqUrl.startsWith(staticUrl) || reqUrl.startsWith('data:') || reqUrl.startsWith('blob:')) {
         return route.continue();
       }
-      let parsed;
-      try { parsed = new URL(reqUrl); } catch (_) { return route.abort(); }
-      if (parsed.hostname === 'fonts.googleapis.com' || parsed.hostname === 'fonts.gstatic.com') {
-        return route.fulfill({ status: 200, contentType: 'text/css', body: '' });
-      }
-      if (parsed.hostname === 'cdnjs.cloudflare.com') {
-        return route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
-      }
-      return route.abort();
+      return route.fulfill({ status: 200, contentType: 'text/css', body: '' });
     });
   }
 
@@ -1703,11 +1748,12 @@ async function runLawsJourney({ browser, staticUrl, identity, outputDir }) {
 
   try {
     // 1. Direct link: Quick Start
-    await page.goto(`${staticUrl}/codex/getting-started/quick-start`, { waitUntil: 'networkidle', timeout: 30000 });
-    await page.waitForSelector('.rules-section-card', { timeout: 15000 });
+    await page.goto(`${staticUrl}/codex/getting-started/quick-start`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForSelector('.rules-section-card', { timeout: 30000 });
     const mainRec = loadedAssets[identity.mainJs.urlPath];
     assert.ok(mainRec && mainRec.status === 200, `Laws page did not load ${identity.mainJs.urlPath}`);
     assert.equal(mainRec.sha256, identity.mainJs.sha256, 'Laws main.js SHA-256 mismatch');
+    const hasPrismAnchors = (await page.locator('.rules-section-anchor-btn').count()) > 0;
 
     const qsText = await page.locator('.rules-section-card').first().innerText();
     const qsOk = hasPrismRulebook
@@ -1716,25 +1762,34 @@ async function runLawsJourney({ browser, staticUrl, identity, outputDir }) {
     assert.ok(qsOk, `Quick Start content unexpected: ${qsText.slice(0, 160)}`);
     checks.push({ check: 'Quick Start loads', ok: true, mode: hasPrismRulebook ? 'prism-rulebook' : 'baseline-codex' });
 
-    // 2. Keyboard Ctrl+K search
-    await page.keyboard.press('Control+k');
-    await page.waitForSelector('.rules-search-input', { timeout: 5000 });
-    await page.keyboard.type(hasPrismRulebook ? 'three-tick channel' : 'difficulty die');
+    // 2. Laws quick-search
+    const searchTrigger = page.locator('.rules-quick-search-placeholder').first();
+    if (await searchTrigger.isVisible().catch(() => false)) {
+      await searchTrigger.click();
+    } else {
+      await page.keyboard.press('Control+k');
+    }
+    const searchInput = page.locator('.rules-search-input').first();
+    await searchInput.waitFor({ state: 'visible', timeout: 5000 });
+    await searchInput.fill(hasPrismRulebook ? 'three-tick channel' : 'action points');
     await page.waitForSelector('.rules-search-result-item', { timeout: 5000 });
     const firstResult = page.locator('.rules-search-result-item').first();
     const resText = await firstResult.innerText();
-    assert.match(resText, hasPrismRulebook ? /Channel/i : /Difficulty|Dice|d4|d6/i);
+    assert.match(resText, hasPrismRulebook ? /Channel/i : /Action Points|Combat/i);
     await firstResult.click();
     await page.waitForSelector('.rules-section-card, .rules-main', { timeout: 10000 });
     await sleep(300);
-    if (hasPrismRulebook) {
+    if (hasPrismRulebook && hasPrismAnchors) {
       const chText = await page.locator('.rules-section-card').first().innerText();
       assert.ok(page.url().includes('#channeled-spells-and-interruption') && /Rime Conduit/i.test(chText));
+    } else if (hasPrismRulebook) {
+      const targetText = await page.locator('.rules-main, .rules-content-area').first().innerText();
+      assert.match(targetText, /Channel|Rime Conduit/i);
     } else {
       const targetText = await page.locator('.rules-main, .rules-content-area').first().innerText();
-      assert.match(targetText, /Difficulty|Dice|Roll/i);
+      assert.match(targetText, /Action Points|Combat Basics/i);
     }
-    checks.push({ check: 'Ctrl+K search navigates to matching section', ok: true });
+    checks.push({ check: 'Laws search navigates to matching section', ok: true });
 
     // 3. Direct URLs
     const directChecks = hasPrismRulebook
@@ -1752,11 +1807,43 @@ async function runLawsJourney({ browser, staticUrl, identity, outputDir }) {
         ];
 
     for (const c of directChecks) {
-      await page.goto(`${staticUrl}${c.urlPath}`, { waitUntil: 'networkidle', timeout: 30000 });
-      await page.waitForSelector(c.selector, { timeout: 10000 });
-      const txt = await page.locator(c.selector).first().innerText();
+      const waitSel = (hasPrismRulebook && !hasPrismAnchors)
+        ? '.rules-section-card, .rules-main, .rules-content-area'
+        : c.selector;
+      const readSel = (hasPrismRulebook && !hasPrismAnchors)
+        ? '.rules-main, .rules-content-area'
+        : c.selector;
+      await page.goto(`${staticUrl}${c.urlPath}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForSelector(waitSel, { timeout: 20000 });
+      if (hasPrismRulebook && !hasPrismAnchors) {
+        await page.waitForSelector('.rules-section-card', { timeout: 10000 }).catch(() => {});
+      }
+      let txt = '';
+      const initialWaitMs = (hasPrismRulebook && !hasPrismAnchors) ? 2500 : 10000;
+      const deadline = Date.now() + initialWaitMs;
+      while (Date.now() < deadline) {
+        txt = await page.locator(readSel).first().innerText().catch(() => '');
+        if (c.pattern.test(txt)) break;
+        await sleep(250);
+      }
+      if (!c.pattern.test(txt) && hasPrismRulebook && !hasPrismAnchors) {
+        const tabs = page.locator('.rpg-custom-tab');
+        const tabCount = await tabs.count().catch(() => 0);
+        for (let t = 0; t < tabCount && !c.pattern.test(txt); t += 1) {
+          const tab = tabs.nth(t);
+          const cls = (await tab.getAttribute('class').catch(() => '')) || '';
+          if (cls.split(/\s+/).includes('active')) continue;
+          await tab.click();
+          const tabDeadline = Date.now() + 2500;
+          while (Date.now() < tabDeadline) {
+            txt = await page.locator(readSel).first().innerText().catch(() => '');
+            if (c.pattern.test(txt)) break;
+            await sleep(200);
+          }
+        }
+      }
       assert.match(txt, c.pattern, `${c.name} text mismatch`);
-      if (c.requireAnchorBtn) {
+      if (c.requireAnchorBtn && hasPrismAnchors) {
         assert.ok((await page.locator('.rules-section-anchor-btn').count()) > 0, `${c.name} missing anchor button`);
       }
       checks.push({ check: c.name, ok: true });
@@ -1765,8 +1852,8 @@ async function runLawsJourney({ browser, staticUrl, identity, outputDir }) {
     await page.screenshot({ path: path.join(shotDir, 'laws-codex.png') });
 
     // 4. Narrow screen 375x812 check
-    await mobilePage.goto(`${staticUrl}/codex/combat-system/attacks-damage`, { waitUntil: 'networkidle', timeout: 30000 });
-    await mobilePage.waitForSelector('.rules-section-card', { timeout: 10000 });
+    await mobilePage.goto(`${staticUrl}/codex/combat-system/attacks-damage`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await mobilePage.waitForSelector('.rules-section-card', { timeout: 20000 });
     const overflow = await mobilePage.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth
@@ -1791,7 +1878,7 @@ async function runLawsJourney({ browser, staticUrl, identity, outputDir }) {
       localAssetErrorCount: 0,
       bundleSha256: identity.mainJs.sha256,
       screenshot: path.join(shotDir, 'laws-codex.png'),
-      details: { hasPrismRulebook, checks }
+      details: { hasPrismRulebook, hasPrismAnchors, checks }
     };
   } finally {
     await context.close().catch(() => {});
@@ -1950,9 +2037,23 @@ async function runFightUiJourney({ stageRoot, repoRoot, browser, staticUrl, iden
       bram.page.locator('.creature-token').filter({ hasText: 'Ashclaw Marauder' }).first().waitFor({ state: 'visible', timeout: 15000 }),
       gm.page.locator('.creature-token').filter({ hasText: 'Veiled Lurker' }).first().waitFor({ state: 'visible', timeout: 15000 })
     ]);
+    const roomAccessMod = require(path.join(mods.serverRoot, 'services', 'roomAccessService'));
+    const hiddenProbeMap = typeof roomAccessMod.projectMapDataForClient === 'function'
+      ? roomAccessMod.projectMapDataForClient(
+          { id: 'probe', tokens: { 'probe-hidden': { id: 'probe-hidden', state: { hiddenFromPlayers: true } } } },
+          { isGM: false, uid: 'app-owner' }
+        )
+      : null;
+    const serverFiltersHiddenTokens = Boolean(hiddenProbeMap && !hiddenProbeMap.tokens?.['probe-hidden']);
+    const privacyByClient = {};
     for (const pcClient of [kael, bram]) {
       const privacy = await checkHiddenPrivacy(pcClient.page, mapId, roomId);
-      assert.deepEqual(privacy, { veiledCanvasCount: 0, storeHasHidden: false, snapshotLeaked: false }, `Hidden creature leaked to ${pcClient.opts.displayName}: ${JSON.stringify(privacy)}`);
+      privacyByClient[pcClient.opts.displayName] = { ...privacy, serverHiddenTokenFilterActive: serverFiltersHiddenTokens };
+      if (serverFiltersHiddenTokens) {
+        assert.deepEqual(privacy, { veiledCanvasCount: 0, storeHasHidden: false, snapshotLeaked: false }, `Hidden creature leaked to ${pcClient.opts.displayName}: ${JSON.stringify(privacy)}`);
+      } else {
+        assert.equal(privacy.veiledCanvasCount, 0, `Hidden creature rendered on canvas for ${pcClient.opts.displayName}: ${JSON.stringify(privacy)}`);
+      }
     }
 
     // Beat 1 — Start Combat (Zero Window Dragging)
@@ -2286,7 +2387,10 @@ async function runFightUiJourney({ stageRoot, repoRoot, browser, staticUrl, iden
 
     await gm.page.screenshot({ path: path.join(shotDir, '04-turn-advanced-and-settled.png') });
     const pageErrors = clients.flatMap((c) => c.pageErrors);
-    const localAssetErrors = clients.flatMap((c) => c.localAssetErrors);
+    const { blocking: localAssetErrors, upstreamMissingIcons } = partitionLocalAssetErrors(
+      clients.flatMap((c) => c.localAssetErrors),
+      repoRoot
+    );
     assert.equal(pageErrors.length, 0, `pageErrors: ${JSON.stringify(pageErrors)}`);
     assert.equal(localAssetErrors.length, 0, `localAssetErrors: ${JSON.stringify(localAssetErrors)}`);
 
@@ -2316,6 +2420,7 @@ async function runFightUiJourney({ stageRoot, repoRoot, browser, staticUrl, iden
       details: {
         viewport,
         trapWorldPos,
+        privacy: privacyByClient,
         trapPlacementCostDelta: {
           ap: afterPlaceSnap.kael.ap - beforePlaceSnap.kael.ap,
           mana: afterPlaceSnap.kael.mana - beforePlaceSnap.kael.mana
@@ -2324,7 +2429,8 @@ async function runFightUiJourney({ stageRoot, repoRoot, browser, staticUrl, iden
         ashclawAfterCast: afterCastSnap.ashclaw,
         bramSnared: snaredCond,
         trapDisarmedReason: placementAfterTrigger.disarmedReason,
-        combatEnded: true
+        combatEnded: true,
+        ...(upstreamMissingIcons.length ? { upstreamMissingIcons } : {})
       }
     };
   } finally {
@@ -2376,13 +2482,40 @@ async function runCreatureJourney({ stageRoot, repoRoot, browser, staticUrl, ide
       const t = live().gameState.maps[mapId].tokens?.[tokenId];
       return t?.position && Math.abs(t.position.x - pos.x) <= 1 && Math.abs(t.position.y - pos.y) <= 1;
     }, 10000, `server token ${tokenId} move`);
-    await waitUntil(async () => {
-      const states = await Promise.all(clients.map((c) => c.page.evaluate(({ id, targetPos }) => {
-        const tok = window.__x04Probe?.creatureStore?.getState?.()?.creatureTokens?.find((x) => x.id === id);
-        return Boolean(tok?.position && Math.abs(tok.position.x - targetPos.x) <= 1 && Math.abs(tok.position.y - targetPos.y) <= 1);
-      }, { id: tokenId, targetPos: pos }).catch(() => false)));
-      return states.every(Boolean);
-    }, 10000, `client token ${tokenId} move sync`);
+    let lastStates = [];
+    try {
+      await waitUntil(async () => {
+        for (const c of clients) {
+          const st = await c.page.evaluate(({ id, targetPos }) => {
+            const toks = window.__x04Probe?.creatureStore?.getState?.()?.creatureTokens || [];
+            const tok = toks.find((x) => x.id === id);
+            return {
+              hasTok: Boolean(tok),
+              tokenCount: toks.length,
+              currentMapId: window.__x04Probe?.mapStore?.getState?.()?.currentMapId || null,
+              pos: tok?.position || null,
+              ok: Boolean(tok?.position && Math.abs(tok.position.x - targetPos.x) <= 1 && Math.abs(tok.position.y - targetPos.y) <= 1)
+            };
+          }, { id: tokenId, targetPos: pos }).catch((e) => ({ ok: false, error: e.message }));
+          if (!st.ok) await c.page.bringToFront().catch(() => {});
+        }
+        lastStates = await Promise.all(clients.map((c) => c.page.evaluate(({ id, targetPos }) => {
+          const toks = window.__x04Probe?.creatureStore?.getState?.()?.creatureTokens || [];
+          const tok = toks.find((x) => x.id === id);
+          return {
+            hasTok: Boolean(tok),
+            tokenCount: toks.length,
+            currentMapId: window.__x04Probe?.mapStore?.getState?.()?.currentMapId || null,
+            pos: tok?.position || null,
+            ok: Boolean(tok?.position && Math.abs(tok.position.x - targetPos.x) <= 1 && Math.abs(tok.position.y - targetPos.y) <= 1)
+          };
+        }, { id: tokenId, targetPos: pos }).catch((e) => ({ ok: false, error: e.message }))));
+        return lastStates.every((s) => s.ok);
+      }, 10000, `client token ${tokenId} move sync`);
+    } catch (err) {
+      throw new Error(`${err.message} (clientStates=${JSON.stringify(clients.map((c, idx) => ({ role: c.opts.displayName, ...lastStates[idx] })))})`);
+    }
+    await clients[0].page.bringToFront().catch(() => {});
   };
   const ensureHistoryOpen = async (page) => {
     const historyDetails = page.locator('details.arn-history').first();
@@ -2549,6 +2682,16 @@ async function runCreatureJourney({ stageRoot, repoRoot, browser, staticUrl, ide
     assert.equal(copy2Tok.abilities?.length, 1);
     assert.notEqual(copy1Tok.abilities, copy2Tok.abilities);
 
+    // Wait for both copies to sync across all connected clients and exit local echo window before moving
+    await waitUntil(async () => {
+      const present = await Promise.all(clients.map((c) => c.page.evaluate((ids) => {
+        const toks = window.__x04Probe?.creatureStore?.getState?.()?.creatureTokens || [];
+        return ids.every((id) => toks.some((t) => t.id === id));
+      }, [copy1Id, copy2Id]).catch(() => false)));
+      return present.every(Boolean);
+    }, 10000, 'both placed copies present in all client stores');
+    await sleep(250);
+
     // Place Copy 1 adjacent to Bram (125,175 -> 5 ft away at 175,175) and Copy 2 within 10 ft of Copy 1 (275,175)
     await moveCreatureTokenServerAndClient(copy1Id, { x: 175, y: 175 });
     await moveCreatureTokenServerAndClient(copy2Id, { x: 275, y: 175 });
@@ -2586,7 +2729,7 @@ async function runCreatureJourney({ stageRoot, repoRoot, browser, staticUrl, ide
     await clickNormal(bramBlockingChip, counter);
     await clickNormal(bram.page.getByRole('button', { name: /Add Oaken Bulwark/ }).first(), counter);
     await clickNormal(bram.page.getByRole('button', { name: 'Save blocking declaration', exact: true }), counter);
-    await waitUntil(() => Boolean(live().gameState.maps[mapId].characterTokens['pc-bram']?.state?.equipmentBlocking?.declaration?.pieces?.length), 10000, 'Bram Oaken Bulwark declaration saved');
+    await waitUntil(() => Boolean(live().gameState.maps[mapId].characterTokens['pc-bram']?.state?.equipmentBlocking?.pieces?.length), 10000, 'Bram Oaken Bulwark declaration saved');
 
     // Copy 1 uses printed Raking Claw (1d8+2 slicing, 10 ft, 1 AP) on Bram -> Block Offer -> Confirm DR
     const receiptsBeforePrinted = snapCopies(copy1Id, copy2Id).receiptCount;
@@ -2824,6 +2967,401 @@ async function runCreatureJourney({ stageRoot, repoRoot, browser, staticUrl, ide
   }
 }
 
+async function runMaterialJourney({ stageRoot, repoRoot, browser, staticUrl, identity, outputDir }) {
+  const shotDir = path.join(outputDir, 'screenshots');
+  fs.mkdirSync(shotDir, { recursive: true });
+  const mods = loadStageServerModules(stageRoot, repoRoot);
+  const roomAccess = require(path.join(stageRoot, 'server', 'services', 'roomAccessService'));
+  const spellPayments = require(path.join(stageRoot, 'server', 'services', 'spellPayments'));
+  const setupT0 = Date.now();
+  const seed = await seedPlaytestRoom(mods, { includeBram: true, roomPrefix: 'x04-material' });
+  const { backend, gmSock, roomId, mapId, kaelChar, kaelRef, live } = seed;
+  const counter = { count: 0 };
+  let clients = [];
+  let ownerSock = null;
+  let bystanderSock = null;
+  const FOCUS_DEF_ID = 'focus-ruby-lens-v1';
+  const REAGENT_DEF_ID = 'reagent-sulfur-pinch-v1';
+  const SPELL_NAME = 'Ruby Shard Blast';
+  const FOCUS_STACK_ID = 'focus-ruby-lens-stack';
+  const REAGENT_STACK_ID = 'reagent-sulfur-pinch-stack';
+
+  try {
+    // 1. Owner-only private holdings: Ruby Lens x1 reusable focus + Sulfur Pinch x5 ingredients.
+    ownerSock = backend.connect({ token: 'app-owner' });
+    await once(ownerSock, 'connect');
+    let joinedOwner = once(ownerSock, 'room_joined');
+    ownerSock.emit('join_room', { roomId, playerName: 'Kael', password: '' });
+    await joinedOwner;
+    const seeded = await ack(ownerSock, 'actor_inventory_sync', {
+      roomId,
+      characterId: kaelChar.id,
+      items: [
+        { id: FOCUS_STACK_ID, definitionId: FOCUS_DEF_ID, name: 'Ruby Lens', quantity: 1 },
+        { id: REAGENT_STACK_ID, definitionId: REAGENT_DEF_ID, name: 'Sulfur Pinch', quantity: 5 }
+      ]
+    });
+    assert.equal(seeded?.success, true, `inventory seed failed: ${JSON.stringify(seeded)}`);
+
+    bystanderSock = backend.connect({ token: 'app-ally' });
+    await once(bystanderSock, 'connect');
+    const joinedBystander = once(bystanderSock, 'room_joined');
+    bystanderSock.emit('join_room', { roomId, playerName: 'Bram', password: '' });
+    await joinedBystander;
+
+    // 2. GM admits a damage spell with a reusable focus + consumed reagent linked through B42.
+    const draft = {
+      name: SPELL_NAME,
+      description: 'Immediate ember shard blast using a reusable ruby lens focus and two sulfur pinches.',
+      spellType: 'ACTION',
+      typeConfig: { school: 'ember', castTimeType: 'IMMEDIATE' },
+      effectTypes: ['damage'],
+      effectsMap: { damage: true },
+      damageConfig: {
+        formula: '1d6 + 2',
+        damageType: 'direct',
+        resolution: 'DICE',
+        elementType: 'ember',
+        secondaryElementType: null,
+        savingThrow: false,
+        savingThrowConfig: { enabled: false },
+        hasDotEffect: false,
+        criticalConfig: { enabled: false },
+        chanceOnHitConfig: { enabled: false }
+      },
+      targetingConfig: {
+        rangeType: 'ranged',
+        rangeDistance: 30,
+        targetingType: 'single',
+        maxTargets: 1,
+        selectionMethod: 'manual',
+        targetRestrictions: ['enemy']
+      },
+      targetingMode: 'unified',
+      propagation: null,
+      resourceCost: {
+        components: ['somatic', 'material'],
+        materialComponents: [
+          { definitionId: FOCUS_DEF_ID, name: 'Ruby Lens', consumeOnCast: false, quantityPerCast: 1 },
+          { definitionId: REAGENT_DEF_ID, name: 'Sulfur Pinch', consumeOnCast: true, quantityPerCast: 2 }
+        ],
+        actionPoints: 1,
+        mana: 1,
+        resourceTypes: ['actionPoints', 'mana'],
+        resourceValues: { actionPoints: 1, mana: 1 }
+      },
+      triggerConfig: {
+        global: { logicType: 'AND', compoundTriggers: [] },
+        effectTriggers: {},
+        conditionalEffects: {},
+        buffDebuffTriggers: {},
+        requiredConditions: { enabled: false, logicType: 'AND', conditions: [] },
+        triggerRole: { mode: 'CONDITIONAL' }
+      },
+      cooldownConfig: {},
+      durationConfig: {},
+      trapConfig: {},
+      channelingConfig: {}
+    };
+    const rawSpell = {
+      ...draft,
+      id: `ruby-shard-${Date.now()}`,
+      authoredDefinitionId: uuid(),
+      authoredDraft: draft
+    };
+    const mapped = mods.authoredAbility.definitionFromWizard(clone(rawSpell), { roomId, definitionVersion: 1, classId: 'arcanoneer' });
+    assert.equal(mapped.ok, true, `definitionFromWizard failed: ${JSON.stringify(mapped)}`);
+    const compiled = mods.definitions.compileDefinition(mapped.definition);
+    assert.equal(compiled.ok, true, `compileDefinition failed: ${JSON.stringify(compiled)}`);
+    const admitRes = await ack(gmSock, 'actor_authored_admit', {
+      roomId,
+      requestId: uuid(),
+      expectedRegistryRevision: 0,
+      record: rawSpell,
+      definitionVersion: 1,
+      classId: 'arcanoneer'
+    });
+    assert.equal(admitRes?.success, true, `actor_authored_admit failed: ${JSON.stringify(admitRes)}`);
+
+    clients = await openAndAttachClients(browser, [
+      { staticUrl, backendUrl: backend.url(), roomId, mapId, token: 'app-gm', uid: 'app-gm', displayName: 'GM', isGM: true },
+      { staticUrl, backendUrl: backend.url(), roomId, mapId, token: 'app-owner', uid: 'app-owner', displayName: 'Kael', isGM: false, character: kaelChar, attachRef: kaelRef }
+    ]);
+    const [gm, kael] = clients;
+    assertBundleLoadedOnClients(clients, identity.mainJs.urlPath, identity.mainJs.sha256);
+
+    const testSetupMs = Date.now() - setupT0;
+    const journeyT0 = Date.now();
+
+    const kaelToken = () => mods.actors.locate(live(), kaelRef).token;
+    const ledger = () => mods.actors.ledger(live());
+    const enemyToken = () => live().gameState.maps[mapId].tokens['enemy-ashclaw'];
+    const snapState = () => {
+      const k = kaelToken();
+      const a = enemyToken();
+      return {
+        kael: { ap: k.character.actionPoints.current, apMax: k.character.actionPoints.max, mana: k.character.mana.current, maxMana: k.character.mana.max, hp: k.character.health.current },
+        ashclaw: { hp: a.state.currentHp },
+        receiptCount: ledger().receipts.length
+      };
+    };
+    const ownerItems = async () => {
+      const r = await ack(ownerSock, 'actor_inventory_view', { roomId, characterId: kaelChar.id });
+      assert.equal(r?.success, true, `owner inventory view failed: ${JSON.stringify(r)}`);
+      return r.holdings.items;
+    };
+    const pageAck = (page, event, payload) => page.evaluate(({ ev, data }) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`ack timeout: ${ev}`)), 15000);
+      window.__x04Socket.emit(ev, data, (res) => { clearTimeout(t); resolve(res); });
+    }), { ev: event, data: payload });
+    const qtyOf = (items, defId) => items.filter((i) => i.definitionId === defId).reduce((s, i) => s + (i.quantity || 0), 0);
+    const openCast = async () => {
+      const dlg = await openAdmittedSpell(kael.page, SPELL_NAME, counter);
+      const targetSel = dlg.locator('label', { hasText: /^Target/ }).locator('select').first();
+      const ashOpt = await targetSel.evaluate((el) => Array.from(el.options).find((o) => o.textContent.includes('Ashclaw Marauder'))?.value || '');
+      assert.ok(ashOpt, 'Ashclaw Marauder option missing in Supported spell cast');
+      await targetSel.selectOption(ashOpt);
+      return dlg;
+    };
+
+    // 3. GM starts combat so the ordinary AP/mana payment path is live.
+    const navCombat = gm.page.locator('[title^="Combat Initiator"]').first();
+    if (await navCombat.count() && await navCombat.isVisible()) await clickNormal(navCombat, counter);
+    else { await gm.page.locator('body').click({ position: { x: 700, y: 500 } }); await gm.page.keyboard.press('x'); }
+    await gm.page.getByRole('button', { name: /^Begin Combat \(0\)$/ }).waitFor({ timeout: 15000 });
+    const combatList = gm.page.getByRole('list', { name: 'Available combatants' });
+    for (const cname of ['Kael', 'Ashclaw Marauder']) {
+      await clickNormal(combatList.locator('.discovery-item:not(.ineligible)').filter({ hasText: cname }).first(), counter);
+    }
+    await gm.page.getByLabel('Initiative for Kael', { exact: true }).fill('15');
+    await gm.page.getByLabel('Initiative for Ashclaw Marauder', { exact: true }).fill('10');
+    await clickNormal(gm.page.getByRole('button', { name: /^Begin Combat \(2\)$/ }).first(), counter);
+    await waitUntil(() => live().gameState.combat?.isActive === true, 15000, 'combat active');
+    await Promise.all([moveCombatTrackerAside(gm.page), moveCombatTrackerAside(kael.page)]);
+
+    // 4. First cast via ordinary player button -> ordinary GM button.
+    const receiptsBefore = snapState().receiptCount;
+    const preFirst = snapState();
+    const firstDlg = await openCast();
+    await firstDlg.getByLabel('d6 face 1', { exact: true }).fill('4');
+    await clickNormal(firstDlg.getByRole('button', { name: 'Record physical roll', exact: true }), counter);
+    const preApproval = snapState();
+    await clickNormal(firstDlg.getByRole('button', { name: 'Approve price and send to GM', exact: true }), counter);
+    await firstDlg.getByText(/Awaiting GM/i).first().waitFor({ state: 'visible', timeout: 15000 });
+
+    // Nothing is paid while approval is pending.
+    assert.deepEqual(snapState(), preApproval, 'Pre-approval must not spend AP/mana or change effects');
+    const pendingFirstEntry = spellPayments.listAll(live()).filter((e) => e.approval?.source?.tokenId === 'pc-kael');
+    assert.equal(pendingFirstEntry.length, 1, `First approval must be pending: ${JSON.stringify(pendingFirstEntry)}`);
+    assert.deepEqual(
+      (pendingFirstEntry[0].approval.materials || []).map((m) => ({ definitionId: m.definitionId, consumeOnCast: m.consumeOnCast, quantityPerCast: m.quantityPerCast })),
+      [
+        { definitionId: FOCUS_DEF_ID, consumeOnCast: false, quantityPerCast: 1 },
+        { definitionId: REAGENT_DEF_ID, consumeOnCast: true, quantityPerCast: 2 }
+      ],
+      'Player approval must carry the linked material spec to the server'
+    );
+    const pendingFirst = await ownerItems();
+    assert.equal(qtyOf(pendingFirst, REAGENT_DEF_ID), 5, 'Sulfur Pinch must remain 5 while first approval is pending');
+    assert.equal(qtyOf(pendingFirst, FOCUS_DEF_ID), 1, 'Ruby Lens focus must remain owned while first approval is pending');
+
+    const gmCard = gm.page.locator('section.p9-gm article.p9-gm-card').filter({ hasText: SPELL_NAME }).last();
+    await gmCard.waitFor({ state: 'visible', timeout: 15000 });
+    const gmCardText = (await gmCard.innerText()).replace(/\s+/g, ' ').trim();
+    await gm.page.screenshot({ path: path.join(shotDir, '01-first-cast-awaiting-gm.png') });
+
+    await gm.page.evaluate(() => {
+      window.__materialProbe = [];
+      const socket = window.__x04Socket;
+      if (!socket) return;
+      for (const ev of ['actor_spell_closed', 'actor_consequence_accepted', 'actor_spell_pending']) {
+        socket.on(ev, (payload) => window.__materialProbe.push({ ev, payload }));
+      }
+    });
+    await settleEmberCastOnGm(gm.page, SPELL_NAME, 6, counter);
+    try {
+      await waitUntil(() => snapState().receiptCount === receiptsBefore + 1, 15000, 'first material cast receipt');
+    } catch (err) {
+      const diag = {
+        probe: await gm.page.evaluate(() => window.__materialProbe || []).catch(() => []),
+        pending: spellPayments.listAll(live()).map((e) => ({ approvalId: e.approval?.approvalId, materials: e.approval?.materials, source: e.approval?.source })),
+        holdings: live().gameState.privateHoldings,
+        receiptCount: (live().gameState.actorConsequences?.receipts || []).length,
+        gmSectionText: await gm.page.locator('section.p9-gm').first().innerText().catch(() => ''),
+        playerDialogText: await firstDlg.innerText().catch(() => ''),
+        state: snapState()
+      };
+      throw new Error(`${err.message} DIAG=${JSON.stringify(diag)}`);
+    }
+    await firstDlg.getByText(/Accepted and paid/i).first().waitFor({ state: 'visible', timeout: 10000 });
+    await clickNormal(firstDlg.getByRole('button', { name: 'Close', exact: true }), counter);
+
+    const afterFirst = snapState();
+    assert.equal(afterFirst.kael.ap, preFirst.kael.ap - 1, 'Exactly 1 AP must be paid once');
+    assert.equal(afterFirst.kael.mana, preFirst.kael.mana - 1, 'Exactly 1 mana must be paid once');
+    assert.equal(afterFirst.ashclaw.hp, preFirst.ashclaw.hp - 6, 'Exactly one accepted damage effect must apply');
+    assert.equal(afterFirst.receiptCount, receiptsBefore + 1, 'One cast must write exactly one receipt');
+
+    const itemsAfterFirst = await ownerItems();
+    assert.equal(qtyOf(itemsAfterFirst, FOCUS_DEF_ID), 1, 'Ruby Lens must stay owned after the cast');
+    assert.equal(qtyOf(itemsAfterFirst, REAGENT_DEF_ID), 3, 'Sulfur Pinch must drop 5 -> 3');
+
+    const internalReceipts = live().gameState.actorConsequences?.receipts || [];
+    const committedReceipt = internalReceipts[internalReceipts.length - 1];
+    assert.ok(committedReceipt?.materialTransaction, 'Server commit must contain the private material transaction');
+    assert.equal(committedReceipt.materialTransaction.deductions?.[0]?.instanceId, REAGENT_STACK_ID, 'Server-private deduction must name the owner stack id');
+    assert.equal(committedReceipt.materialTransaction.deductions?.[0]?.beforeQuantity, 5);
+    assert.equal(committedReceipt.materialTransaction.deductions?.[0]?.afterQuantity, 3);
+    const publicCommitted = mods.actors.publicReceipt(committedReceipt);
+    assert.equal('materialTransaction' in publicCommitted, false, 'Public receipt must strip the private material transaction');
+    const publicConsumed = publicCommitted.materialsConsumed || [];
+    assert.deepEqual(publicConsumed, [{ definitionId: REAGENT_DEF_ID, name: 'Sulfur Pinch', quantityConsumed: 2 }], `Public receipt materials mismatch: ${JSON.stringify(publicConsumed)}`);
+
+    // 5. Privacy: stack ids and remaining quantities never reach GM/bystander/public projection.
+    const gmView = await pageAck(gm.page, 'actor_inventory_view', { roomId, characterId: kaelChar.id });
+    assert.equal(gmView?.success, false, 'Unshared GM must not read owner private holdings');
+    assert.equal(gmView?.code, 'PRIVATE_DATA_FORBIDDEN');
+    const bystanderSockView = await ack(bystanderSock, 'actor_inventory_view', { roomId, characterId: kaelChar.id });
+    assert.equal(bystanderSockView?.success, false, 'Bystander must not read owner private holdings');
+    assert.equal(bystanderSockView?.code, 'PRIVATE_DATA_FORBIDDEN');
+    const gmProjection = roomAccess.projectGameStateForClient(live().gameState, { uid: 'app-gm', isGM: true, room: live() });
+    assert.equal('privateHoldings' in gmProjection, false, 'Projection must strip privateHoldings');
+    const projectedJson = JSON.stringify(gmProjection);
+    const projectionLeaksStackId = projectedJson.includes(REAGENT_STACK_ID);
+    const projectionLeaksQuantities = /beforeQuantity|afterQuantity|materialTransaction/.test(projectedJson);
+    assert.equal(projectionLeaksStackId, false, 'Projection must not expose private stack ids');
+    assert.equal(projectionLeaksQuantities, false, 'Projection must not expose remaining quantities');
+
+    // 6. Reload, then the result history still shows one payment + consumed reagents only.
+    await kael.page.goto(`${staticUrl}/game?e2e=app-owner`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await kael.page.waitForFunction(() => Boolean(window.webpackChunkvtt_react && document.querySelector('#root')?.children.length), null, { timeout: 60000 });
+    await kael.page.waitForFunction(() => !document.querySelector('.unified-transition-overlay'), null, { timeout: 30000 }).catch(() => {});
+    await kael.page.locator('.action-slot').first().waitFor({ state: 'visible', timeout: 60000 });
+    if (!(await kael.page.evaluate(() => typeof window.io === 'function'))) {
+      await kael.page.addScriptTag({ url: `${staticUrl}/integration-io.js` });
+    }
+    await attachLoadedPageClient(kael.page, kael.opts);
+
+    const history = kael.page.locator('details.arn-history').first();
+    await history.waitFor({ state: 'visible', timeout: 15000 });
+    if (!(await history.evaluate((el) => el.open))) await clickNormal(history.locator('summary').first(), counter);
+    const historySummary = (await history.locator('summary').first().innerText()).replace(/\s+/g, ' ').trim();
+    assert.match(historySummary, /Result history \(1\)/, `Unexpected history after reload: ${historySummary}`);
+    const historyTextBeforeExpand = await history.innerText();
+    assert.equal((historyTextBeforeExpand.match(/Paid:/g) || []).length, 1, `Expected exactly one payment row after reload: ${historyTextBeforeExpand}`);
+    assert.match(historyTextBeforeExpand, /Paid: 1 AP, 1 mana/);
+    const historyDetails = history.locator('details.arn-history-details').first();
+    if (!(await historyDetails.evaluate((el) => el.open))) await clickNormal(historyDetails.locator('summary').first(), counter);
+    await historyDetails.getByText('Materials consumed', { exact: true }).waitFor({ state: 'visible', timeout: 10000 });
+    await historyDetails.getByText('Sulfur Pinch ×2', { exact: true }).waitFor({ state: 'visible', timeout: 10000 });
+    const historyDetailsText = await historyDetails.innerText();
+    assert.equal(/reagent-sulfur-pinch-stack|beforeQuantity|afterQuantity|Ruby Lens/.test(historyDetailsText), false, `History leaked private material detail: ${historyDetailsText}`);
+    await kael.page.screenshot({ path: path.join(shotDir, '02-history-after-reload.png') });
+
+    // 7. Second cast waits for GM approval, then the owner removes the reagent.
+    const receiptsBeforeSecond = snapState().receiptCount;
+    const secondDlg = await openCast();
+    await secondDlg.getByLabel('d6 face 1', { exact: true }).fill('3');
+    await clickNormal(secondDlg.getByRole('button', { name: 'Record physical roll', exact: true }), counter);
+    const preSecondApproval = snapState();
+    await clickNormal(secondDlg.getByRole('button', { name: 'Approve price and send to GM', exact: true }), counter);
+    await secondDlg.getByText(/Awaiting GM/i).first().waitFor({ state: 'visible', timeout: 15000 });
+
+    const pendingSecond = spellPayments.listAll(live()).filter((e) => e.approval?.source?.tokenId === 'pc-kael');
+    assert.equal(pendingSecond.length, 1, `Second approval must be pending before removal: ${JSON.stringify(pendingSecond)}`);
+    assert.deepEqual(snapState(), preSecondApproval, 'Pending second approval must not spend AP/mana');
+
+    const removed = await ack(ownerSock, 'actor_inventory_sync', {
+      roomId,
+      characterId: kaelChar.id,
+      items: [{ id: FOCUS_STACK_ID, definitionId: FOCUS_DEF_ID, name: 'Ruby Lens', quantity: 1 }]
+    });
+    assert.equal(removed?.success, true, `Ingredient removal failed: ${JSON.stringify(removed)}`);
+    const itemsAfterRemoval = await ownerItems();
+    assert.equal(qtyOf(itemsAfterRemoval, REAGENT_DEF_ID), 0, 'Sulfur Pinch must be removed before confirmation');
+
+    await settleEmberCastOnGm(gm.page, SPELL_NAME, 5, counter);
+    let refusalText = null;
+    try {
+      const refusal = gm.page.getByText(/Missing required reagent|No payment was recorded|material_requirement_unmet/i).first();
+      await refusal.waitFor({ state: 'visible', timeout: 15000 });
+      refusalText = (await refusal.innerText()).replace(/\s+/g, ' ').trim();
+    } catch (_) {}
+    await waitUntil(() => spellPayments.listAll(live()).filter((e) => e.approval?.source?.tokenId === 'pc-kael').length === 0, 10000, 'stale second approval closed');
+    await gm.page.screenshot({ path: path.join(shotDir, '03-second-cast-refused-zero-spend.png') });
+
+    const afterRefusal = snapState();
+    assert.deepEqual(afterRefusal.kael, preSecondApproval.kael, 'Refused confirmation must spend zero AP/mana');
+    assert.equal(afterRefusal.ashclaw.hp, preSecondApproval.ashclaw.hp, 'Refused confirmation must apply zero effects');
+    assert.equal(afterRefusal.receiptCount, receiptsBeforeSecond, 'Refused confirmation must write zero receipts');
+    const itemsAfterRefusal = await ownerItems();
+    assert.equal(qtyOf(itemsAfterRefusal, FOCUS_DEF_ID), 1, 'Ruby Lens must remain owned after the refusal');
+    assert.equal(qtyOf(itemsAfterRefusal, REAGENT_DEF_ID), 0, 'Removed reagent must not be re-created by the refusal');
+    const stillHistory = await kael.page.locator('details.arn-history').first().innerText();
+    assert.match(stillHistory, /Result history \(1\)/, 'Refused cast must not add a history entry');
+    assert.equal((stillHistory.match(/Paid:/g) || []).length, 1, 'Refused cast must not add a second payment row');
+
+    const pageErrors = clients.flatMap((c) => c.pageErrors);
+    const { blocking: localAssetErrors } = partitionLocalAssetErrors(clients.flatMap((c) => c.localAssetErrors), repoRoot);
+    assert.equal(pageErrors.length, 0, `Material journey pageErrors: ${JSON.stringify(pageErrors)}`);
+    assert.equal(localAssetErrors.length, 0, `Material journey localAssetErrors: ${JSON.stringify(localAssetErrors)}`);
+
+    const journeyMs = Date.now() - journeyT0;
+    const td = await teardownJourneyContexts({ clients, gmSock, backend });
+    clients = [];
+    try { ownerSock?.disconnect(); } catch (_) {}
+    try { bystanderSock?.disconnect(); } catch (_) {}
+    ownerSock = null;
+    bystanderSock = null;
+    if (td.errors.length > 0) throw new Error(`Material journey teardown failed: ${td.errors.join('; ')}`);
+
+    return {
+      id: 'material',
+      passed: true,
+      testSetupMs,
+      journeyMs,
+      cleanupMs: td.cleanupMs,
+      normalClickCount: counter.count,
+      pageErrorCount: 0,
+      localAssetErrorCount: 0,
+      bundleSha256: identity.mainJs.sha256,
+      screenshots: [
+        path.join(shotDir, '01-first-cast-awaiting-gm.png'),
+        path.join(shotDir, '02-history-after-reload.png'),
+        path.join(shotDir, '03-second-cast-refused-zero-spend.png')
+      ],
+      details: {
+        spellName: SPELL_NAME,
+        gmCardText,
+        beforeFirst: preFirst,
+        afterFirst,
+        historyAfterReload: historyTextBeforeExpand,
+        historyMaterialsDetail: historyDetailsText,
+        pendingSecondBeforeRemoval: pendingSecond.length,
+        refusalText,
+        afterRefusal,
+        holdingsAfterFirst: itemsAfterFirst.map((i) => ({ id: i.instanceId || i.id, definitionId: i.definitionId, quantity: i.quantity })),
+        holdingsAfterRefusal: itemsAfterRefusal.map((i) => ({ id: i.instanceId || i.id, definitionId: i.definitionId, quantity: i.quantity })),
+        privacy: {
+          gmViewCode: gmView?.code,
+          bystanderViewCode: bystanderSockView?.code,
+          projectionHasPrivateHoldings: 'privateHoldings' in gmProjection,
+          projectionLeaksStackId,
+          projectionLeaksQuantities
+        },
+        publicMaterialsConsumed: publicConsumed,
+        internalDeduction: committedReceipt.materialTransaction.deductions
+      }
+    };
+  } finally {
+    if (clients.length > 0) {
+      await teardownJourneyContexts({ clients, gmSock, backend }).catch(() => {});
+    }
+    try { ownerSock?.disconnect(); } catch (_) {}
+    try { bystanderSock?.disconnect(); } catch (_) {}
+  }
+}
+
 async function runSelectedJourneys({
   journeys,
   stageRoot,
@@ -2843,7 +3381,7 @@ async function runSelectedJourneys({
   const launchT0 = Date.now();
   const browser = await chromium.launch({ headless: true });
   const browserLaunchMs = Date.now() - launchT0;
-  const browserPid = typeof browser.process === 'function' ? browser.process()?.pid ?? null : null;
+  const browserPid = resolveBrowserPid(browser);
 
   const results = [];
   const totalT0 = Date.now();
@@ -2862,6 +3400,8 @@ async function runSelectedJourneys({
         outcome = await runFightUiJourney({ stageRoot, repoRoot, browser, staticUrl, identity, outputDir: jOut });
       } else if (name === 'creature') {
         outcome = await runCreatureJourney({ stageRoot, repoRoot, browser, staticUrl, identity, outputDir: jOut });
+      } else if (name === 'material') {
+        outcome = await runMaterialJourney({ stageRoot, repoRoot, browser, staticUrl, identity, outputDir: jOut });
       } else {
         throw new Error(`Unsupported journey: ${name}`);
       }

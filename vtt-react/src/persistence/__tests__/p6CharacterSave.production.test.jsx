@@ -228,6 +228,7 @@ test('mounted provider exposes runtime failure and retry while canonical stays i
   render(<CharacterPersistenceProvider><div>sheet</div></CharacterPersistenceProvider>);
   await act(settle);
   act(() => useCharacterStore.getState().updateResource('health', 13));
+  discardCharacterAutoSave();
   firestore.setDoc.mockImplementation(async (path, data) => {
     if (path.includes('/characterStates/')) throw Error('runtime network failed');
     docs.set(path, data);

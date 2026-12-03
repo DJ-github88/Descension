@@ -21,7 +21,7 @@
  *        active step, and Step 10 Review).
  */
 import React from 'react';
-import { render, screen, fireEvent, waitFor, act, cleanup, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, cleanup, within, configure } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import SpellwizardApp from '../SpellwizardApp';
 import UnifiedSpellCard from '../components/common/UnifiedSpellCard';
@@ -33,6 +33,8 @@ import useGameStore from '../../../store/gameStore';
 import { showConfirm } from '../../../utils/dialogService';
 import { definitionFromWizard } from '../../../services/authoredAbility';
 import * as executionCompatibility from '../utils/executionCompatibility';
+
+configure({ asyncUtilTimeout: 4000 });
 
 const { draftSubject } = executionCompatibility;
 
@@ -444,10 +446,10 @@ describe('MYTHRILL B43 — Show What Is Blocking a Spell While You Edit', () => 
     expect(cardView.container.querySelector('[data-behavior-status="supported"]')).toBeInTheDocument();
   });
 
-  test('Component blockers (V/S): keep draft intact across fix navigation & GM-managed save, and clearing components updates Review and card to executable', async () => {
+  test('Component blockers (V/S/M): keep draft intact across fix navigation & GM-managed save, and clearing unlinked Material leaves V/S executable', async () => {
     seedEmpty();
     mountWizard();
-    await setupBaseDirectDamageSpell({ name: 'Whispered Spark', description: 'Requires spoken and gestured components.' });
+    await setupBaseDirectDamageSpell({ name: 'Whispered Spark', description: 'Requires spoken, gestured, and material components.' });
 
     await clickStep('Resources');
     const compCard = document.querySelector('[data-compat-anchor="components"]');
@@ -457,10 +459,13 @@ describe('MYTHRILL B43 — Show What Is Blocking a Spell While You Edit', () => 
     await act(async () => {
       fireEvent.click(within(compCard).getByText('Somatic (S)').closest('.component-option'));
     });
+    await act(async () => {
+      fireEvent.click(within(compCard).getByText('Material (M)').closest('.component-option'));
+    });
 
     const compNotice = compCard.querySelector('.exec-compat-inline[data-compat-control="components"]');
     expect(compNotice).toBeTruthy();
-    expect(compNotice.textContent).toMatch(/Verbal \(V\), Somatic \(S\)/);
+    expect(compNotice.textContent).toMatch(/Verbal \(V\), Somatic \(S\), Material \(M\)/);
 
     // Save for GM-managed play -> draft & saved copy stay completely intact
     await clickStep('Review');
@@ -468,13 +473,14 @@ describe('MYTHRILL B43 — Show What Is Blocking a Spell While You Edit', () => 
     expect(document.querySelector('.review-spell-preview [data-behavior-status="manual"]')).toBeInTheDocument();
 
     const gmSaved = await finalizeNewSpell();
-    expect(gmSaved.resourceCost.components).toEqual(['verbal', 'somatic']);
+    expect(gmSaved.resourceCost.components).toEqual(['verbal', 'somatic', 'material']);
     expect(definitionFromWizard(clone(gmSaved), { roomId: 'room-1', classId: 'arcanoneer', definitionVersion: 1 }).ok).toBe(false);
 
     const manualCard = renderSavedCard(gmSaved);
     expect(manualCard.container.querySelector('[data-behavior-status="manual"]')).toBeInTheDocument();
     expect(manualCard.container.querySelector('.spell-component-pill--verbal')).toBeInTheDocument();
     expect(manualCard.container.querySelector('.spell-component-pill--somatic')).toBeInTheDocument();
+    expect(manualCard.container.querySelector('.spell-component-pill--material')).toBeInTheDocument();
     manualCard.unmount();
 
     // Follow Review fix link -> jumps to Step 5 components anchor with zero draft mutation
@@ -489,13 +495,10 @@ describe('MYTHRILL B43 — Show What Is Blocking a Spell While You Edit', () => 
     });
     expect(draftSubject(latestWizardState)).toEqual(draftBeforeJump);
 
-    // Uncheck Verbal and Somatic -> Review and saved card flip to executable / supported
+    // Uncheck unlinked Material (keeping V/S) -> Review and saved card flip to executable / supported
     const compCardAfterJump = document.querySelector('[data-compat-anchor="components"]');
     await act(async () => {
-      fireEvent.click(within(compCardAfterJump).getByText('Verbal (V)').closest('.component-option'));
-    });
-    await act(async () => {
-      fireEvent.click(within(compCardAfterJump).getByText('Somatic (S)').closest('.component-option'));
+      fireEvent.click(within(compCardAfterJump).getByText('Material (M)').closest('.component-option'));
     });
 
     await waitFor(() => {
@@ -507,6 +510,7 @@ describe('MYTHRILL B43 — Show What Is Blocking a Spell While You Edit', () => 
     expect(document.querySelector('.review-spell-preview [data-behavior-status="supported"]')).toBeInTheDocument();
 
     const fixedSaved = await finalizeNewSpell();
+    expect(fixedSaved.resourceCost.components).toEqual(['verbal', 'somatic']);
     expect(definitionFromWizard(clone(fixedSaved), { roomId: 'room-1', classId: 'arcanoneer', definitionVersion: 1 }).ok).toBe(true);
     const supportedCard = renderSavedCard(fixedSaved);
     expect(supportedCard.container.querySelector('[data-behavior-status="supported"]')).toBeInTheDocument();

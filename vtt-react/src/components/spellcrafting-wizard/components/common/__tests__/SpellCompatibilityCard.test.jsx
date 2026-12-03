@@ -131,7 +131,8 @@ describe('SpellCompatibilityCard', () => {
 
     const card = container.querySelector('.spell-compat-card');
     expect(card).toBeInTheDocument();
-    expect(card).toHaveAttribute('data-compat-state', STATES.UNSUPPORTED);
+    expect(card).toHaveAttribute('data-compat-state', STATES.EXECUTABLE);
+    expect(card.querySelector('[data-compat-badge]')).toHaveTextContent('Prism-supported');
     expect(card.querySelector('[data-compat-type]')).toHaveTextContent('Two-target');
 
     const facts = card.querySelector('[data-compat-facts="true"]');
@@ -163,7 +164,7 @@ describe('SpellCompatibilityCard', () => {
     expect(healRow.querySelector('[data-compat-effect-cell="target"]').textContent).toContain('Per-effect');
     expect(healRow.querySelector('[data-compat-effect-cell="trigger"]').textContent).toContain('On cast');
 
-    expect(card.querySelector('[data-compat-gm-step="true"]')).toBeInTheDocument();
+    expect(card.querySelector('[data-compat-confirm="true"]')).toBeInTheDocument();
     const details = card.querySelector('[data-compat-details="true"]');
     expect(details).not.toHaveAttribute('open');
   });

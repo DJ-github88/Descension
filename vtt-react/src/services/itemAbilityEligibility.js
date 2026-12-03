@@ -64,7 +64,9 @@ function isItemBroken(item) {
 }
 
 function isTwoHandedWeaponItem(item) {
-  if (!item || String(item.type || '').toLowerCase() !== 'weapon') return false;
+  if (!item || typeof item !== 'object') return false;
+  const itemType = String(item.type || '').toLowerCase();
+  if (itemType && itemType !== 'weapon') return false;
   const weaponSlot = item.weaponSlot;
   const weaponSlotLower = String(weaponSlot || '').toLowerCase();
   const subtype = String(item.subtype || '').toLowerCase();
@@ -81,6 +83,7 @@ function isTwoHandedWeaponItem(item) {
       weaponSlotLower === 'twohanded' || weaponSlotLower === 'two-handed') {
     return true;
   }
+  if (itemType !== 'weapon') return false;
   if (subtype.indexOf('two') !== -1 || subtype.indexOf('great') !== -1 ||
       subtype.indexOf('staff') !== -1 || subtype.indexOf('polearm') !== -1 ||
       subtype.indexOf('halberd') !== -1 || subtype.indexOf('pike') !== -1 ||

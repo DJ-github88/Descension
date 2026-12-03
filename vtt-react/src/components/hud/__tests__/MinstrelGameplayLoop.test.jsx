@@ -81,7 +81,9 @@ jest.mock('../../../services/spellConsequenceService', () => ({
   gmCheckSpellCommand: jest.fn(),
   markSpellReconciled: jest.fn(),
   retainedTargetResponses: () => [],
-  creatureAttempt: () => null
+  creatureAttempt: () => null,
+  isP9Routed: () => false,
+  routeSpellCast: jest.fn()
 }));
 
 const openingChord = MINSTREL_DATA.spells.find(s => s.id === 'minstrel_opening_chord');

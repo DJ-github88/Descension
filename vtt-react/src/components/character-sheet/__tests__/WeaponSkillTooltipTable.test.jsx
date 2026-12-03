@@ -103,11 +103,16 @@ jest.mock('../../../store/chatStore', () => {
   };
 });
 
-jest.mock('../../../store/conditionStore', () => ({
-  __esModule: true,
-  default: () => ({}),
-  useConditionStore: () => ({})
-}));
+jest.mock('../../../store/conditionStore', () => {
+  const mockState = { activeBuffs: [], activeDebuffs: [], getActiveEffects: () => [] };
+  const store = (selector) => (typeof selector === 'function' ? selector(mockState) : mockState);
+  store.getState = () => mockState;
+  return {
+    __esModule: true,
+    default: store,
+    useConditionStore: store
+  };
+});
 
 jest.mock('../../../hooks/useCharacterSpells', () => ({
   useCharacterSpells: () => ({

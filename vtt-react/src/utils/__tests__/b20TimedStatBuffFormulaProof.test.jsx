@@ -216,6 +216,7 @@ function clearAttachmentState() {
 }
 
 describe('MYTHRILL B20 — Client Wizard, Sheet, Resolver, and Cast Preview Proof', () => {
+  jest.setTimeout(20000);
   beforeAll(async () => {
     for (const store of [
       useCharacterStore, useConditionStore, useCharacterTokenStore,

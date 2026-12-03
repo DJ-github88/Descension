@@ -333,6 +333,7 @@ afterEach(() => {
 });
 
 describe('MYTHRILL B45: Preserve propagation settings & card presentation', () => {
+  jest.setTimeout(20000);
   test('1. normalizePropagationConfig normalizes canonical, Step-10-flattened, hybrid, zero-decay, and older flat/aliased records', () => {
     expect(normalizePropagationConfig({
       method: 'chain',

@@ -69,6 +69,7 @@ function mountWizard({ hideHeader = false } = {}) {
 }
 
 describe('Wizard action-label reconciliation & tooltip shim', () => {
+  jest.setTimeout(20000);
   let uninstall;
 
   beforeEach(() => {

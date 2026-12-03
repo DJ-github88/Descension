@@ -82,10 +82,30 @@ describe('MYTHRILL B40/B41 — Client targetResolver & chainPropagation pure mod
     expect(targetResolver.squareCellOverlap(origin, sizePx, { x: 4, y: 4 }, 50, 0, 0)).toBe('outside');
   });
 
-  test('chainPropagationPolicy is fail-closed in shipped client code', () => {
-    expect(chainPolicy.POLICY.creatorApproval).toBeNull();
-    expect(chainPolicy.approved()).toBe(false);
-    expect(chainPolicy.UNAPPROVED_REASON).toContain('PROP-CHAIN-1');
+  test('chainPropagationPolicy enforces the signed PROP-CHAIN-1 scope fail-closed', () => {
+    expect(chainPolicy.POLICY.creatorApproval).toEqual({
+      reference: 'PROP-CHAIN-1',
+      date: '2026-11-29',
+      scope: chainPolicy.SIGNED_SCOPE
+    });
+    expect(chainPolicy.approved()).toBe(true);
+    expect(chainPolicy.inScope({ behavior: 'nearest', maxJumps: 2, restriction: 'enemy' }, 'damage').ok).toBe(true);
+    expect(chainPolicy.inScope({ behavior: 'nearest', maxJumps: 3, restriction: 'enemy' }, 'damage')).toMatchObject({
+      ok: false,
+      code: 'chain_target_capacity_exceeded'
+    });
+    expect(chainPolicy.inScope({ behavior: 'random', maxJumps: 2, restriction: 'enemy' }, 'damage')).toMatchObject({
+      ok: false,
+      code: 'unsupported_chain_behavior'
+    });
+    expect(chainPolicy.inScope({ behavior: 'nearest', maxJumps: 2, restriction: 'ally' }, 'damage')).toMatchObject({
+      ok: false,
+      code: 'unsupported_target_restriction'
+    });
+    expect(chainPolicy.inScope({ behavior: 'nearest', maxJumps: 2, restriction: 'enemy' }, 'healing')).toMatchObject({
+      ok: false,
+      code: 'unsupported_chain_effect'
+    });
   });
 
   test('hopProposedAmount applies 0% and non-zero floor-per-hop decay cleanly', () => {
@@ -99,9 +119,9 @@ describe('MYTHRILL B40/B41 — Client targetResolver & chainPropagation pure mod
     expect(chainPropagation.hopProposedAmount(12, 2, 25)).toBe(6);
   });
 
-  test('validateChainSelection refuses when PROP-CHAIN-1 is unapproved in production', () => {
+  test('validateChainSelection accepts signed in-scope chains and refuses out-of-scope parameters fail-closed', () => {
     const f1 = makeCandidate('f1', 75, 25, 20, 'enemy');
-    const res = chainPropagation.validateChainSelection({
+    const inScopeRes = chainPropagation.validateChainSelection({
       primaryRangeFeet: 30,
       restriction: 'enemy',
       method: 'chain',
@@ -111,7 +131,32 @@ describe('MYTHRILL B40/B41 — Client targetResolver & chainPropagation pure mod
       decayPercent: 0
     }, [f1.ref], { sourceRef: pcRef, sourceToken, gridMetrics, candidates: [f1] });
 
-    expect(res.ok).toBe(false);
-    expect(res.code).toBe('chain_propagation_unapproved');
+    expect(inScopeRes.ok).toBe(true);
+
+    const overCapRes = chainPropagation.validateChainSelection({
+      primaryRangeFeet: 30,
+      restriction: 'enemy',
+      method: 'chain',
+      behavior: 'nearest',
+      maxJumps: 3,
+      hopRangeFeet: 20,
+      decayPercent: 0
+    }, [f1.ref], { sourceRef: pcRef, sourceToken, gridMetrics, candidates: [f1] });
+
+    expect(overCapRes.ok).toBe(false);
+    expect(overCapRes.code).toBe('chain_target_capacity_exceeded');
+
+    const randomBehaviorRes = chainPropagation.validateChainSelection({
+      primaryRangeFeet: 30,
+      restriction: 'enemy',
+      method: 'chain',
+      behavior: 'random',
+      maxJumps: 2,
+      hopRangeFeet: 20,
+      decayPercent: 0
+    }, [f1.ref], { sourceRef: pcRef, sourceToken, gridMetrics, candidates: [f1] });
+
+    expect(randomBehaviorRes.ok).toBe(false);
+    expect(randomBehaviorRes.code).toBe('unsupported_chain_behavior');
   });
 });

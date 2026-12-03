@@ -211,20 +211,22 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps, compatibil
   // Get existing targeting configuration
   const { targetingConfig, spellType, effectTypes, propagation } = state;
   const isTwoTargetCombo = Array.isArray(effectTypes) && effectTypes.includes('damage') && effectTypes.includes('healing');
-
-  // Local state to track form values - Targeting
-  const [targetingType, setTargetingType] = useState(targetingConfig.targetingType || '');
-  const [targetRestrictions, setTargetRestrictions] = useState(targetingConfig.targetRestrictions || ['any']);
-  const [maxTargets, setMaxTargets] = useState(targetingConfig.maxTargets || 3);
-  const [selectionMethod, setSelectionMethod] = useState(targetingConfig.selectionMethod || 'manual');
-  const [targetSelectionMethod, setTargetSelectionMethod] = useState(targetingConfig.targetSelectionMethod || 'manual');
-  const [aoeShape, setAoeShape] = useState(targetingConfig.aoeShape || 'circle');
-  const [selectedEffect, setSelectedEffect] = useState(() =>
+  const initialSelectedEffect =
     state.targetingMode === 'effect' && Array.isArray(effectTypes) && effectTypes.length > 0
       ? effectTypes[0]
-      : null
-  );
-  const [aoeParameters, setAoeParameters] = useState(targetingConfig.aoeParameters || {
+      : null;
+  const initialTargeting =
+    (initialSelectedEffect && state.effectTargeting?.[initialSelectedEffect]) || targetingConfig;
+
+  // Local state to track form values - Targeting
+  const [targetingType, setTargetingType] = useState(initialTargeting.targetingType || '');
+  const [targetRestrictions, setTargetRestrictions] = useState(initialTargeting.targetRestrictions || ['any']);
+  const [maxTargets, setMaxTargets] = useState(initialTargeting.maxTargets || 3);
+  const [selectionMethod, setSelectionMethod] = useState(initialTargeting.selectionMethod || 'manual');
+  const [targetSelectionMethod, setTargetSelectionMethod] = useState(initialTargeting.targetSelectionMethod || 'manual');
+  const [aoeShape, setAoeShape] = useState(initialTargeting.aoeShape || 'circle');
+  const [selectedEffect, setSelectedEffect] = useState(initialSelectedEffect);
+  const [aoeParameters, setAoeParameters] = useState(initialTargeting.aoeParameters || {
     radius: 20,
     size: 15,
     range: 15,
@@ -233,8 +235,12 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps, compatibil
     width: 5,
     height: 20
   });
-  const [rangeType, setRangeType] = useState(targetingConfig.rangeType || 'touch');
-  const [rangeDistance, setRangeDistance] = useState(Object.prototype.hasOwnProperty.call(targetingConfig, 'rangeDistance') ? targetingConfig.rangeDistance : 30);
+  const [rangeType, setRangeType] = useState(initialTargeting.rangeType || targetingConfig.rangeType || 'touch');
+  const [rangeDistance, setRangeDistance] = useState(
+    Object.prototype.hasOwnProperty.call(initialTargeting, 'rangeDistance')
+      ? initialTargeting.rangeDistance
+      : (Object.prototype.hasOwnProperty.call(targetingConfig, 'rangeDistance') ? targetingConfig.rangeDistance : 30)
+  );
   const [errors, setErrors] = useState({});
   const [hoveredCell, setHoveredCell] = useState(null);
   const [targetPosition, setTargetPosition] = useState(null);
@@ -245,7 +251,7 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps, compatibil
   const [trailPositions, setTrailPositions] = useState([]);
 
   // Movement behavior for zone spells and trails
-  const [movementBehavior, setMovementBehavior] = useState(targetingConfig.movementBehavior || 'static');
+  const [movementBehavior, setMovementBehavior] = useState(initialTargeting.movementBehavior || 'static');
 
   // Check if we're configuring a zone spell
   const isZoneSpell = spellType === 'ZONE';
@@ -257,7 +263,11 @@ const Step4Targeting = ({ onNext, onPrevious, stepNumber, totalSteps, compatibil
   }, [state.typeConfig]);
 
   // Local state to track form values - Propagation
-  const initialNormalizedPropagation = normalizePropagationConfig(propagation);
+  const initialNormalizedPropagation = normalizePropagationConfig(
+    initialSelectedEffect && state.effectTargeting?.[initialSelectedEffect]?.propagation !== undefined
+      ? state.effectTargeting[initialSelectedEffect].propagation
+      : propagation
+  );
   const [selectedPropagation, setSelectedPropagation] = useState(initialNormalizedPropagation?.method || 'none');
   const [selectedBehavior, setSelectedBehavior] = useState(initialNormalizedPropagation?.behavior || '');
   const [propagationCount, setPropagationCount] = useState(initialNormalizedPropagation?.parameters?.count ?? 3);

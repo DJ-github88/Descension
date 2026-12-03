@@ -285,12 +285,40 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
   const lastMoveUpdateRef = useRef(null);
 
   // Get creature data using selector
-  const creature = useCreatureStore(state => {
+  const rawCreature = useCreatureStore(state => {
     const t = state.tokens?.find(tk => tk.id === tokenId);
     // CRITICAL FIX: Fallback to token as creature data if not found in library
     // Tokens contain a spread of creature data, so they are a valid fallback
     return t ? state.creatures?.find(c => c.id === t.creatureId) || t : null;
   });
+
+  // UX-CUSTOM-CREATURE-SYNC-01: Build non-mutating fallback stats when a custom/synced token has no local Bestiary template.
+  const creature = useMemo(() => {
+    if (!rawCreature) return null;
+    if (rawCreature.stats) return rawCreature;
+    const tokenStats = token?.stats && typeof token.stats === 'object' && !Array.isArray(token.stats)
+      ? token.stats
+      : null;
+    const fallbackStats = tokenStats
+      ? {
+          maxHp: tokenStats.maxHp ?? token?.state?.maxHp ?? token?.state?.currentHp ?? 1,
+          maxMana: tokenStats.maxMana ?? token?.state?.maxMana ?? 0,
+          maxActionPoints: tokenStats.maxActionPoints ?? tokenStats.maxAP ?? token?.state?.maxAP ?? 2,
+          speed: tokenStats.speed ?? 30,
+          ...tokenStats
+        }
+      : {
+          maxHp: token?.state?.maxHp ?? token?.state?.currentHp ?? 1,
+          maxMana: token?.state?.maxMana ?? 0,
+          maxActionPoints: token?.state?.maxAP ?? 2,
+          speed: 30
+        };
+    return {
+      ...rawCreature,
+      name: rawCreature.name || rawCreature.customName || token?.state?.customName || token?.name || 'Creature',
+      stats: fallbackStats
+    };
+  }, [rawCreature, token]);
 
   // Comprehensive shopkeeper check supporting isShopkeeper flag, creature type, and tags
   const isShopkeeper = Boolean(
@@ -2317,8 +2345,8 @@ const CreatureToken = ({ tokenId, position, onRemove }) => {
     }, 100);
   };
   // Check if token should be hidden from players
-  const isHiddenFromPlayers = token.state?.hiddenFromPlayers;
-  if (!creature || !creature.stats) {
+  const isHiddenFromPlayers = token?.state?.hiddenFromPlayers;
+  if (!token || !creature || !creature.stats) {
     return null;
   }
 

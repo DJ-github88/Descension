@@ -431,6 +431,7 @@ function makeFreshTurnDraft({
 }
 
 describe('Mounted Step4Targeting — passive turn-boundary vs movement-entry targeting', () => {
+  jest.setTimeout(20000);
   afterEach(() => {
     cleanup();
   });

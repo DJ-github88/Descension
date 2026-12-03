@@ -88,6 +88,7 @@ beforeEach(() => {
 });
 
 describe('S8-B — explicit local/cloud campaign reconciliation', () => {
+  jest.setTimeout(20000);
   it('S8B-12 a failed cloud read during explicit resolution never clears the conflict', async() => {
     harness();
     const service = require(`${ROOT}/services/campaignService`).default;

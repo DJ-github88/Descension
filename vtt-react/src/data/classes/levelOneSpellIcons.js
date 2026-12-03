@@ -92,6 +92,7 @@ export const LEVEL_ONE_SPELL_ICON_OVERRIDES = {
 
     berserk_roar_unyielding: 'General/Beckoning Shout',
     berserk_pain_blind: 'Utility/Parry',
+    berserk_frenzied_slash: 'Slashing/Slashing Rend',
 
     'vengeance-grove_golem': 'Utility/Shield',
     starlight_cleave: 'Radiant/Divine Blessing',

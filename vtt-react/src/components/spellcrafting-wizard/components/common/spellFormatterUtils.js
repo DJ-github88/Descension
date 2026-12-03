@@ -1,4 +1,4 @@
-﻿import { getAbilityIconUrl, getCustomIconUrl } from '../../../../utils/assetManager';
+import { getAbilityIconUrl, getCustomIconUrl } from '../../../../utils/assetManager';
 import {
   UNRESOLVED_MATERIAL_LABEL,
   formatUnresolvedMaterialLabel,
@@ -586,7 +586,7 @@ const formatAoeShape = (shape, parameters = {}) => {
     case 'square':
       return `${parameters.size || 10}ft square`;
     case 'rectangle':
-      return `${parameters.width || 10}Ã—${parameters.height || 20}ft`;
+      return `${parameters.width || 10}×${parameters.height || 20}ft`;
     case 'line':
       return `${parameters.length || 30}ft line`;
     case 'cone':
@@ -797,10 +797,10 @@ const extractSpellResourceCosts = (spell) => {
   const rawClassRes = rc?.classResource || (typeof rc?.resourceValues?.classResource === 'object' ? rc.resourceValues.classResource : null);
   if (spell.id === 'minstrel_resolving_strike' && Array.isArray(spell.musicalCombo?.requires)) {
     const recipe = spell.musicalCombo.requires;
-    costs.push(`${recipe.reduce((sum, entry) => sum + entry.count, 0)} Musical Notes (${recipe.map(entry => `${entry.note}Ã—${entry.count}`).join(', ')})`);
+    costs.push(`${recipe.reduce((sum, entry) => sum + entry.count, 0)} Musical Notes (${recipe.map(entry => `${entry.note}×${entry.count}`).join(', ')})`);
   } else if (spell.id === 'minstrel_opening_chord' && Array.isArray(spell.musicalCombo?.generates)) {
     const generates = spell.musicalCombo.generates;
-    costs.push(`+${generates.reduce((sum, entry) => sum + entry.count, 0)} Musical Notes (${generates.map(entry => `${entry.note}Ã—${entry.count}`).join(', ')})`);
+    costs.push(`+${generates.reduce((sum, entry) => sum + entry.count, 0)} Musical Notes (${generates.map(entry => `${entry.note}×${entry.count}`).join(', ')})`);
   } else if (rawClassRes && typeof rawClassRes === 'object') {
     const rawType = rawClassRes.name || rawClassRes.type;
     if (rawType && typeof rawType === 'string') {

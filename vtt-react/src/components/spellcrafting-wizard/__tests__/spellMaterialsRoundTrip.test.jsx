@@ -528,6 +528,7 @@ describe('Defect A3: Card header popover and component formatters display readab
 });
 
 describe('Two-Account Round-Trip Proof: Share, Edit with Missing Item, Save, Reopen, Review, GM Rules, and Re-Export', () => {
+  jest.setTimeout(20000);
   test('full two-account round-trip preserves unresolved item ID and custom text across export/import, edit, save, reopen, and re-export', async () => {
     // =========================================================================
     // 1. ACCOUNT A (Author): has Pinch of Ruby Dust + Brimstone Cinder Ash

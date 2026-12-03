@@ -12,7 +12,7 @@ import {
 } from '../spellDisplayNames';
 import { CLASS_DATA_MAP } from '../../data/classSpellGenerator';
 import { ARCANONEER_DATA } from '../../data/classes/arcanoneerData';
-import { CANONICAL_30_CLASSES } from '../../services/classResourceRuntime';
+import { CANONICAL_30_CLASSES, getCatalogEntryForClass } from '../../services/classResourceRuntime';
 import {
   resolveOriginalSpell,
   supportSpell,
@@ -51,7 +51,7 @@ jest.mock('../../store/characterStore', () => {
   return { __esModule: true, default: hook };
 });
 
-const CANONICAL_CLASS_NAMES = CANONICAL_30_CLASSES.map(c => c.displayName);
+const CANONICAL_CLASS_NAMES = CANONICAL_30_CLASSES.map(c => getCatalogEntryForClass(c)?.className).filter(Boolean);
 
 function canonicalStringify(value) {
   const sort = val => (
@@ -73,8 +73,11 @@ describe('spellDisplayNames reconciled display layer', () => {
     const canonicalById = new Map();
     const allOfficialNames = new Map();
 
+    expect(CANONICAL_CLASS_NAMES).toHaveLength(30);
+
     for (const className of CANONICAL_CLASS_NAMES) {
-      const spells = CLASS_DATA_MAP[className]?.spells || [];
+      const classData = CLASS_DATA_MAP[className];
+      const spells = classData?.spells || classData?.exampleSpells || [];
       for (const spell of spells) {
         if (!spell?.id || !spell?.name) continue;
         canonicalById.set(spell.id, spell);

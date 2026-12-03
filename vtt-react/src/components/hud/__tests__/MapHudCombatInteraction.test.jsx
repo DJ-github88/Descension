@@ -8,6 +8,7 @@ import ReactionWindowHost from '../ReactionWindowPanel';
 import ActorConsequenceLayer from '../ActorConsequenceLayer';
 import Navigation from '../../Navigation';
 import MythrillWindow from '../../windows/MythrillWindow';
+import CreatureToken from '../../grid/CreatureToken';
 import useCombatStore from '../../../store/combatStore';
 import useTargetingStore from '../../../store/targetingStore';
 import useWindowManagerStore from '../../../store/windowManagerStore';
@@ -22,6 +23,7 @@ import * as reactionWindowService from '../../../services/reactionWindowService'
 import { useReactionWindowStore } from '../../../services/reactionWindowService';
 import { useSharedConditionStore, conditionPrincipal } from '../../../services/sharedConditionService';
 import { activatePrivateScope, resetBootstrapGateForTests } from '../../../persistence/bootstrapPrivacyGate';
+import { createGridSystem } from '../../../utils/InfiniteGridSystem';
 
 const setViewportSize = (width, height) => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width });
@@ -131,9 +133,9 @@ describe('Map HUD placement, stacking & keyboard focus interactions', () => {
       const scpCss = fs.readFileSync(path.join(__dirname, '..', 'SpellConsequencePanel.css'), 'utf8');
       expect(scpCss).toMatch(/\.actor-consequence-layer\s*\{[^}]*top:\s*76px;\s*right:\s*16px;/);
       const rwCss = fs.readFileSync(path.join(__dirname, '..', 'ReactionWindowPanel.css'), 'utf8');
-      expect(rwCss).toMatch(/\.rw-overlay\s*\{[^}]*right:\s*16px;\s*bottom:\s*100px;/);
+      expect(rwCss).toMatch(/\.rw-overlay\s*\{[^}]*right:\s*16px;\s*bottom:\s*112px;/);
       const arnCss = fs.readFileSync(path.join(__dirname, '..', '..', 'combat', 'AcceptedResultNarration.css'), 'utf8');
-      expect(arnCss).toMatch(/\.arn\s*\{[^}]*bottom:\s*94px;[^}]*z-index:\s*10020;/);
+      expect(arnCss).toMatch(/\.arn\s*\{[^}]*bottom:\s*112px;[^}]*z-index:\s*10020;/);
 
       render(<CombatTimeline />);
       const region = screen.getByRole('region', { name: 'Combat tracker' });
@@ -238,7 +240,7 @@ describe('Map HUD placement, stacking & keyboard focus interactions', () => {
     test('CSS keeps z-index 10100 and bottom-right placement; Minimize/Expand and Escape minimize work', () => {
       const css = fs.readFileSync(path.join(__dirname, '..', 'ReactionWindowPanel.css'), 'utf8');
       expect(css).toMatch(/\.rw-overlay[^}]*z-index:\s*10100/);
-      expect(css).toMatch(/\.rw-overlay[^}]*right:\s*16px;\s*bottom:\s*100px;/);
+      expect(css).toMatch(/\.rw-overlay[^}]*right:\s*16px;\s*bottom:\s*112px;/);
 
       render(<ReactionWindowHost />);
       const panel = screen.getByRole('region', { name: 'Private declaration collection' });
@@ -459,6 +461,65 @@ describe('Map HUD placement, stacking & keyboard focus interactions', () => {
       bringToFrontSpy.mockClear();
       fireEvent.mouseDown(screen.getByRole('button', { name: 'Inner action' }));
       expect(bringToFrontSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('CreatureToken fallback stats for synced tokens without local template', () => {
+    test('renders .creature-token without token.stats or local library entry and hides hidden tokens from non-GM', () => {
+      const ashclawToken = {
+        id: 'enemy-ashclaw',
+        creatureId: 'gm-only-ashclaw-marauder',
+        name: 'Ashclaw Marauder',
+        size: 'medium',
+        position: { x: 225, y: 125 },
+        state: { customName: 'Ashclaw Marauder', currentHp: 60, maxHp: 60, hiddenFromPlayers: false, conditions: [] }
+      };
+      const veiledToken = {
+        id: 'enemy-veiled',
+        creatureId: 'gm-only-veiled-lurker',
+        name: 'Veiled Lurker',
+        size: 'medium',
+        position: { x: 325, y: 175 },
+        state: { customName: 'Veiled Lurker', currentHp: 35, maxHp: 35, hiddenFromPlayers: true, conditions: [] }
+      };
+
+      useCreatureStore.setState({
+        creatures: [],
+        tokens: [ashclawToken, veiledToken],
+        creatureTokens: [ashclawToken, veiledToken]
+      });
+      useGameStore.setState({
+        isGMMode: false,
+        isInMultiplayer: true,
+        gridSize: 50,
+        cameraX: 125,
+        cameraY: 125,
+        zoomLevel: 1,
+        playerZoom: 1,
+        dynamicFogEnabled: false
+      });
+      createGridSystem(useGameStore);
+
+      const { container, rerender } = render(
+        <>
+          <CreatureToken tokenId="enemy-ashclaw" position={{ x: 225, y: 125 }} />
+          <CreatureToken tokenId="enemy-veiled" position={{ x: 325, y: 175 }} />
+        </>
+      );
+
+      expect(container.querySelectorAll('.creature-token')).toHaveLength(1);
+      expect(container.querySelector('.creature-token').textContent).toContain('Ashclaw Marauder');
+
+      act(() => {
+        useGameStore.setState({ isGMMode: true });
+      });
+      rerender(
+        <>
+          <CreatureToken tokenId="enemy-ashclaw" position={{ x: 225, y: 125 }} />
+          <CreatureToken tokenId="enemy-veiled" position={{ x: 325, y: 175 }} />
+        </>
+      );
+      expect(container.querySelectorAll('.creature-token')).toHaveLength(2);
     });
   });
 });

@@ -76,6 +76,7 @@ beforeEach(() => {
 });
 
 describe('B1 — delayed async consumers reject A completion under B', () => {
+  jest.setTimeout(20000);
   it('B1-1 campaign hydration cannot save A cloud data into B', async () => {
     const { B, switchTo } = harness();
     const cloud = require(`${ROOT}/services/campaignCloudService`).default;

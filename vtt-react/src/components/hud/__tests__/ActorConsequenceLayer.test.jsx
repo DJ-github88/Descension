@@ -13,7 +13,14 @@ test('Escape hides presentation, keeps the retained draft mounted and returns fo
   const { unmount } = render(<ActorConsequenceLayer><Pending /></ActorConsequenceLayer>);
   const face = screen.getByLabelText('Retained physical face');
   fireEvent.change(face, { target: { value: '4' } });
-  face.focus(); fireEvent.keyDown(face, { key: 'Escape' });
+  face.focus();
+  fireEvent.keyDown(face, { key: 'Escape' });
+  expect(screen.getByRole('button', { name: 'Hide combat adjudication' })).toBeTruthy();
+
+  unhandled.mockClear();
+  const hideBtn = screen.getByRole('button', { name: 'Hide combat adjudication' });
+  hideBtn.focus();
+  fireEvent.keyDown(hideBtn, { key: 'Escape' });
   expect(unhandled).not.toHaveBeenCalled();
   const reopen = screen.getByRole('button', { name: 'Show combat adjudication' });
   expect(document.activeElement).toBe(reopen);

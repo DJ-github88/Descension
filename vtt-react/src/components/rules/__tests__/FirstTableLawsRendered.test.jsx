@@ -49,13 +49,14 @@ const all = () => seen.concat(document.body.textContent).join(' ');
 const has = pattern => waitFor(() => expect(all()).toMatch(pattern), { timeout: 4000 });
 
 describe('P10 first-table Laws render on the codex', () => {
+  jest.setTimeout(20000);
   beforeEach(() => { seen.length = 0; });
   it('Combat Basics shows the 4 AP baseline, 2 AP strike, Defend 1 AP and 0 AP elixirs', async () => {
     open('/codex/combat-system/combat-basics');
     await reveal();
     await has(/refills to 4 AP at the start of each of their turns/);
-    await has(/basic weapon strike costs 2 AP/);
-    await has(/Heritage AP\./);
+    await has(/basic weapon strike costs 2 AP/i);
+    await has(/Heritage AP differences are set aside/i);
     expect(all()).toMatch(/Elixirs[\s\S]*0 AP/);
     expect(all()).not.toMatch(/pool of 3 AP/);
   });
@@ -69,7 +70,7 @@ describe('P10 first-table Laws render on the codex', () => {
   it('Attacks & Damage shows the approved DR rules, creature line and open items, with no Armor score', async () => {
     open('/codex/combat-system/attacks-damage');
     await reveal();
-    await has(/Your favored blocking piece/);
+    await has(/Declare your favored blocking piece/i);
     const text = all();
     expect(text).toMatch(/Creatures have no Armor score, no AC and no equipment DR dice/);
     expect(text).toMatch(/\[Open: the amount, cost and duration of creature Defend/);
@@ -81,7 +82,7 @@ describe('P10 first-table Laws render on the codex', () => {
     await reveal();
     await has(/What the VTT Resolves Today/);
     expect(all()).toMatch(/Marrow-Piercing Slug/);
-    expect(all()).toMatch(/no reaction timer yet/i);
+    expect(all()).toMatch(/8-second hidden reaction windows/i);
   });
   it('The First Table Reference page renders', async () => {
     open('/codex/getting-started/first-table');

@@ -383,8 +383,8 @@ describe('Per-Effect Target Restrictions Round-Trip Preservation', () => {
     expect(saved.authoredDraft.effectTargeting.damage.targetRestrictions).toEqual(['enemy']);
     expect(saved.authoredDraft.effectTargeting.healing.targetRestrictions).toEqual(['ally']);
     expect(JSON.parse(saved.serializedData)).toEqual(saved.authoredDraft);
-    expect(combatBefore.compiled.ok).toBe(false);
-    expect(combatBefore.planState).toBe(STATES.UNSUPPORTED);
+    expect(combatBefore.compiled.ok).toBe(true);
+    expect(combatBefore.planState).toBe(STATES.EXECUTABLE);
 
     // Reopen + single-part edit preserves all untouched parts equally
     expect(updated.effectTargeting.damage.rangeDistance).toBe(60);
@@ -393,16 +393,18 @@ describe('Per-Effect Target Restrictions Round-Trip Preservation', () => {
     normalizedUpdatedDraft.effectTargeting.damage.rangeDistance = 45;
     expect(normalizedUpdatedDraft).toEqual(saved.authoredDraft);
     expect(JSON.parse(updated.serializedData)).toEqual(updated.authoredDraft);
-    expect(combatAfter.compiled).toEqual(combatBefore.compiled);
-    expect(combatAfter.planState).toBe(STATES.UNSUPPORTED);
-    expect(combatAfter.planReasons).toEqual(combatBefore.planReasons);
+    expect(combatAfter.compiled.ok).toBe(true);
+    expect(combatAfter.planState).toBe(STATES.EXECUTABLE);
+    expect(combatAfter.compiled.definition.effects.damage.targeting.rangeFeet).toBe(60);
+    expect(combatAfter.compiled.definition.effects.healing.targeting).toEqual(combatBefore.compiled.definition.effects.healing.targeting);
+    expect(combatAfter.planReasons).toEqual([]);
 
-    // Review save parity & refusal reason preservation
+    // Review save parity & executable parity
     expect(updatedReview.authoredDraft).toEqual(updated.authoredDraft);
     expect(JSON.parse(updatedReview.serializedData)).toEqual(updatedReview.authoredDraft);
-    expect(combatAfterReview.compiled).toEqual(combatBefore.compiled);
-    expect(combatAfterReview.planState).toBe(STATES.UNSUPPORTED);
-    expect(combatAfterReview.planReasons).toEqual(combatBefore.planReasons);
+    expect(combatAfterReview.compiled).toEqual(combatAfter.compiled);
+    expect(combatAfterReview.planState).toBe(STATES.EXECUTABLE);
+    expect(combatAfterReview.planReasons).toEqual([]);
 
     // Duplicate preservation
     expect(duplicated.id).not.toBe(updatedReview.id);
@@ -412,9 +414,10 @@ describe('Per-Effect Target Restrictions Round-Trip Preservation', () => {
     const normalizedDuplicateDraft = clone(duplicated.authoredDraft);
     normalizedDuplicateDraft.name = updatedReview.authoredDraft.name;
     expect(normalizedDuplicateDraft).toEqual(updatedReview.authoredDraft);
-    expect(combatDuplicate.compiled).toEqual(combatBefore.compiled);
-    expect(combatDuplicate.planState).toBe(STATES.UNSUPPORTED);
-    expect(combatDuplicate.planReasons).toEqual(combatBefore.planReasons);
+    expect(combatDuplicate.compiled.ok).toBe(true);
+    expect(combatDuplicate.planState).toBe(STATES.EXECUTABLE);
+    expect(combatDuplicate.compiled.definition.effects).toEqual(combatAfter.compiled.definition.effects);
+    expect(combatDuplicate.planReasons).toEqual([]);
   });
 
   test('2. reopen and edit configuring an unconfigured effect in effect mode preserves clean targetRestrictions and leaves existing effect untouched', async () => {
@@ -573,9 +576,9 @@ describe('Per-Effect Target Restrictions Round-Trip Preservation', () => {
     expect(normalizedAfterDraft).toEqual(seeded.authoredDraft);
     expect(JSON.parse(updated.serializedData)).toEqual(updated.authoredDraft);
 
-    expect(combatAfter.compiled).toEqual(combatBefore.compiled);
-    expect(combatAfter.planState).toBe(STATES.UNSUPPORTED);
-    expect(combatAfter.planReasons).toEqual(combatBefore.planReasons);
+    expect(combatAfter.compiled.ok).toBe(true);
+    expect(combatAfter.planState).toBe(STATES.EXECUTABLE);
+    expect(combatAfter.planReasons).toEqual([]);
   });
 
   test('3. supported unified-targeting variant (Ember Bolt): compiles with identical mechanics and keeps untouched draft parts equal across Save, Reopen+Edit, and Duplicate', async () => {

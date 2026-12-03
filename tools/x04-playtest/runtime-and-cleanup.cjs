@@ -216,6 +216,22 @@ async function stopBackendSafely(backend, timeoutMs = 5000) {
   await withTimeout(backend.stop(), timeoutMs, 'backend.stop');
 }
 
+function resolveBrowserPid(browser) {
+  if (!browser) return null;
+  try {
+    if (typeof browser.process === 'function') {
+      const p = browser.process()?.pid;
+      if (Number.isInteger(p) && p > 0) return p;
+    }
+  } catch (_) {}
+  try {
+    const impl = browser._connection?.toImpl?.(browser);
+    const p = impl?.options?.browserProcess?.process?.pid;
+    if (Number.isInteger(p) && p > 0) return p;
+  } catch (_) {}
+  return null;
+}
+
 async function runGuardedCleanup({
   contexts = [],
   browser = null,
@@ -223,13 +239,13 @@ async function runGuardedCleanup({
   sockets = [],
   backend = null,
   staticSrv = null,
-  timeoutMs = 8000
+  timeoutMs = 30000
 } = {}) {
   const startedAt = Date.now();
   const stuckItems = [];
-  const pid = Number.isInteger(browserPid)
+  const pid = Number.isInteger(browserPid) && browserPid > 0
     ? browserPid
-    : (typeof browser?.process === 'function' ? browser.process()?.pid ?? null : null);
+    : resolveBrowserPid(browser);
 
   for (let i = 0; i < contexts.length; i += 1) {
     const ctx = contexts[i];
@@ -335,6 +351,7 @@ async function runGuardedCleanup({
 module.exports = {
   isPidAlive,
   killProcessTree,
+  resolveBrowserPid,
   withTimeout,
   httpGetBuffer,
   createStaticBundleServer,

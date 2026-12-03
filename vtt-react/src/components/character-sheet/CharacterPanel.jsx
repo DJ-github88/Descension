@@ -850,8 +850,8 @@ export default function CharacterPanel({ activeSubSection: propSubSection, setAc
         activeEffects: dataSource.activeEffects || {},
         conditions: dataSource.conditions || [],
         ...(!inspectionData ? {
-            buffEffects: getActiveEffects('buff'),
-            debuffEffects: getActiveEffects('debuff')
+            buffEffects: typeof getActiveEffects === 'function' ? getActiveEffects('buff') : [],
+            debuffEffects: typeof getActiveEffects === 'function' ? getActiveEffects('debuff') : []
         } : {}),
         encumbranceState: inspectionData
             ? (dataSource.encumbranceState || 'normal')

@@ -155,6 +155,7 @@ const SEARCH_FILTERS = [
   { id: 'combat', label: 'Combat', icon: 'fas fa-shield-alt' },
   { id: 'classes', label: 'Classes', icon: 'fas fa-hat-wizard' },
   { id: 'magic', label: 'Magic', icon: 'fas fa-magic' },
+  { id: 'gm', label: 'GM & Play', icon: 'fas fa-gavel' },
   { id: 'bestiary', label: 'Bestiary', icon: 'fas fa-dragon' },
   { id: 'lexicon', label: 'Lexicon', icon: 'fas fa-spell-check' },
   { id: 'equipment', label: 'Equipment', icon: 'fas fa-hammer' },
@@ -582,8 +583,11 @@ const processMarkdownContent = (text) => {
         cleanItem = cleanItem.replace(/\[(.*?)\]\((.*?)\)/g, (match, linkText, url) => {
           const safeText = escapeHtml(linkText);
           if (url.includes('/') && !/^[a-z]+:/i.test(url)) {
-            const [cat, sub] = url.split('/');
-            return `<a href="#${escapeHtml(sub)}" class="rules-link" data-category="${escapeHtml(cat)}" data-subcategory="${escapeHtml(sub)}">${safeText}</a>`;
+            const [pagePart, anchorPart] = url.split('#');
+            const [cat, sub] = pagePart.split('/');
+            const href = `/codex/${escapeHtml(cat)}/${escapeHtml(sub)}${anchorPart ? `#${escapeHtml(anchorPart)}` : ''}`;
+            const anchorAttr = anchorPart ? ` data-anchor="${escapeHtml(anchorPart)}"` : '';
+            return `<a href="${href}" class="rules-link" data-category="${escapeHtml(cat)}" data-subcategory="${escapeHtml(sub)}"${anchorAttr}>${safeText}</a>`;
           }
           if (!isSafeUrl(url)) {
             return safeText;
@@ -604,8 +608,11 @@ const processMarkdownContent = (text) => {
     p = p.replace(/\[(.*?)\]\((.*?)\)/g, (match, linkText, url) => {
       const safeText = escapeHtml(linkText);
       if (url.includes('/') && !/^[a-z]+:/i.test(url)) {
-        const [cat, sub] = url.split('/');
-        return `<a href="#${escapeHtml(sub)}" class="rules-link" data-category="${escapeHtml(cat)}" data-subcategory="${escapeHtml(sub)}">${safeText}</a>`;
+        const [pagePart, anchorPart] = url.split('#');
+        const [cat, sub] = pagePart.split('/');
+        const href = `/codex/${escapeHtml(cat)}/${escapeHtml(sub)}${anchorPart ? `#${escapeHtml(anchorPart)}` : ''}`;
+        const anchorAttr = anchorPart ? ` data-anchor="${escapeHtml(anchorPart)}"` : '';
+        return `<a href="${href}" class="rules-link" data-category="${escapeHtml(cat)}" data-subcategory="${escapeHtml(sub)}"${anchorAttr}>${safeText}</a>`;
       }
       if (!isSafeUrl(url)) {
         return safeText;
@@ -842,98 +849,33 @@ const InteractiveRulesContent = ({ contentHtml, handleClassClick, handleSubcateg
 
 
 
+            const anchor = node.getAttribute('data-anchor') || null;
+            const href = node.getAttribute('href') || `/codex/${cat}/${sub}${anchor ? `#${anchor}` : ''}`;
+
             return (
-
-
-
-              <span
-
-
-
+              <a
                 key={keyVal}
-
-
-
+                href={href}
                 className="rules-link clickable-link"
-
-
-
                 style={{ cursor: 'pointer', color: '#d4af37', fontWeight: '600' }}
-
-
-
                 onClick={(e) => {
-
-
-
                   e.preventDefault();
-
-
-
                   e.stopPropagation();
-
-
-
                   if (sub === 'classes') {
-
-
-
                     const className = normalizeClassName(node.textContent);
-
-
-
                     if (className) {
-
-
-
                       handleClassClick(className);
-
-
-
                     } else {
-
-
-
-                      handleSubcategoryClick(cat, sub);
-
-
-
+                      handleSubcategoryClick(cat, sub, null, null, anchor);
                     }
-
-
-
                   } else {
-
-
-
-                    handleSubcategoryClick(cat, sub);
-
-
-
+                    handleSubcategoryClick(cat, sub, null, null, anchor);
                   }
-
-
-
                 }}
-
-
-
               >
-
-
-
                 {children}
-
-
-
-              </span>
-
-
-
+              </a>
             );
-
-
-
           }
 
 
@@ -1415,7 +1357,7 @@ const RULES_ILLUSTRATIONS = [
 
 
 
-const RulesSectionItem = React.memo(({ section, idx, theme, selectedSubcategory, isLast, handleClassClick, handleSubcategoryClick }) => {
+const RulesSectionItem = React.memo(({ section, idx, theme, selectedSubcategory, isLast, handleClassClick, handleSubcategoryClick, onCopyRuleLink }) => {
 
 
 
@@ -1559,37 +1501,21 @@ const RulesSectionItem = React.memo(({ section, idx, theme, selectedSubcategory,
 
 
   const renderedElement = (
-
-
-
-    <RulesSectionCard id={`section-${idx}`} data-section-index={idx} title={section.title} theme={theme} short={false}>
-
-
-
-      <InteractiveRulesContent 
-
-
-
-        contentHtml={contentHtml} 
-
-
-
-        handleClassClick={handleClassClick} 
-
-
-
-        handleSubcategoryClick={handleSubcategoryClick} 
-
-
-
+    <RulesSectionCard
+      id={`section-${idx}`}
+      anchorId={section.id || null}
+      onCopyLink={onCopyRuleLink}
+      data-section-index={idx}
+      title={section.title}
+      theme={theme}
+      short={false}
+    >
+      <InteractiveRulesContent
+        contentHtml={contentHtml}
+        handleClassClick={handleClassClick}
+        handleSubcategoryClick={handleSubcategoryClick}
       />
-
-
-
     </RulesSectionCard>
-
-
-
   );
 
 
@@ -2406,23 +2332,24 @@ const RulesPage = () => {
   const location = useLocation();
   const params = useParams();
 
-  const updateCodexUrl = useCallback((categoryId, subcategoryId, classDetail = null) => {
+  const updateCodexUrl = useCallback((categoryId, subcategoryId, classDetail = null, anchor = null) => {
+    const hashSuffix = anchor ? `#${encodeURIComponent(anchor)}` : '';
     const isCodexRoute = location.pathname.startsWith('/codex');
     const isRulesRoute = location.pathname.startsWith('/rules');
     if (isCodexRoute) {
       if (classDetail) {
         navigate(`/codex/classes/${encodeURIComponent(classDetail)}`, { replace: false });
       } else {
-        navigate(`/codex/${categoryId}/${subcategoryId}`, { replace: false });
+        navigate(`/codex/${categoryId}/${subcategoryId}${hashSuffix}`, { replace: false });
       }
     } else if (isRulesRoute) {
       if (classDetail) {
         navigate(`/rules/classes/${encodeURIComponent(classDetail)}`, { replace: false });
       } else {
-        navigate(`/rules/${categoryId}/${subcategoryId}`, { replace: false });
+        navigate(`/rules/${categoryId}/${subcategoryId}${hashSuffix}`, { replace: false });
       }
     } else {
-      navigate(`/?section=rules&category=${categoryId}&sub=${subcategoryId}${classDetail ? `&class=${encodeURIComponent(classDetail)}` : ''}`, { replace: false });
+      navigate(`/?section=rules&category=${categoryId}&sub=${subcategoryId}${classDetail ? `&class=${encodeURIComponent(classDetail)}` : ''}${hashSuffix}`, { replace: false });
     }
   }, [location.pathname, navigate]);
 
@@ -2600,7 +2527,7 @@ const RulesPage = () => {
     setActiveTab(result.tabId || null);
     setActiveSectionTab(result.sectionIndex !== null && result.sectionIndex >= 0 ? result.sectionIndex : 0);
 
-    updateCodexUrl(result.categoryId, targetSubcategory, result.classId || null);
+    updateCodexUrl(result.categoryId, targetSubcategory, result.classId || null, result.sectionId || null);
 
     // Smooth scroll and pulse highlight the target
     requestAnimationFrame(() => {
@@ -2843,7 +2770,65 @@ const RulesPage = () => {
 
 
 
-  const handleSubcategoryClick = (categoryId, subcategoryId, sectionIndex = null, tabId = null) => {
+  // Sync stable rule anchor (#rule-id) in URL hash to active section/tab and scroll into view
+  useEffect(() => {
+    if (!location.hash || !rulesCategories || rulesCategories.length === 0) return;
+    const anchor = decodeURIComponent(location.hash.replace(/^#/, '')).trim();
+    if (!anchor) return;
+
+    const cat = rulesCategories.find(c => c.id === selectedCategory);
+    const sub = cat?.subcategories?.find(s => s.id === selectedSubcategory);
+    if (!sub?.content) return;
+
+    const validSections = (sub.content.sections || []).filter(s => s && s.type !== 'rotating-tips' && (s.content || s.title));
+    const secIdx = validSections.findIndex(s => s.id === anchor);
+    if (secIdx >= 0) {
+      setActiveSectionTab(secIdx);
+    } else if (sub.content.tabs) {
+      const directTab = sub.content.tabs.find(t => t.id === anchor);
+      if (directTab) {
+        setActiveTab(directTab.id);
+        setActiveSectionTab(0);
+      } else {
+        for (const t of sub.content.tabs) {
+          const tSecs = (t.sections || []).filter(s => s && s.type !== 'rotating-tips' && (s.content || s.title));
+          const tIdx = tSecs.findIndex(s => s.id === anchor);
+          if (tIdx >= 0) {
+            setActiveTab(t.id);
+            setActiveSectionTab(tIdx);
+            break;
+          }
+        }
+      }
+    }
+
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        const el = document.getElementById(anchor) || document.querySelector(`[data-rule-id="${anchor}"]`);
+        if (el) {
+          el.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+          el.classList.remove('rules-search-target-highlight');
+          void el.offsetWidth;
+          el.classList.add('rules-search-target-highlight');
+          setTimeout(() => el.classList.remove('rules-search-target-highlight'), 2400);
+        }
+      }, 160);
+    });
+  }, [location.hash, selectedCategory, selectedSubcategory, rulesCategories]);
+
+  const handleCopyRuleLink = useCallback((anchorId) => {
+    if (!anchorId) return;
+    updateCodexUrl(selectedCategory, selectedSubcategory, null, anchorId);
+    if (typeof window !== 'undefined' && navigator?.clipboard?.writeText) {
+      const origin = window.location.origin;
+      const basePath = location.pathname.startsWith('/rules')
+        ? `/rules/${selectedCategory}/${selectedSubcategory}`
+        : `/codex/${selectedCategory}/${selectedSubcategory}`;
+      navigator.clipboard.writeText(`${origin}${basePath}#${encodeURIComponent(anchorId)}`).catch(() => {});
+    }
+  }, [selectedCategory, selectedSubcategory, location.pathname, updateCodexUrl]);
+
+  const handleSubcategoryClick = (categoryId, subcategoryId, sectionIndex = null, tabId = null, anchor = null) => {
     // Map legacy or shorthand subcategory IDs to correct ones
     let targetSubcategory = subcategoryId;
     if (categoryId === 'world-lore' && subcategoryId === 'regions') {
@@ -2864,7 +2849,7 @@ const RulesPage = () => {
     setShowSearch(false);
 
     // Push URL search query so browser Back and Forward buttons navigate between topics
-    updateCodexUrl(categoryId, targetSubcategory);
+    updateCodexUrl(categoryId, targetSubcategory, null, anchor);
 
 
 
@@ -3042,10 +3027,8 @@ const RulesPage = () => {
 
 
       const category = link.getAttribute('data-category');
-
-
-
       const subcategory = link.getAttribute('data-subcategory');
+      const anchor = link.getAttribute('data-anchor') || null;
 
 
 
@@ -3094,10 +3077,7 @@ const RulesPage = () => {
 
 
       if (category && subcategory) {
-
-
-
-        handleSubcategoryClick(category, subcategory);
+        handleSubcategoryClick(category, subcategory, null, null, anchor);
 
 
 
@@ -3418,13 +3398,8 @@ const RulesPage = () => {
 
 
           handleClassClick={handleClassClick}
-
-
-
           handleSubcategoryClick={handleSubcategoryClick}
-
-
-
+          onCopyRuleLink={handleCopyRuleLink}
         />
 
 
@@ -3478,13 +3453,8 @@ const RulesPage = () => {
 
 
             handleClassClick={handleClassClick}
-
-
-
             handleSubcategoryClick={handleSubcategoryClick}
-
-
-
+            onCopyRuleLink={handleCopyRuleLink}
           />
 
 
@@ -3554,13 +3524,8 @@ const RulesPage = () => {
 
 
             handleClassClick={handleClassClick}
-
-
-
             handleSubcategoryClick={handleSubcategoryClick}
-
-
-
+            onCopyRuleLink={handleCopyRuleLink}
           />
 
 
@@ -3963,29 +3928,36 @@ const RulesPage = () => {
 
 
                     <button
-
-
-
+                      type="button"
+                      role="tab"
+                      aria-selected={activeSectionTab === idx}
                       className={`rpg-custom-tab ${activeSectionTab === idx ? 'active' : ''}`}
-
-
-
-                      onClick={() => setActiveSectionTab(idx)}
-
-
-
+                      onClick={() => {
+                        setActiveSectionTab(idx);
+                        if (section.id) {
+                          updateCodexUrl(selectedCategory, selectedSubcategory, null, section.id);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+                          e.preventDefault();
+                          const nextIdx = e.key === 'ArrowRight'
+                            ? (idx + 1) % validSections.length
+                            : e.key === 'ArrowLeft'
+                              ? (idx - 1 + validSections.length) % validSections.length
+                              : e.key === 'Home' ? 0 : validSections.length - 1;
+                          setActiveSectionTab(nextIdx);
+                          const nextSec = validSections[nextIdx];
+                          if (nextSec?.id) {
+                            updateCodexUrl(selectedCategory, selectedSubcategory, null, nextSec.id);
+                          }
+                          const tabs = e.currentTarget.parentElement?.querySelectorAll('button.rpg-custom-tab');
+                          tabs?.[nextIdx]?.focus();
+                        }
+                      }}
                       title={section.title}
-
-
-
                     >
-
-
-
                       <span className="rpg-tab-label">{displayTitle}</span>
-
-
-
                     </button>
 
 

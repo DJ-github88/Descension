@@ -71,6 +71,8 @@ const getBadgeForCategory = (catId, subId) => {
   }
   if (catId === 'equipment-system') return { badge: 'Equipment', filter: 'equipment', color: '#f39c12' };
   if (catId === 'travel-exploration') return { badge: 'Travel', filter: 'travel', color: '#16a085' };
+  if (catId === 'gm-multiplayer') return { badge: 'GM & Play', filter: 'gm', color: '#3b82f6' };
+  if (subId === 'glossary') return { badge: 'Glossary', filter: 'rules', color: '#d4af37' };
   return { badge: 'Laws & Lore', filter: 'rules', color: '#d4af37' };
 };
 
@@ -144,11 +146,12 @@ const buildSearchIndex = () => {
           subcategoryId: sub.id,
           subcategoryName: sub.name,
           sectionIndex: validSectionIdx,
+          sectionId: section.id || null,
           sectionTitle: section.title || '',
           tabId: null,
           tabName: null,
           rawText: rawContent,
-          searchText: `${category.name} ${sub.name} ${section.title || ''} ${rawContent}`.toLowerCase(),
+          searchText: `${category.name} ${sub.name} ${section.title || ''} ${section.id || ''} ${rawContent}`.toLowerCase(),
           displayTitle: section.title || sub.name,
           preview: previewText,
           badge: subBadge.badge,
@@ -178,11 +181,12 @@ const buildSearchIndex = () => {
             subcategoryId: sub.id,
             subcategoryName: sub.name,
             sectionIndex: tabValidIdx,
+            sectionId: section.id || null,
             sectionTitle: section.title || '',
             tabId: tab.id,
             tabName: tab.name,
             rawText: rawContent,
-            searchText: `${category.name} ${sub.name} ${tab.name} ${section.title || ''} ${rawContent}`.toLowerCase(),
+            searchText: `${category.name} ${sub.name} ${tab.name} ${section.title || ''} ${section.id || ''} ${rawContent}`.toLowerCase(),
             displayTitle: section.title || tab.name,
             preview: previewText,
             badge: subBadge.badge,
@@ -221,6 +225,10 @@ const buildSearchIndex = () => {
       for (let t = 0; t < tables.length; t++) {
         const table = tables[t];
         if (!table || !table.title) continue;
+        const rowText = (table.rows || [])
+          .map(row => (Array.isArray(row) ? row.map(cell => (typeof cell === 'object' && cell ? cell.text || cell.label || '' : String(cell ?? ''))).join(' ') : ''))
+          .join(' ');
+        const rawTable = stripMarkdown(`${table.title} ${table.description || ''} ${rowText}`);
         addEntry({
           categoryId: category.id,
           categoryName: category.name,
@@ -230,10 +238,10 @@ const buildSearchIndex = () => {
           sectionTitle: table.title,
           tabId: null,
           tabName: null,
-          rawText: stripMarkdown(`${table.title} ${table.description || ''}`),
-          searchText: `${category.name} ${sub.name} ${table.title} ${table.description || ''}`.toLowerCase(),
+          rawText: rawTable,
+          searchText: `${category.name} ${sub.name} ${rawTable}`.toLowerCase(),
           displayTitle: table.title,
-          preview: table.description || '',
+          preview: table.description || rawTable.slice(0, 180),
           badge: subBadge.badge,
           filterCategory: subBadge.filter,
           badgeColor: subBadge.color,

@@ -1172,3 +1172,95 @@
 }
 
 /* Responsive adjustment: hide decorations on smaller screens to prioritize reading area */
+
+/* ===== DIRECT RULE ANCHOR LINK, KEYBOARD FOCUS & NARROW-SCREEN POLISH ===== */
+.rules-section-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rules-section-card-title-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rules-section-anchor-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  min-height: 30px;
+  border-radius: 4px;
+  border: 1px solid rgba(143, 111, 53, 0.45);
+  background: rgba(250, 246, 238, 0.72);
+  color: var(--rpg-dark-gold, #7a5c27);
+  font-family: 'Cinzel', serif;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.rules-section-anchor-btn:hover,
+.rules-section-anchor-btn:focus-visible {
+  background: rgba(212, 175, 55, 0.22);
+  border-color: var(--rpg-dark-gold, #8f6f35);
+  color: #4a3310;
+}
+
+.rules-section-anchor-btn.copied {
+  background: rgba(42, 92, 45, 0.16);
+  border-color: #2a5c2d;
+  color: #1f4b22;
+}
+
+.rules-section-anchor-btn:focus-visible,
+.rules-link:focus-visible,
+.rpg-custom-tab:focus-visible,
+.rules-search-result-item:focus-visible {
+  outline: 2px solid #d4af37;
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .rules-section-card-title {
+    font-size: 1.05rem;
+    padding: 12px 14px;
+  }
+
+  .rules-section-card-content {
+    column-count: 1 !important;
+    padding: 14px;
+    overflow-wrap: break-word;
+  }
+
+  .rules-section-anchor-btn {
+    min-height: 34px;
+    padding: 5px 10px;
+  }
+
+  .rules-table-container,
+  .rules-table-wrapper {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .rpg-custom-tabs-bar,
+  .rpg-custom-tabs {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .rpg-custom-tab {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+}

@@ -1069,10 +1069,10 @@ function OwnerPanel() {
       </div>}
       {!support?.supported ? <p className="p9-diagnostic">{support?.reason}</p> : <>
         <dl className="p9-facts">
-          {(composed || isOutcomeSpell || (bundle && saveOf(support.effectTerms)) || support.saveTerms) && (
+          {!twoTarget && (
             <>
-              <dt>Outcomes</dt>
-              <dd>{isOutcomeSpell ? <ul className="p9-branches">{support.outcomeTable.branches.map(b => <li key={b.branchId}><strong>{describeMatcher(b.matcher, support.outcomeTable.mechanic, support.outcomeTable.spec.count)}</strong> ({b.label}): {describeBranchEffect(b.effect)}</li>)}</ul> : composed ? <ul className="p9-branches">{support.branchLines.map(line => <li key={line.branch}>{line.text}</li>)}</ul> : bundle && saveOf(support.effectTerms) ? <ul className="p9-branches">{effectBranchLines(support.effectTerms).map(line => <li key={line.branch}>{line.text}</li>)}</ul> : <ul className="p9-branches">{directSaveLines(support.saveTerms, `${support.damageTypes.join('/')} damage ${support.reading.reading}`).map(line => <li key={line.branch}>{line.text}</li>)}</ul>}</dd>
+              <dt>{composed || isOutcomeSpell || (bundle && saveOf(support.effectTerms)) ? 'Outcomes' : 'Effect'}</dt>
+              <dd>{isOutcomeSpell ? <ul className="p9-branches">{support.outcomeTable.branches.map(b => <li key={b.branchId}><strong>{describeMatcher(b.matcher, support.outcomeTable.mechanic, support.outcomeTable.spec.count)}</strong> ({b.label}): {describeBranchEffect(b.effect)}</li>)}</ul> : composed ? <ul className="p9-branches">{support.branchLines.map(line => <li key={line.branch}>{line.text}</li>)}</ul> : bundle && saveOf(support.effectTerms) ? <ul className="p9-branches">{effectBranchLines(support.effectTerms).map(line => <li key={line.branch}>{line.text}</li>)}</ul> : channeled ? describeChanneled(support.channelTerms) : bundle ? describeEffect(support.effectTerms) : condition ? `Canonical Stunned — ${STUNNED.description}` : `${support.kind === 'damage' ? `${support.damageTypes.join('/')} damage` : 'direct healing'} · ${support.reading.reading}`}</dd>
             </>
           )}
           {area && <><dt>Area</dt><dd>{isLineArea

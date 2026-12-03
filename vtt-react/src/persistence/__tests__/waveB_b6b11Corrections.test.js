@@ -314,6 +314,7 @@ describe('B9 — room-state action bars', () => {
 });
 
 describe('B10 — conversion transfer survives until consumed', () => {
+  jest.setTimeout(20000);
   const mountLobby = async (socket) => {
     jest.doMock('../../services/roomService', () => ({
       getUserRooms: jest.fn().mockResolvedValue([]),

@@ -837,7 +837,7 @@ function definitionFromWizard(record, { roomId, definitionVersion, classId, allo
     const isTwoTargetDraft = isBareTwoTarget || isRiderTwoTarget;
     const direct = (effect && !isTwoTargetDraft) ? (sortedTypes === '["control","damage"]' ? 'damage' : sortedTypes === '["control","healing"]' ? 'healing' : sortedTypes === '["control"]' ? null : refuse('Effect types (one canonical effect, optionally with one direct damage or healing)')) : null;
     const bundleDirect = effect ? direct : buffDebuffDirect;
-    const kind = isTwoTargetDraft ? 'damage' : hasRollableTable ? 'outcome' : effect ? 'control' : canonical(d.effectTypes) === '["damage"]' ? 'damage' : canonical(d.effectTypes) === '["healing"]' ? 'healing' : condition && canonical(d.effectTypes) === '["control"]' ? 'control' : null;
+    const kind = isTwoTargetDraft ? 'damage' : hasRollableTable ? 'outcome' : effect ? 'control' : nativeBuffDebuff ? (buffDebuffHasBuff ? 'buff' : 'debuff') : canonical(d.effectTypes) === '["damage"]' ? 'damage' : canonical(d.effectTypes) === '["healing"]' ? 'healing' : condition && canonical(d.effectTypes) === '["control"]' ? 'control' : null;
     if (!kind) refuse('Exactly one damage or healing effect required');
     if (hasRollableTable && (!empty(d.effectTypes) || !empty(d.effectsMap) || condition || effect || !empty(d.damageConfig) || !empty(d.healingConfig))) {
       refuse('rollableTable (outcome-branched spells author their effects inside the Rollable Table only; remove separate effect types/configs or keep manual)');

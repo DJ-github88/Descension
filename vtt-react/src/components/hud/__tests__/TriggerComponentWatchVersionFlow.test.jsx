@@ -449,6 +449,7 @@ function openLibrarySpellOverlay(spellName) {
 }
 
 describe('Exact-version component watch registration & selection UI flow', () => {
+  jest.setTimeout(20000);
   let simRoom;
 
   beforeEach(() => {

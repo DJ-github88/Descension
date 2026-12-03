@@ -31,7 +31,7 @@ function printUsage() {
     '  --journeys <list>          combat,wizard,laws (default) | all | none | comma list (fight-ui, creature)',
     '  --reuse-only               Fail with exit 2 if no matching verified bundle exists',
     '  --force-rebuild            Ignore cached verified bundle and rebuild',
-    '  --cleanup-timeout-ms <ms>  Bounded browser/server close timeout (default: 8000)',
+    '  --cleanup-timeout-ms <ms>  Bounded browser/server close timeout (default: 30000)',
     '  --build-timeout-ms <ms>    Detached craco build timeout (default: 2700000)',
     '  --repo-root <dir>          Workspace root holding node_modules and fallback public/',
     '  --json                     Emit report.json payload to stdout',
@@ -68,7 +68,7 @@ function parseArgs(argv) {
     journeysRaw: [],
     reuseOnly: false,
     forceRebuild: false,
-    cleanupTimeoutMs: 8000,
+    cleanupTimeoutMs: 30000,
     buildTimeoutMs: 45 * 60 * 1000,
     json: false,
     help: false
