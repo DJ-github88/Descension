@@ -1,3 +1,4 @@
+const path = require('path');
 const webpack = require('webpack');
 const CssMinimizerPlugin = require('css-minimizer-webpack-plugin');
 
@@ -55,6 +56,21 @@ module.exports = {
           if (typeof rule.loader === 'string' && rule.loader.includes('babel-loader') && rule.options && !rule.options.sourceType) {
             rule.options.sourceType = 'unambiguous';
           }
+        }
+      }
+
+      // Allow CommonJS @babel/runtime/helpers/* emitted when sourceType:'unambiguous' compiles CJS files in src/
+      const moduleScopePlugin = webpackConfig.resolve?.plugins?.find(
+        plugin => plugin?.constructor?.name === 'ModuleScopePlugin'
+      );
+      if (moduleScopePlugin && Array.isArray(moduleScopePlugin.allowedPaths)) {
+        const babelRuntimeHelpersDir = path.dirname(
+          require.resolve('@babel/runtime/helpers/objectSpread2', {
+            paths: [require.resolve('babel-preset-react-app'), __dirname],
+          })
+        );
+        if (!moduleScopePlugin.allowedPaths.includes(babelRuntimeHelpersDir)) {
+          moduleScopePlugin.allowedPaths.push(babelRuntimeHelpersDir);
         }
       }
 
