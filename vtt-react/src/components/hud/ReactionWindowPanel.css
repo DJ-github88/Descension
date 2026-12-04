@@ -12,10 +12,10 @@
 .rw-panel button:disabled { color: #68533e; background: #e5dfd3; cursor: default; }
 .rw-panel :focus-visible { outline: 2px solid #71421e; outline-offset: 2px; }
 .rw-panel [role=timer] { font-size: 21px; font-variant-numeric: tabular-nums; font-weight: bold; }
-.rw-overlay { position: fixed; top: auto; left: auto; right: 16px; bottom: 100px; transform: none; width: min(360px, calc(100vw - 32px)); box-sizing: border-box;
-  max-height: min(312px, calc(100dvh - 500px)); overflow: auto; z-index: 10100; }
+.rw-overlay { position: fixed; top: auto; left: auto; right: 16px; bottom: 112px; transform: none; width: min(360px, calc(100vw - 32px)); box-sizing: border-box;
+  max-height: min(312px, calc(100dvh - 512px)); overflow: auto; z-index: 10100; }
 @media (min-height: 820px) {
-  .rw-overlay { max-height: min(400px, calc(100dvh - 440px)); }
+  .rw-overlay { max-height: min(400px, calc(100dvh - 452px)); }
 }
 .rw-header-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
 .rw-header-title { font-weight: 700; font-size: 13px; }

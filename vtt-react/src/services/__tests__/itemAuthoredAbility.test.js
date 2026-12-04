@@ -1,4 +1,5 @@
-import { newItemAbility, editItemAbility, snapshotAbility, itemAbilitySupport, matchingItemVersions, clone } from '../itemAuthoredAbility';
+import { newItemAbility, editItemAbility, snapshotAbility, itemAbilitySupport, projectedItemAbility, matchingItemVersions, clone } from '../itemAuthoredAbility';
+import { projectItemAuthoredAbility } from '../itemAbilityEligibility';
 import useInventoryStore from '../../store/inventoryStore';
 const id = 'd2398809-d3cf-4931-b8f6-24e5a382e1a5';
 const values = { name: 'Item Mending', description: 'Verification only', kind: 'healing', formula: '1d8+1', damageType: 'arcane', ap: 0, mana: 0, range: 0, restriction: 'any' };
@@ -38,4 +39,18 @@ test('standard library copies and explicit stacks never overwrite another instan
   expect(items[1].authoredAbility).toEqual(template.authoredAbility); expect(items[1].authoredAbility).not.toBe(template.authoredAbility);
   inv.mergeStacks(items[0].id, items[1].id); expect(useInventoryStore.getState().items).toEqual(items);
   inv.addItemFromLibrary({ ...template, authoredAbility: undefined }); expect(useInventoryStore.getState().items).toHaveLength(3);
+});
+test('projectedItemAbility and matchingItemVersions resolve 5-field wire descriptors against admitted canonical definitions', () => {
+  const healed = editItemAbility(newItemAbility(id), values);
+  const definition = itemAbilitySupport(healed).definition;
+  const projected = projectItemAuthoredAbility(healed);
+  expect(projected.record).toBeUndefined();
+  expect(itemAbilitySupport(projected).ok).toBe(false);
+  expect(projectedItemAbility(healed)).toBeNull();
+  expect(projectedItemAbility(projected)).toEqual(projected);
+
+  const entry = { canonicalDefinition: definition, definitionRef: { roomId: 'room-1', definitionId: id, definitionVersion: 1, definitionHash: 'saved' } };
+  expect(matchingItemVersions(projected, [entry], 'room-1')).toEqual([entry]);
+  expect(matchingItemVersions(projected, [entry], 'other-room')).toEqual([]);
+  expect(matchingItemVersions({ ...projected, contentHash: '0'.repeat(64) }, [entry], 'room-1')).toEqual([]);
 });

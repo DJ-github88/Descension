@@ -771,7 +771,7 @@ describe('ToxicologistResourceBar Potency Die, multiplayer authority, concealmen
         await act(async () => {
             fireEvent.change(within(panel).getByLabelText(/^Target/), { target: { value: JSON.stringify(foeRef) } });
         });
-        expect(within(panel).getByText(/Viperheart Venom/i)).toBeInTheDocument();
+        expect(within(panel).getByRole('heading', { name: /Viperheart Venom/i })).toBeInTheDocument();
 
         await act(async () => {
             fireEvent.change(within(panel).getByLabelText('d4 face 1'), { target: { value: '3' } });

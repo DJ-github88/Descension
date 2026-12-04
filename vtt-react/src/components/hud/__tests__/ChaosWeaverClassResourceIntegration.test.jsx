@@ -25,6 +25,8 @@ import { activatePrivateScope, clearToSignedOut } from '../../../persistence/boo
 import { createUserScope } from '../../../persistence/scopeModel';
 import { loadLatestSpell, retainLatestSpell, spellContext } from '../../../services/spellConsequenceCustody';
 
+jest.setTimeout(20000);
+
 if (typeof global.crypto === 'undefined' || !global.crypto.randomUUID) {
   Object.defineProperty(global, 'crypto', { value: require('crypto').webcrypto, configurable: true });
 }

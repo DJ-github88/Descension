@@ -28,7 +28,7 @@ import { requestActorEvent, refreshActorSnapshot } from '../actorConsequenceServ
 import { retainLatestSpell, spellContext } from '../spellConsequenceCustody';
 import { replaceAuthoredRegistry } from '../authoredAbilityRegistry';
 import { actionId } from '../authoredAbility';
-import { buildItemGrantForEquipped, ITEM_GRANT_INELIGIBLE_CODES } from '../itemAbilityEligibility';
+import { buildItemGrantForEquipped, projectEquipmentForSync, ITEM_GRANT_INELIGIBLE_CODES } from '../itemAbilityEligibility';
 import { describeTerminalOutcome, derivePendingCombatDecisions, openPendingCombatDecision } from '../pendingCombatDecisions';
 import { resolveReconnectCharacterState } from '../../components/multiplayer/roomJoinHandler';
 
@@ -625,6 +625,58 @@ describe('roomJoinHandler.resolveReconnectCharacterState', () => {
     expect(resolved.hasUnreconciledServerWear).toBe(true);
     expect(resolved.sheetEquipment.chest.durability).toBe('d6');
     expect(resolved.wireEquipment.chest.durability).toBe('d4');
+  });
+
+  test('preserves matching local authoredAbility.record on server adoption while rejecting mismatched records', () => {
+    const copyA = makeItemSignet('signet-a', 'd8');
+    const mismatched = makeItemSignet('signet-a', 'd8');
+    mismatched.authoredAbility.record.authoredDefinitionId = 'different-def-id';
+    const projectedEquip = projectEquipmentForSync({
+      ring1: { ...copyA, durability: 'd6', broken: false },
+      ring2: mismatched
+    });
+    expect(projectedEquip.ring1.authoredAbility.record).toBeUndefined();
+
+    const room = {
+      id: ROOM_ID,
+      gameState: {
+        maps: {
+          default: {
+            characterTokens: {
+              'pc-tok': {
+                id: 'pc-tok',
+                ownerUserId: OWNER_UID,
+                character: {
+                  id: CHAR_ID,
+                  equipment: projectedEquip
+                },
+                state: { actorContract: { ...PC_REF, primary: true } }
+              }
+            }
+          }
+        }
+      }
+    };
+
+    const resolved = resolveReconnectCharacterState({
+      room,
+      userId: OWNER_UID,
+      canonicalCharacter: {
+        id: CHAR_ID,
+        equipment: {
+          ring1: copyA,
+          ring2: makeItemSignet('signet-a', 'd8')
+        }
+      },
+      liveCharacter: null,
+      runtimeDraftEntry: null
+    });
+
+    expect(resolved.adoptedFromServer).toBe(true);
+    expect(resolved.wireEquipment.ring1.durability).toBe('d6');
+    expect(resolved.wireEquipment.ring1.authoredAbility.record).toEqual(copyA.authoredAbility.record);
+    expect(resolved.wireEquipment.ring2.authoredAbility.record).toBeUndefined();
+    expect(resolved.wireEquipment.ring2.authoredAbility.definitionId).toBe('different-def-id');
   });
 });
 

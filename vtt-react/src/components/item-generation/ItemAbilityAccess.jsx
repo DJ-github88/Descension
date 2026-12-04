@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import useGameStore from '../../store/gameStore';
 import useCharacterStore from '../../store/characterStore';
-import { itemAbilitySupport, matchingItemVersions } from '../../services/itemAuthoredAbility';
+import { itemAbilitySupport, projectedItemAbility, matchingItemVersions } from '../../services/itemAuthoredAbility';
 import { isEquippableItem, evaluateClientItemAccess } from '../../services/itemAbilityEligibility';
 import { getSlotDisplayName } from '../../utils/equipmentUtils';
 import { actionId, definitionSummary } from '../../services/authoredAbility';
@@ -29,6 +29,7 @@ export default function ItemAbilityAccess({ item, template = false }) {
   }, [selected, matches]);
   if (!association) return null;
   const support = itemAbilitySupport(association);
+  const projected = !support.ok ? projectedItemAbility(association) : null;
   const equippable = isEquippableItem(item);
   const access = !template
     ? evaluateClientItemAccess({ item, equipment })
@@ -39,9 +40,19 @@ export default function ItemAbilityAccess({ item, template = false }) {
       ? (access.eligible && access.slot ? `Equipped: ${getSlotDisplayName(access.slot)}` : 'Unequipped')
       : 'Owned';
   const activeMatches = matches.filter(e => !e.revoked);
-  return <details className="item-ability"><summary>{item.customName || item.name} — {association.record?.name || 'preserved ability'} <span className="item-ability-location-tag">({locationTag})</span></summary>
+  const matchedDef = activeMatches[0]?.canonicalDefinition || matches[0]?.canonicalDefinition || null;
+  const effectiveDef = support.ok ? support.definition : matchedDef;
+  const abilityDisplayName = association.record?.name || effectiveDef?.name || projected?.abilityName || association.abilityName || 'preserved ability';
+  const abilityStatusText = support.ok
+    ? `Supported immediate ${definitionSummary(support.definition)} · ${support.definition.resourceCost.actionPoints} AP / ${support.definition.resourceCost.mana} mana · ${support.definition.targeting.rangeFeet} ft · ${support.definition.targeting.restriction}`
+    : effectiveDef
+      ? `Supported admitted ${definitionSummary(effectiveDef)} · ${effectiveDef.resourceCost?.actionPoints ?? 0} AP / ${effectiveDef.resourceCost?.mana ?? 0} mana · ${effectiveDef.targeting?.rangeFeet ?? 0} ft · ${effectiveDef.targeting?.restriction ?? 'any'}`
+      : projected
+        ? `Synced item ability: ${projected.abilityName || projected.definitionId} (${projected.capability}) — refresh or select an admitted version below.`
+        : `Unsupported/manual — ${support.reason}`;
+  return <details className="item-ability"><summary>{item.customName || item.name} — {abilityDisplayName} <span className="item-ability-location-tag">({locationTag})</span></summary>
     <section aria-label={`Item ability for ${item.name}`}>
-      <p>{support.ok ? `Supported immediate ${definitionSummary(support.definition)} · ${support.definition.resourceCost.actionPoints} AP / ${support.definition.resourceCost.mana} mana · ${support.definition.targeting.rangeFeet} ft · ${support.definition.targeting.restriction}` : `Unsupported/manual — ${support.reason}`}</p>
+      <p>{abilityStatusText}</p>
       <p>{equippable
         ? 'Equipment-granted action tied to this specific item copy. Equip this item to grant access; unequipping removes access and cancels pending confirmation. Admission and owner approval spend nothing; accepted execution pays and applies the admitted result once.'
         : 'Owned-item action tied to this specific item copy. Admission and owner approval spend nothing; accepted execution pays and applies the admitted result once.'}</p>
@@ -60,16 +71,16 @@ export default function ItemAbilityAccess({ item, template = false }) {
             window.dispatchEvent(new CustomEvent('mythrill:assign-action-slot', {
               detail: {
                 id: chosenId,
-                name: association.record?.name || item.customName || item.name,
+                name: abilityDisplayName,
                 icon: association.record?.icon || item.icon || null,
-                description: association.record?.description || '',
+                description: association.record?.description || effectiveDef?.description || '',
                 itemId: item.id,
                 slotName: access.slot,
                 itemGrant: access.grant,
                 source: 'equipped_item'
               }
             }));
-            setMessage(`Added ${association.record?.name || item.name} to Action Bar.`);
+            setMessage(`Added ${association.record?.name || effectiveDef?.name || projected?.abilityName || item.name} to Action Bar.`);
           }}
         >
           Add to Action Bar

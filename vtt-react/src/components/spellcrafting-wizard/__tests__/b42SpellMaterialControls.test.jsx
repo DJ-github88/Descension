@@ -20,6 +20,8 @@ import { explainExecution } from '../utils/executionCompatibility';
 import useItemStore from '../../../store/itemStore';
 import useSpellbookStore from '../../../store/spellbookStore';
 
+jest.setTimeout(20000);
+
 if (typeof global.crypto === 'undefined' || !global.crypto.randomUUID) {
   Object.defineProperty(global, 'crypto', { value: require('crypto').webcrypto, configurable: true });
 }

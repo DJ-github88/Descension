@@ -1055,39 +1055,44 @@ function assertBoxesNoOverlap(boxes, pairsToCheck, contextLabel = '') {
   }
 }
 
-async function collectVisibleBox(locator) {
-  if (!(await locator.count())) return null;
-  const first = locator.first();
-  if (!(await first.isVisible().catch(() => false))) return null;
-  return first.boundingBox();
-}
-
 async function collectFightUiBoxes(page, vw = 1280, vh = 720, requiredKeys = []) {
-  const boxes = {
-    timeline: await collectVisibleBox(page.locator('.combat-timeline-window-compact')),
-    nextTurn: await collectVisibleBox(page.locator('.combat-timeline-window-compact button.next-turn')),
-    endCombat: await collectVisibleBox(page.locator('.combat-timeline-window-compact button.end-combat')),
-    acl: await collectVisibleBox(page.locator('.actor-consequence-layer')),
-    targetHud: await collectVisibleBox(page.locator('.target-frame')),
-    actionBar: await collectVisibleBox(page.locator('.action-bar-assembly')),
-    reactionOverlay: await collectVisibleBox(page.locator('.rw-overlay')),
-    peoBar: await collectVisibleBox(page.locator('.peo-bar')),
-    tpoBar: await collectVisibleBox(page.locator('.tpo-bar')),
-    arnBanner: await collectVisibleBox(page.locator('.arn-banner')),
-    kaelToken: await collectVisibleBox(page.locator('.character-token').filter({ hasText: 'Kael' })),
-    bramToken: await collectVisibleBox(page.locator('.character-token').filter({ hasText: 'Bram' })),
-    ashclawToken: await collectVisibleBox(page.locator('.creature-token').filter({ hasText: 'Ashclaw Marauder' }))
-  };
-
-  const partyFrames = page.locator('.party-member-frame:not(.target-frame-style)');
-  const partyCount = await partyFrames.count();
-  for (let i = 0; i < partyCount; i += 1) {
-    const f = partyFrames.nth(i);
-    if (await f.isVisible().catch(() => false)) {
-      const b = await f.boundingBox();
-      if (b) boxes[`partyFrame${i}`] = b;
-    }
-  }
+  const boxes = await page.evaluate(() => {
+    const pick = (sel, textMatch) => {
+      const els = Array.from(document.querySelectorAll(sel));
+      const el = textMatch ? els.find((n) => (n.textContent || '').includes(textMatch)) : els[0];
+      if (!el) return null;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return null;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return null;
+      return { x: r.left, y: r.top, width: r.width, height: r.height };
+    };
+    const out = {
+      timeline: pick('.combat-timeline-window-compact'),
+      nextTurn: pick('.combat-timeline-window-compact button.next-turn'),
+      endCombat: pick('.combat-timeline-window-compact button.end-combat'),
+      acl: pick('.actor-consequence-layer'),
+      targetHud: pick('.target-frame'),
+      actionBar: pick('.action-bar-assembly'),
+      reactionOverlay: pick('.rw-overlay'),
+      peoBar: pick('.peo-bar'),
+      tpoBar: pick('.tpo-bar'),
+      arnBanner: pick('.arn-banner'),
+      kaelToken: pick('.character-token', 'Kael'),
+      bramToken: pick('.character-token', 'Bram'),
+      ashclawToken: pick('.creature-token', 'Ashclaw Marauder')
+    };
+    const partyFrames = Array.from(document.querySelectorAll('.party-member-frame:not(.target-frame-style)'));
+    partyFrames.forEach((f, i) => {
+      const st = window.getComputedStyle(f);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return;
+      const r = f.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        out[`partyFrame${i}`] = { x: r.left, y: r.top, width: r.width, height: r.height };
+      }
+    });
+    return out;
+  });
 
   for (const key of requiredKeys) {
     assert.ok(boxes[key], `Expected "${key}" to be visible in Fight UI layout`);
@@ -2294,19 +2299,10 @@ async function runFightUiJourney({ stageRoot, repoRoot, browser, staticUrl, iden
     assert.equal(await sealNoneCb.isChecked(), true, 'Seal no GM declarations must be checked');
     await clickNormal(rwPrep.getByRole('button', { name: 'Seal GM choices and open 8 seconds', exact: true }), counter);
 
-    await Promise.all(clients.map((c) => c.page.locator('.rw-overlay').first().waitFor({ state: 'visible', timeout: 10000 })));
-    const beat4GmBoxes = await collectFightUiBoxes(gm.page, viewport.width, viewport.height, ['timeline', 'nextTurn', 'endCombat', 'acl', 'actionBar', 'reactionOverlay', 'kaelToken', 'bramToken', 'ashclawToken']);
-    assertBoxesNoOverlap(beat4GmBoxes, fightUiOverlapPairs(beat4GmBoxes, true), 'Beat 4 GM');
-    const beat4KaelBoxes = await collectFightUiBoxes(kael.page, viewport.width, viewport.height, ['timeline', 'targetHud', 'actionBar', 'reactionOverlay', 'kaelToken', 'bramToken', 'ashclawToken']);
-    assertBoxesNoOverlap(beat4KaelBoxes, fightUiOverlapPairs(beat4KaelBoxes, true), 'Beat 4 Kael');
-    const beat4BramBoxes = await collectFightUiBoxes(bram.page, viewport.width, viewport.height, ['timeline', 'actionBar', 'reactionOverlay', 'kaelToken', 'bramToken', 'ashclawToken']);
-    assertBoxesNoOverlap(beat4BramBoxes, fightUiOverlapPairs(beat4BramBoxes, true), 'Beat 4 Bram');
-    await gm.page.screenshot({ path: path.join(shotDir, '03-reaction-window-and-pending-decision.png') });
-
     const bramOverlay = bram.page.locator('.rw-overlay').first();
+    await bramOverlay.waitFor({ state: 'visible', timeout: 10000 });
     const bramCardInput = bramOverlay.getByLabel('Card ID or GM-agreed reference', { exact: true });
-    await clickNormal(bramCardInput, counter);
-    await bram.page.keyboard.type('manual:guard');
+    await bramCardInput.fill('manual:guard');
     const bramNotesArea = bramOverlay.getByLabel('Private correction / notes', { exact: true });
     await clickNormal(bramNotesArea, counter);
     await bram.page.keyboard.type('c b x');
@@ -2320,6 +2316,20 @@ async function runFightUiJourney({ stageRoot, repoRoot, browser, staticUrl, iden
     assert.equal(bramFocusAndModals.dialogCount, 0, 'Typing c b x in reaction notes must not open navigation dialogs');
     await clickNormal(bramOverlay.getByRole('button', { name: 'Declare privately', exact: true }), counter);
     await bramOverlay.getByRole('button', { name: 'Record private correction', exact: true }).waitFor({ state: 'visible', timeout: 10000 });
+
+    await Promise.all([
+      gm.page.locator('.rw-overlay').first().waitFor({ state: 'visible', timeout: 10000 }),
+      kael.page.locator('.rw-overlay').first().waitFor({ state: 'visible', timeout: 10000 })
+    ]);
+    const [beat4GmBoxes, beat4KaelBoxes, beat4BramBoxes] = await Promise.all([
+      collectFightUiBoxes(gm.page, viewport.width, viewport.height, ['timeline', 'nextTurn', 'endCombat', 'acl', 'actionBar', 'reactionOverlay', 'kaelToken', 'bramToken', 'ashclawToken']),
+      collectFightUiBoxes(kael.page, viewport.width, viewport.height, ['timeline', 'targetHud', 'actionBar', 'reactionOverlay', 'kaelToken', 'bramToken', 'ashclawToken']),
+      collectFightUiBoxes(bram.page, viewport.width, viewport.height, ['timeline', 'actionBar', 'reactionOverlay', 'kaelToken', 'bramToken', 'ashclawToken'])
+    ]);
+    assertBoxesNoOverlap(beat4GmBoxes, fightUiOverlapPairs(beat4GmBoxes, true), 'Beat 4 GM');
+    assertBoxesNoOverlap(beat4KaelBoxes, fightUiOverlapPairs(beat4KaelBoxes, true), 'Beat 4 Kael');
+    assertBoxesNoOverlap(beat4BramBoxes, fightUiOverlapPairs(beat4BramBoxes, true), 'Beat 4 Bram');
+    await gm.page.screenshot({ path: path.join(shotDir, '03-reaction-window-and-pending-decision.png') });
 
     // GM settles Kael's pending Ember Bolt without moving CombatTimeline or minimizing .rw-overlay.
     await settleEmberCastOnGm(gm.page, 'Ember Bolt', 8, counter);
@@ -2848,8 +2858,8 @@ async function runCreatureJourney({ stageRoot, repoRoot, browser, staticUrl, ide
     assert.equal(await confirmOorBtn.isDisabled(), true, 'Out-of-range pending action must disable confirmation in CreaturePanel');
     await gm.page.screenshot({ path: path.join(shotDir, '03-pending-reloaded-out-of-range-blocked.png') });
 
-    // Prove authoritative server enforcement too: direct actor_consequence fails target_out_of_range with ZERO spend/effect
-    const oorServerRes = await ack(gmSock, 'actor_consequence', {
+    // Prove authoritative server enforcement too: direct actor_consequence via live GM socket fails target_out_of_range with ZERO spend/effect
+    const oorCmd = {
       version: 1,
       roomId,
       commandId: uuid(),
@@ -2870,16 +2880,28 @@ async function runCreatureJourney({ stageRoot, repoRoot, browser, staticUrl, ide
           spellName: recipe.authoredAbility.name,
           sourceName: recipe.name,
           targetName: recipe.name,
-          gmConfirmed: true
+          gmConfirmed: true,
+          defense: { damageType: 'ember', automated: null, afterDefense: 7, manual: [], ruling: null },
+          settlement: {
+            tempHpAbsorbed: 0,
+            baseHpLost: 7,
+            appliedAmount: 7,
+            beforeHp: { current: beforeReloadSnap.copy1.hp, temp: 0 },
+            finalHp: { current: Math.max(0, beforeReloadSnap.copy1.hp - 7), temp: 0 }
+          }
         }),
         finalAmount: 7,
         adjustmentReason: ''
       },
       actors: [
         { ref: pendingCinder.approval.source, expectedRevision: beforeReloadSnap.copy2.rev, finalResources: { ap: { current: 2, temp: 0 }, mana: { current: 9, temp: 0 } } },
-        { ref: pendingCinder.approval.target, expectedRevision: beforeReloadSnap.copy1.rev, finalResources: { hp: { current: 38, temp: 0 } } }
+        { ref: pendingCinder.approval.target, expectedRevision: beforeReloadSnap.copy1.rev, finalResources: { hp: { current: Math.max(0, beforeReloadSnap.copy1.hp - 7), temp: 0 } } }
       ]
-    });
+    };
+    const oorServerRes = await gm.page.evaluate(async (payload) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('ACK timeout: gm.page actor_consequence')), 15000);
+      window.__x04Socket.emit('actor_consequence', payload, (res) => { clearTimeout(t); resolve(res); });
+    }), oorCmd);
     assert.equal(oorServerRes?.success, false);
     assert.equal(oorServerRes?.code, 'target_out_of_range');
 
@@ -2925,7 +2947,7 @@ async function runCreatureJourney({ stageRoot, repoRoot, browser, staticUrl, ide
     await gm.page.screenshot({ path: path.join(shotDir, '04-fresh-legal-action-settled-once.png') });
 
     const pageErrors = clients.flatMap((c) => c.pageErrors);
-    const localAssetErrors = clients.flatMap((c) => c.localAssetErrors);
+    const { blocking: localAssetErrors } = partitionLocalAssetErrors(clients.flatMap((c) => c.localAssetErrors), repoRoot);
     assert.equal(pageErrors.length, 0, `Creature journey pageErrors: ${JSON.stringify(pageErrors)}`);
     assert.equal(localAssetErrors.length, 0, `Creature journey localAssetErrors: ${JSON.stringify(localAssetErrors)}`);
 

@@ -140,8 +140,10 @@ jest.mock('../../../services/weaponStrikeService', () => ({
 import useGameStore from '../../../store/gameStore';
 import useCharacterStore from '../../../store/characterStore';
 import { getActionsForSlot } from '../../../data/weaponActionSpells';
-import { buildItemGrantForEquipped } from '../../../services/itemAbilityEligibility';
-import { newItemAbility } from '../../../services/itemAuthoredAbility';
+import { buildItemGrantForEquipped, projectItemAuthoredAbility } from '../../../services/itemAbilityEligibility';
+import { itemAbilitySupport, newItemAbility } from '../../../services/itemAuthoredAbility';
+import { useSpellConsequenceStore } from '../../../services/spellConsequenceService';
+import { actionId } from '../../../services/authoredAbility';
 import ActionBar from '../ActionBar';
 
 function makeAuthoredRing(broken = false) {
@@ -283,5 +285,58 @@ describe('ActionBarGearSync: canonical durability, broken states, item-granted a
     expect(mockRouteSpellCast).not.toHaveBeenCalled();
     expect(mockShowWarning).toHaveBeenCalled();
     expect(screen.queryByText(/Cast Spell/i)).not.toBeInTheDocument();
+  });
+
+  it('keeps rendering equipped item ability tray and weaponActionSpells for 5-field projected descriptors after reconnect/re-equip', () => {
+    const rawRing = makeAuthoredRing(false);
+    const definition = itemAbilitySupport(rawRing.authoredAbility).definition;
+    const projectedAbility = projectItemAuthoredAbility(rawRing.authoredAbility);
+    expect(projectedAbility.record).toBeUndefined();
+
+    const projectedRing = { ...rawRing, authoredAbility: projectedAbility };
+    const grant = buildItemGrantForEquipped(projectedRing, 'ring1');
+    const admittedRef = {
+      roomId: 'room-1',
+      definitionId: projectedAbility.definitionId,
+      definitionVersion: 1,
+      definitionHash: 'admitted-hash-1'
+    };
+    useSpellConsequenceStore.setState({
+      authoredRoomId: 'room-1',
+      authoredEntries: [{
+        definitionRef: admittedRef,
+        canonicalDefinition: definition,
+        revoked: false,
+        itemGranted: true
+      }]
+    });
+    useCharacterStore.setState({ equipment: { ring1: projectedRing } });
+
+    render(<ActionBar />);
+
+    const region = screen.getByRole('region', { name: 'Equipped item abilities' });
+    const trayBtn = screen.getByRole('button', { name: /Ember Pulse/i });
+    expect(region).toContainElement(trayBtn);
+
+    fireEvent.click(trayBtn);
+    expect(mockRouteSpellCast).toHaveBeenCalledWith(
+      expect.objectContaining({ id: actionId(admittedRef), name: 'Ember Pulse' }),
+      expect.objectContaining({ producer: 'hud-item', itemId: 'ring-1', itemGrant: grant })
+    );
+
+    const projectedMainHand = {
+      id: 'blade-1',
+      name: 'Emberblade',
+      type: 'weapon',
+      slots: ['mainHand'],
+      durability: 'd8',
+      broken: false,
+      authoredAbility: projectedAbility
+    };
+    const mhActions = getActionsForSlot('mainHand', { mainHand: projectedMainHand });
+    const granted = mhActions.find(a => a.source === 'equipped_item');
+    expect(granted).toBeDefined();
+    expect(granted.name).toBe('Ember Pulse');
+    expect(granted.itemGrant).toEqual(buildItemGrantForEquipped(projectedMainHand, 'mainHand'));
   });
 });

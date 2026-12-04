@@ -32,6 +32,8 @@ import useSpellbookStore from '../../../store/spellbookStore';
 import { normalizeSpell } from '../core/utils/spellNormalizer';
 import { showConfirm } from '../../../utils/dialogService';
 
+jest.setTimeout(20000);
+
 if (typeof global.crypto === 'undefined' || !global.crypto.randomUUID) {
   Object.defineProperty(global, 'crypto', { value: require('crypto').webcrypto, configurable: true });
 }

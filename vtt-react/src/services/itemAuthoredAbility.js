@@ -1,5 +1,6 @@
 /** P14-A2 producer only. Stored content is the same whole Wizard record consumed by A1. */
 import { definitionFromWizard } from './authoredAbility';
+import { canonicalAbilityContentHash, projectItemAuthoredAbility } from './itemAbilityEligibility';
 const clone = value => JSON.parse(JSON.stringify(value));
 const ordered = value => value && typeof value === 'object' ? Array.isArray(value) ? value.map(ordered) : Object.fromEntries(Object.keys(value).sort().map(k => [k, ordered(value[k])])) : value;
 const context = { roomId: 'item-preview', definitionVersion: 1, classId: 'arcanoneer' };
@@ -59,13 +60,26 @@ function editItemAbility(association, values) {
   if (!values.name.trim() || values.name.length > 120 || values.description.length > 4000) throw Error('Enter an ability name (up to 120 characters) and description (up to 4000).');
   return next;
 }
+function projectedItemAbility(association) {
+  if (!association || association.record) return null;
+  return projectItemAuthoredAbility(association);
+}
 function matchingItemVersions(association, entries, roomId) {
-  if (!itemAbilitySupport(association).ok) return [];
-  return entries.filter(e => {
-    if (e.definitionRef.definitionId !== association.record.authoredDefinitionId || e.definitionRef.roomId !== roomId) return false;
-    const mapped = definitionFromWizard(association.record, { roomId, definitionVersion: e.definitionRef.definitionVersion, classId: e.canonicalDefinition.binding.classId });
-    return mapped.ok && JSON.stringify(ordered(mapped.definition)) === JSON.stringify(ordered(e.canonicalDefinition));
-  });
+  if (!Array.isArray(entries) || !entries.length) return [];
+  if (itemAbilitySupport(association).ok) {
+    return entries.filter(e => {
+      if (e.definitionRef.definitionId !== association.record.authoredDefinitionId || e.definitionRef.roomId !== roomId) return false;
+      const mapped = definitionFromWizard(association.record, { roomId, definitionVersion: e.definitionRef.definitionVersion, classId: e.canonicalDefinition.binding.classId });
+      return mapped.ok && JSON.stringify(ordered(mapped.definition)) === JSON.stringify(ordered(e.canonicalDefinition));
+    });
+  }
+  const projected = projectedItemAbility(association);
+  if (!projected) return [];
+  return entries.filter(e =>
+    e?.definitionRef?.roomId === roomId &&
+    e?.definitionRef?.definitionId === projected.definitionId &&
+    canonicalAbilityContentHash(e.canonicalDefinition) === projected.contentHash
+  );
 }
 /** Concrete owned instances that carry an association: backpack items plus items currently worn.
     Equipping moves the same instance (same id, association intact) from inventory to equipment, so both must be listed;
@@ -78,4 +92,4 @@ function ownedAbilityItems(inventoryItems, equipment) {
   }
   return out;
 }
-export { clone, snapshotAbility, newItemAbility, editItemAbility, itemAbilitySupport, matchingItemVersions, ownedAbilityItems };
+export { clone, snapshotAbility, newItemAbility, editItemAbility, itemAbilitySupport, projectedItemAbility, matchingItemVersions, ownedAbilityItems };

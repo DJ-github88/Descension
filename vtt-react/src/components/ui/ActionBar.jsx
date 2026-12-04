@@ -31,7 +31,7 @@ import { migrateBlockId } from '../../utils/arcanoneerMigration';
 import { routeSpellCast, isP9Routed, useSpellConsequenceStore } from '../../services/spellConsequenceService';
 import { actionBarAdmissionState, admissionAttentionText, slotWithAdmission } from '../../services/actionBarAdmission';
 import { EQUIPMENT_SLOT_KEYS, buildItemGrantForEquipped, evaluateEquippedItemEligibility, isItemBroken } from '../../services/itemAbilityEligibility';
-import { itemAbilitySupport, matchingItemVersions } from '../../services/itemAuthoredAbility';
+import { itemAbilitySupport, projectedItemAbility, matchingItemVersions } from '../../services/itemAuthoredAbility';
 import { actionId } from '../../services/authoredAbility';
 import useNotificationStore from '../../store/notificationStore';
 import { applyItemConditions, postInventoryNotice, consumableNotUsedText, consumeKey, withConsumeLock, settleEarlierUse, sendRemainingRecords, markUseCompleted, isHeld, markHeld, releaseHeld, findActor, preserveAcceptedForReconciliation, planConsumableResources } from '../../services/consumableCondition';
@@ -184,18 +184,20 @@ const ActionBar = () => {
             if (!item || item.isEquipped === false || isItemBroken(item) || !item.authoredAbility) continue;
             if (slotName === 'offHand' && isOffHandDisabled) continue;
             const support = itemAbilitySupport(item.authoredAbility);
-            if (!support?.ok) continue;
+            const projected = !support?.ok ? projectedItemAbility(item.authoredAbility) : null;
+            if (!support?.ok && !projected) continue;
             const itemGrant = buildItemGrantForEquipped(item, slotName);
             if (!itemGrant) continue;
             const matches = roomEntries.length > 0 ? matchingItemVersions(item.authoredAbility, roomEntries, effectiveRoomId) : [];
             const activeEntry = matches.find(e => !e.revoked) || null;
             const allRevoked = matches.length > 0 && !activeEntry;
             const spellId = activeEntry ? actionId(activeEntry.definitionRef) : itemGrant.definitionId;
+            const canonical = activeEntry?.canonicalDefinition || matches[0]?.canonicalDefinition || null;
             const rec = item.authoredAbility.record || {};
             abilities.push({
                 id: spellId,
-                name: rec.name || item.authoredAbility.label || itemGrant.itemName || 'Item Ability',
-                description: rec.description || item.authoredAbility.description || '',
+                name: rec.name || canonical?.name || projected?.abilityName || item.authoredAbility.abilityName || item.authoredAbility.label || itemGrant.itemName || 'Item Ability',
+                description: rec.description || canonical?.description || item.authoredAbility.description || '',
                 icon: rec.icon || item.icon || 'Arcane/Spellcasting Aura',
                 slotName,
                 slotLabel: getSlotDisplayName(slotName),

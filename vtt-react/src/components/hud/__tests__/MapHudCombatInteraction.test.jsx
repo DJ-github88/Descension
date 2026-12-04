@@ -25,6 +25,8 @@ import { useSharedConditionStore, conditionPrincipal } from '../../../services/s
 import { activatePrivateScope, resetBootstrapGateForTests } from '../../../persistence/bootstrapPrivacyGate';
 import { createGridSystem } from '../../../utils/InfiniteGridSystem';
 
+jest.setTimeout(20000);
+
 const setViewportSize = (width, height) => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width });
   Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: height });

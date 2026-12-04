@@ -52,8 +52,8 @@ import { combatAttributes } from '../../services/combatAttributes';
 import { resolveCanonicalAttribute } from '../canonicalStatCheck';
 import { getAttributeBreakdown } from '../statCalculationBreakdown';
 
-const aetherFocusJson = require('../../../../handoff/b20-timed-stat-buffs-real-rolls-20261128/spells/aether-focus.json');
-const arcaneLanceJson = require('../../../../handoff/b20-timed-stat-buffs-real-rolls-20261128/spells/arcane-lance.json');
+const aetherFocusJson = require('./fixtures/b20-aether-focus.json');
+const arcaneLanceJson = require('./fixtures/b20-arcane-lance.json');
 
 if (typeof global.crypto === 'undefined' || !global.crypto.randomUUID) {
   Object.defineProperty(global, 'crypto', { value: require('crypto').webcrypto, configurable: true });

@@ -10,18 +10,19 @@
 import { getWeaponDamageNotation, getWeaponDamageType, getWeaponRange, getWeaponAttackAttribute } from '../utils/weaponIntegration';
 import { WEAPON_TYPE_META } from '../constants/weaponTypeMeta';
 import { isItemBroken, isOffHandDisabled, buildItemGrantForEquipped } from '../services/itemAbilityEligibility';
-import { itemAbilitySupport } from '../services/itemAuthoredAbility';
+import { itemAbilitySupport, projectedItemAbility } from '../services/itemAuthoredAbility';
 
 function buildEquippedItemAbilityAction(item, slotName) {
     if (!item || isItemBroken(item) || !item.authoredAbility) return null;
     const support = itemAbilitySupport(item.authoredAbility);
-    if (!support?.ok) return null;
+    const projected = !support?.ok ? projectedItemAbility(item.authoredAbility) : null;
+    if (!support?.ok && !projected) return null;
     const itemGrant = buildItemGrantForEquipped(item, slotName);
     if (!itemGrant) return null;
     const rec = item.authoredAbility.record || {};
     return {
         id: itemGrant.definitionId,
-        name: rec.name || item.authoredAbility.label || itemGrant.itemName || 'Item Ability',
+        name: rec.name || projected?.abilityName || item.authoredAbility.abilityName || item.authoredAbility.label || itemGrant.itemName || 'Item Ability',
         description: rec.description || item.authoredAbility.description || `Granted by ${item.customName || item.name}.`,
         level: 1,
         spellType: 'ACTION',

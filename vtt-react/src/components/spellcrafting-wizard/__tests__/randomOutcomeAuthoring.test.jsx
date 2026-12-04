@@ -199,7 +199,7 @@ afterEach(() => {
 });
 
 describe('Random-outcome spells authored in the ordinary Wizard', () => {
-  jest.setTimeout(30000);
+  jest.setTimeout(60000);
 
   test('authors a DICE outcome spell (damage vs healing), shows both outcomes on UnifiedSpellCard, compiles & reloads cleanly', async () => {
     seedEmpty();

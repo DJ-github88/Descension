@@ -8,9 +8,7 @@ import path from 'path';
 import { calculateCarryingCapacity, getInventoryGridDimensions, calculateDerivedStats } from '../../utils/characterUtils';
 import { TALENT_SYSTEM } from '../talentTrees/talentSystem.mjs';
 import { getXPForLevel } from '../../utils/experienceUtils';
-import { GAMBIT_FORTUNE_MAX, GAMBIT_DEBT_MAX } from '../classResourceContracts';
 import { PYRO_VEIL_MAX, PYRO_DEBT_CALL_TURNS } from '../pyrofiendResourceContract';
-import { SPELLGUARD_AEP_MAX, SPELLGUARD_INTAKE_MODES } from '../spellguardResourceContract';
 import { PC_BASE_ACTION_POINTS, BASIC_WEAPON_STRIKE_AP, DEFEND_AP, ELIXIR_AP, DEFAULT_AP_RESTORATION_MODE, restoredActionPoints } from '../firstTableRules';
 import { getRaceList, getSubraceList, getRacialBaseStats } from '../raceData';
 import { UNIVERSAL_COMBAT_SPELLS } from '../universalCombatSpells';
@@ -136,10 +134,11 @@ describe('P10 defense Laws (creator decision 2A)', () => {
   test('rejected Armor Score / soak mechanics are gone; unresolved items stay marked', () => {
     expect(allText).not.toMatch(/Armor Score - 10|Active Soak Die|Soak Die\*\*|passive DR by 2|Passive DR reduced|Passive DR absorbs|ignores the target's passive DR/);
     const ad = text(page('combat-system', 'attacks-damage'));
-    expect(ad).toContain('No Armor Score, no soak die');
-    expect(ad).toMatch(/\[Open: whether criticals also go around shields/);
+    expect(ad).toContain('no Armor Score, no AC, and no soak die');
+    expect(ad).toContain('No AC, no Armor Score, no soak die');
+    expect(ad).toMatch(/eligible blocking shield still rolls its DR die and wears only on a natural 1/i);
     expect(text(page('combat-system', 'reactions'))).toMatch(/\[Open: new wording; this line conflicts with shields wearing only on a 1/);
-    expect(text(page('combat-system', 'reactions'))).toContain('[Proposed:');
+    expect(text(page('combat-system', 'reactions'))).toMatch(/\[Open: Raise Shield's wording and shield wear/);
     expect(text(page('getting-started', 'first-table'))).toMatch(/\[Open: criticals against shields/);
     expect(allText).not.toMatch(/armor bonus/i);
   });
@@ -165,18 +164,24 @@ describe('P10 support matrix matches the executed P8/P9 sets', () => {
 });
 
 describe('P10 resource summaries follow the class contracts', () => {
-  test('Gambit, Pyrofiend and Spellguard rows carry the contract bounds and Gambit appears once', () => {
+  test('Gambler, Pyrofiend and Spellguard rows carry the published 30-class matrix entries and Gambit appears once in classes', () => {
     const classes = page('character-creation', 'classes').content.tables[0].rows;
-    const resources = page('magic-system', 'magic-resources').content.tables[1].rows;
+    const resourcesPage = page('magic-system', 'magic-resources');
+    const resources = resourcesPage.content.tables[1].rows;
     expect(classes.filter(r => r[0] === 'Gambit')).toHaveLength(1);
-    expect(resources.filter(r => r[1] === 'Gambit')).toHaveLength(1);
+    expect(resources).toHaveLength(30);
+    expect(resources.filter(r => r[1] === 'Gambler')).toHaveLength(1);
+    expect(resources.filter(r => r[1] === 'Pyrofiend')).toHaveLength(1);
+    expect(resources.filter(r => r[1] === 'Spellguard')).toHaveLength(1);
     const r = name => text(resources.find(row => row[1] === name));
-    expect(r('Gambit')).toContain(`0-${GAMBIT_FORTUNE_MAX}`);
-    expect(r('Gambit')).toContain(`0-${GAMBIT_DEBT_MAX}`);
-    expect(r('Pyrofiend')).toContain(`0 to ${PYRO_VEIL_MAX}`);
-    expect(r('Pyrofiend')).toContain(['', 'one', 'two', 'three'][PYRO_DEBT_CALL_TURNS] + ' of your own turns');
-    expect(r('Spellguard')).toContain(`0-${SPELLGUARD_AEP_MAX}`);
-    SPELLGUARD_INTAKE_MODES.forEach(mode => expect(r('Spellguard')).toContain(mode));
+    expect(r('Gambler')).toContain('Coins');
+    expect(r('Gambler')).toContain('Escrow');
+    expect(r('Gambler')).toContain('Debt');
+    expect(r('Pyrofiend')).toContain(`0–${PYRO_VEIL_MAX}`);
+    expect(r('Pyrofiend')).toContain(`${PYRO_DEBT_CALL_TURNS}-Turn Debt Call`);
+    expect(text(resourcesPage)).toContain(`\`${PYRO_DEBT_CALL_TURNS}\` own turns at peak \`${PYRO_VEIL_MAX}\``);
+    expect(r('Spellguard')).toContain('Elemental Attunement');
+    expect(r('Spellguard')).toContain('Charge Dice');
   });
 });
 
@@ -245,14 +250,15 @@ describe('P10: creatures have no Armor score or AC (creator-confirmed)', () => {
     expect(src('components/grid/CreatureToken.jsx')).not.toMatch(/effects: \{ armor: 2 \}|Increased armor and damage resistance/);
     expect(src('components/windows/SettingsWindow.jsx')).not.toContain('Armor Class');
     const ad = text(page('combat-system', 'attacks-damage'));
-    expect(ad).toContain('Creatures have no Armor score, no AC and no equipment DR dice, and their defenses never wear');
-    expect(ad).toContain('any rolled defensive effect their stat block authors');
-    expect(ad).toMatch(/\[Open: the amount, cost and duration of creature Defend\./);
+    expect(ad).toContain('Creatures have no Armor score, no AC and no equipment DR dice');
+    expect(ad).toContain('stat-block HP, flat DR (if any), and typed resistances');
+    expect(ad).toMatch(/\[Open: the amount, cost and duration of creature Defend/);
     expect(src('utils/creatureTooltipUtils.js')).not.toMatch(/getArmorRating|getSoakDie/);
     expect(src('components/tooltips/CreatureTooltip.jsx')).not.toMatch(/armorRating|getArmorRating/);
     expect(src('components/grid/CreatureToken.jsx')).toContain("authored DR benefit, or adjudicates one if none is written");
     expect(src('components/hud/TargetHUD.jsx')).toContain("'armor': 'Legacy armor (unresolved, no current effect)'");
-    expect(ad).toMatch(/\[Open: Raise Shield's wording[^\]]*order in which resistances, DR and flat DR apply/);
+    expect(ad).toContain('Equip DR → Flat DR → Tier → Temp HP → Base HP');
+    expect(text(page('combat-system', 'reactions'))).toMatch(/\[Open: Raise Shield's wording and shield wear/);
   });
 });
 

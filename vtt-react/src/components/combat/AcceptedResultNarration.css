@@ -1,5 +1,5 @@
 /* P13A narration: compact own fixed top-centre region (portal); ink on parchment; never displaces controls. */
-.arn { position: fixed; top: auto; bottom: 94px; left: 50%; transform: translateX(-50%); z-index: 10020; width: min(400px, calc(100vw - 32px));
+.arn { position: fixed; top: auto; bottom: 112px; left: 50%; transform: translateX(-50%); z-index: 10020; width: min(400px, calc(100vw - 32px));
   display: flex; flex-direction: column-reverse; align-items: center; gap: 4px; pointer-events: none; font-family: 'Crimson Text', Georgia, serif; color: #34251a; }
 .arn > * { pointer-events: auto; }
 .arn-banner { width: 100%; box-sizing: border-box; }

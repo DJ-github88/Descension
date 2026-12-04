@@ -1,0 +1,144 @@
+{
+  "id": "b20-arcane-lance",
+  "authoredDefinitionId": "b2000000-0000-4000-8000-000000000002",
+  "definitionVersion": 1,
+  "name": "Arcane Lance",
+  "description": "Projects a lance of focused force dealing 1d8 + intelligence_modifier arcane damage.",
+  "level": 1,
+  "spellType": "ACTION",
+  "typeConfig": {
+    "school": "arcane",
+    "castTime": 0,
+    "castTimeType": "IMMEDIATE",
+    "tags": [
+      "damage"
+    ]
+  },
+  "icon": "spell_arcane_blast",
+  "effectType": "damage",
+  "effectTypes": [
+    "damage"
+  ],
+  "effectsMap": {
+    "damage": true
+  },
+  "damageTypes": [
+    "arcane"
+  ],
+  "tags": [
+    "damage"
+  ],
+  "durationConfig": {
+    "durationType": "instant"
+  },
+  "targetingConfig": {
+    "targetingType": "single",
+    "rangeType": "ranged",
+    "rangeDistance": 30,
+    "maxTargets": 1,
+    "targetRestrictions": [
+      "enemy"
+    ],
+    "selectionMethod": "manual",
+    "targetSelectionMethod": "manual",
+    "aoeShape": "circle",
+    "aoeType": "sphere",
+    "aoeParameters": {},
+    "movementBehavior": "static"
+  },
+  "targetingMode": "unified",
+  "effectTargeting": {},
+  "targetingTags": {},
+  "resourceCost": {
+    "actionPoints": 1,
+    "mana": 2
+  },
+  "damageConfig": {
+    "damageType": "direct",
+    "elementType": "arcane",
+    "damageTypes": [
+      "arcane"
+    ],
+    "formula": "1d8 + intelligence_modifier",
+    "resolution": "DICE",
+    "canCrit": false,
+    "savingThrow": false
+  },
+  "cooldownConfig": {
+    "cooldownType": "none",
+    "cooldownValue": 0
+  },
+  "source": "wizard",
+  "isCustom": true,
+  "categoryIds": [
+    "damage"
+  ],
+  "categories": [
+    "all"
+  ],
+  "authoredDraft": {
+    "name": "Arcane Lance",
+    "description": "Projects a lance of focused force dealing 1d8 + intelligence_modifier arcane damage.",
+    "level": 1,
+    "spellType": "ACTION",
+    "typeConfig": {
+      "school": "arcane",
+      "castTime": 0,
+      "castTimeType": "IMMEDIATE",
+      "tags": [
+        "damage"
+      ]
+    },
+    "icon": "spell_arcane_blast",
+    "effectTypes": [
+      "damage"
+    ],
+    "effectsMap": {
+      "damage": true
+    },
+    "tags": [
+      "damage"
+    ],
+    "durationConfig": {
+      "durationType": "instant"
+    },
+    "targetingConfig": {
+      "targetingType": "single",
+      "rangeType": "ranged",
+      "rangeDistance": 30,
+      "maxTargets": 1,
+      "targetRestrictions": [
+        "enemy"
+      ],
+      "selectionMethod": "manual",
+      "targetSelectionMethod": "manual",
+      "aoeShape": "circle",
+      "aoeType": "sphere",
+      "aoeParameters": {},
+      "movementBehavior": "static"
+    },
+    "targetingMode": "unified",
+    "effectTargeting": {},
+    "targetingTags": {},
+    "resourceCost": {
+      "actionPoints": 1,
+      "mana": 2
+    },
+    "damageConfig": {
+      "damageType": "direct",
+      "elementType": "arcane",
+      "damageTypes": [
+        "arcane"
+      ],
+      "formula": "1d8 + intelligence_modifier",
+      "resolution": "DICE",
+      "canCrit": false,
+      "savingThrow": false
+    },
+    "cooldownConfig": {
+      "cooldownType": "none",
+      "cooldownValue": 0
+    }
+  },
+  "serializedData": "{\"name\":\"Arcane Lance\",\"description\":\"Projects a lance of focused force dealing 1d8 + intelligence_modifier arcane damage.\",\"level\":1,\"spellType\":\"ACTION\",\"typeConfig\":{\"school\":\"arcane\",\"castTime\":0,\"castTimeType\":\"IMMEDIATE\",\"tags\":[\"damage\"]},\"icon\":\"spell_arcane_blast\",\"effectTypes\":[\"damage\"],\"effectsMap\":{\"damage\":true},\"tags\":[\"damage\"],\"durationConfig\":{\"durationType\":\"instant\"},\"targetingConfig\":{\"targetingType\":\"single\",\"rangeType\":\"ranged\",\"rangeDistance\":30,\"maxTargets\":1,\"targetRestrictions\":[\"enemy\"],\"selectionMethod\":\"manual\",\"targetSelectionMethod\":\"manual\",\"aoeShape\":\"circle\",\"aoeType\":\"sphere\",\"aoeParameters\":{},\"movementBehavior\":\"static\"},\"targetingMode\":\"unified\",\"effectTargeting\":{},\"targetingTags\":{},\"resourceCost\":{\"actionPoints\":1,\"mana\":2},\"damageConfig\":{\"damageType\":\"direct\",\"elementType\":\"arcane\",\"damageTypes\":[\"arcane\"],\"formula\":\"1d8 + intelligence_modifier\",\"resolution\":\"DICE\",\"canCrit\":false,\"savingThrow\":false},\"cooldownConfig\":{\"cooldownType\":\"none\",\"cooldownValue\":0}}"
+}

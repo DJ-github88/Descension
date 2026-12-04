@@ -21,7 +21,7 @@ import {
 import { getBootstrapGateState } from '../../persistence/bootstrapPrivacyGate';
 import { safeLocalStorageGet, safeLocalStorageRemove } from '../../utils/storageUtils';
 import { buildCharacterResourceSnapshot } from '../../utils/characterResourceSnapshot';
-import { projectEquipmentForSync } from '../../services/itemAbilityEligibility';
+import { projectEquipmentForSync, projectItemAuthoredAbility } from '../../services/itemAbilityEligibility';
 import { getCharacterCandidate } from '../../persistence/characterSaveOutcome';
 import { normalizeCustody } from '../../services/blockingCustody';
 import { normalizeEquipment } from '../../utils/equipmentUtils';
@@ -166,7 +166,14 @@ export function resolveReconnectCharacterState({
     const loc = localEquipment[slot];
     if (!hasLocalCustody) {
       if (srv !== undefined) {
-        wireEquipment[slot] = srv;
+        let adopted = srv;
+        if (srv && loc && srv.id === loc.id && loc.authoredAbility?.record && srv.authoredAbility && !srv.authoredAbility.record) {
+          const locProj = projectItemAuthoredAbility(loc.authoredAbility);
+          if (locProj && locProj.definitionId === srv.authoredAbility.definitionId && locProj.contentHash === srv.authoredAbility.contentHash) {
+            adopted = { ...srv, authoredAbility: loc.authoredAbility };
+          }
+        }
+        wireEquipment[slot] = adopted;
         adoptedFromServer = true;
       }
       continue;

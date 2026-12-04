@@ -16,8 +16,8 @@ npm --prefix vtt-react run build                # or the normal X04 build comman
 ## Smoke check
 
 1. **First Session opens:** `/codex/getting-started/quick-start` shows **First Session Walkthrough**, **Branvig**, and **Ash-Stalker**.
-2. **Search finds damage order:** press `Ctrl+K` (or `/`), search `damage order of operations flat DR`, open the **Combat → Attacks & Damage** result, and confirm `Equipment DR → Flat DR → Typed Resistance → Temp HP → Base HP`.
-3. **Search finds class resources:** search `Hunter Flow Arcanoneer Martyr Minstrel`, open **Magic → All 30 Class Resources**, and confirm the **Hunter Flow** worked loop under `#signed-playable-class-loops`.
+2. **Search finds damage order:** open Laws search (the search button in the Laws header; `Ctrl+K` also raises the app-wide quick switcher), search `damage order of operations flat DR`, open the **Combat → Attacks & Damage** result, and confirm `Equipment DR → Flat DR → Typed Resistance → Temp HP → Base HP`.
+3. **Search finds class resources:** search `Hunter Flow`, choose the **Magic System** result, and confirm the **Hunter Flow** worked loop under `#signed-playable-class-loops`.
 4. **Direct link survives reload:** open `/codex/combat-system/attacks-damage#damage-order-of-operations`, reload, and confirm the URL keeps the hash and the section is in view with the copy-link button.
 
 Optional focused regression:

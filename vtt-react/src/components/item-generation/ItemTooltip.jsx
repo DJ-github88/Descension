@@ -2680,7 +2680,7 @@ function ItemTooltip({ item }) {
                     color: '#5d4037',
                     fontSize: '0.95em'
                 }}>
-                    <strong>Item Ability:</strong> {item.authoredAbility.record?.name || item.authoredAbility.label || 'Bound Ability'}
+                    <strong>Item Ability:</strong> {item.authoredAbility.record?.name || item.authoredAbility.abilityName || item.authoredAbility.label || 'Bound Ability'}
                     {isItemBroken(item) && (
                         <span style={{ color: '#b71c1c', marginLeft: '6px', fontWeight: 600 }}>
                             (Disabled while broken)

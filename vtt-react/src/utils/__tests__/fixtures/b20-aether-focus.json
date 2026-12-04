@@ -1,0 +1,174 @@
+{
+  "id": "b20-aether-focus",
+  "authoredDefinitionId": "b2000000-0000-4000-8000-000000000001",
+  "definitionVersion": 1,
+  "name": "Aether Focus",
+  "description": "Sharpens an ally's arcane cognition, granting +2 Intelligence for 2 target turn ends.",
+  "level": 1,
+  "spellType": "ACTION",
+  "typeConfig": {
+    "school": "arcane",
+    "castTime": 0,
+    "castTimeType": "IMMEDIATE",
+    "tags": [
+      "buff"
+    ]
+  },
+  "icon": "spell_arcane_arcane01",
+  "effectType": "buff",
+  "effectTypes": [
+    "buff"
+  ],
+  "effectsMap": {
+    "buff": true
+  },
+  "damageTypes": [
+    "arcane"
+  ],
+  "tags": [
+    "buff"
+  ],
+  "durationConfig": {
+    "durationType": "instant"
+  },
+  "targetingConfig": {
+    "targetingType": "single",
+    "rangeType": "ranged",
+    "rangeDistance": 30,
+    "maxTargets": 1,
+    "targetRestrictions": [
+      "ally"
+    ],
+    "selectionMethod": "manual",
+    "targetSelectionMethod": "manual",
+    "aoeShape": "circle",
+    "aoeType": "sphere",
+    "aoeParameters": {},
+    "movementBehavior": "static"
+  },
+  "targetingMode": "unified",
+  "effectTargeting": {},
+  "targetingTags": {},
+  "resourceCost": {
+    "actionPoints": 1,
+    "mana": 1
+  },
+  "buffConfig": {
+    "buffType": "statEnhancement",
+    "label": "Aether Focus",
+    "duration": 2,
+    "durationValue": 2,
+    "durationType": "target_turn_end",
+    "durationUnit": "target_turn_end",
+    "stacks": 1,
+    "maxStacks": 1,
+    "canBeDispelled": true,
+    "concentrationRequired": false,
+    "stackingRule": "replace",
+    "statModifiers": [
+      {
+        "id": "intelligence",
+        "name": "Intelligence",
+        "category": "primary",
+        "magnitude": 2,
+        "magnitudeType": "flat"
+      }
+    ],
+    "statusEffects": [],
+    "isProgressive": false,
+    "progressiveStages": [],
+    "effects": []
+  },
+  "cooldownConfig": {
+    "cooldownType": "none",
+    "cooldownValue": 0
+  },
+  "source": "wizard",
+  "isCustom": true,
+  "categoryIds": [
+    "buffs"
+  ],
+  "categories": [
+    "all"
+  ],
+  "authoredDraft": {
+    "name": "Aether Focus",
+    "description": "Sharpens an ally's arcane cognition, granting +2 Intelligence for 2 target turn ends.",
+    "level": 1,
+    "spellType": "ACTION",
+    "typeConfig": {
+      "school": "arcane",
+      "castTime": 0,
+      "castTimeType": "IMMEDIATE",
+      "tags": [
+        "buff"
+      ]
+    },
+    "icon": "spell_arcane_arcane01",
+    "effectTypes": [
+      "buff"
+    ],
+    "effectsMap": {
+      "buff": true
+    },
+    "tags": [
+      "buff"
+    ],
+    "durationConfig": {
+      "durationType": "instant"
+    },
+    "targetingConfig": {
+      "targetingType": "single",
+      "rangeType": "ranged",
+      "rangeDistance": 30,
+      "maxTargets": 1,
+      "targetRestrictions": [
+        "ally"
+      ],
+      "selectionMethod": "manual",
+      "targetSelectionMethod": "manual",
+      "aoeShape": "circle",
+      "aoeType": "sphere",
+      "aoeParameters": {},
+      "movementBehavior": "static"
+    },
+    "targetingMode": "unified",
+    "effectTargeting": {},
+    "targetingTags": {},
+    "resourceCost": {
+      "actionPoints": 1,
+      "mana": 1
+    },
+    "buffConfig": {
+      "buffType": "statEnhancement",
+      "label": "Aether Focus",
+      "duration": 2,
+      "durationValue": 2,
+      "durationType": "target_turn_end",
+      "durationUnit": "target_turn_end",
+      "stacks": 1,
+      "maxStacks": 1,
+      "canBeDispelled": true,
+      "concentrationRequired": false,
+      "stackingRule": "replace",
+      "statModifiers": [
+        {
+          "id": "intelligence",
+          "name": "Intelligence",
+          "category": "primary",
+          "magnitude": 2,
+          "magnitudeType": "flat"
+        }
+      ],
+      "statusEffects": [],
+      "isProgressive": false,
+      "progressiveStages": [],
+      "effects": []
+    },
+    "cooldownConfig": {
+      "cooldownType": "none",
+      "cooldownValue": 0
+    }
+  },
+  "serializedData": "{\"name\":\"Aether Focus\",\"description\":\"Sharpens an ally's arcane cognition, granting +2 Intelligence for 2 target turn ends.\",\"level\":1,\"spellType\":\"ACTION\",\"typeConfig\":{\"school\":\"arcane\",\"castTime\":0,\"castTimeType\":\"IMMEDIATE\",\"tags\":[\"buff\"]},\"icon\":\"spell_arcane_arcane01\",\"effectTypes\":[\"buff\"],\"effectsMap\":{\"buff\":true},\"tags\":[\"buff\"],\"durationConfig\":{\"durationType\":\"instant\"},\"targetingConfig\":{\"targetingType\":\"single\",\"rangeType\":\"ranged\",\"rangeDistance\":30,\"maxTargets\":1,\"targetRestrictions\":[\"ally\"],\"selectionMethod\":\"manual\",\"targetSelectionMethod\":\"manual\",\"aoeShape\":\"circle\",\"aoeType\":\"sphere\",\"aoeParameters\":{},\"movementBehavior\":\"static\"},\"targetingMode\":\"unified\",\"effectTargeting\":{},\"targetingTags\":{},\"resourceCost\":{\"actionPoints\":1,\"mana\":1},\"buffConfig\":{\"buffType\":\"statEnhancement\",\"label\":\"Aether Focus\",\"duration\":2,\"durationValue\":2,\"durationType\":\"target_turn_end\",\"durationUnit\":\"target_turn_end\",\"stacks\":1,\"maxStacks\":1,\"canBeDispelled\":true,\"concentrationRequired\":false,\"stackingRule\":\"replace\",\"statModifiers\":[{\"id\":\"intelligence\",\"name\":\"Intelligence\",\"category\":\"primary\",\"magnitude\":2,\"magnitudeType\":\"flat\"}],\"statusEffects\":[],\"isProgressive\":false,\"progressiveStages\":[],\"effects\":[]},\"cooldownConfig\":{\"cooldownType\":\"none\",\"cooldownValue\":0}}"
+}

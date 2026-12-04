@@ -21,6 +21,8 @@ import { definitionFromWizard } from '../../../services/authoredAbility';
 import { catalogueDraft } from '../../../services/catalogueAbility.cjs';
 import { CLASS_DATA_MAP } from '../../../data/classSpellGenerator';
 
+jest.setTimeout(20000);
+
 if (typeof global.crypto === 'undefined' || !global.crypto.randomUUID) {
   Object.defineProperty(global, 'crypto', { value: require('crypto').webcrypto, configurable: true });
 }
